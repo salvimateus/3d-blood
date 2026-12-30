@@ -38,8 +38,8 @@ This repository holds 3D and 2D experiments in the [Blood programming language](
 | **[Sand](paper-merge-split/)**: drive a toy bulldozer on a beach made of particles. | **[Aquarium](paper-fluid/)**: a toy tugboat in a glass tank with simulated 3D water. |
 | [![A green slime on a wooden floor, with coins and dice](docs/media/slime.webp)](https://salvi-blood.vercel.app/3d/slime/) | [![Purple jelly and a caramel pudding on a checked tablecloth](docs/media/jelly.webp)](https://salvi-blood.vercel.app/3d/gelatina/) |
 | **[Slime](slime/)**: swallow things, grow and find your way through a room. | **[Jelly](jelly/)**: grab, stretch and throw elastic jellies. |
-| [![A bust with long wavy auburn hair](docs/media/hair.webp)](https://salvi-blood.vercel.app/3d/cabelo/) | [![A test dummy that walks and turns in a gym](docs/media/trained-character.webp)](https://salvi-blood.vercel.app/3d/boneco/) |
-| **[Hair](paper-hair/)**: a salon with strand hair that reacts to wind and motion. | **[Trained character](paper-add/)**: a dummy that keeps its balance with a learned policy. |
+| [![A bust with long wavy auburn hair](docs/media/hair.webp)](https://salvi-blood.vercel.app/3d/cabelo/) | [![A test dummy that kicks above its hip in a gym](docs/media/trained-character.webp)](https://salvi-blood.vercel.app/3d/boneco/) |
+| **[Hair](paper-hair/)**: a salon with strand hair that reacts to wind and motion. | **[Trained character](paper-add/)**: a dummy that walks, runs, punches and kicks with a learned policy. |
 
 ### 3D scenes
 

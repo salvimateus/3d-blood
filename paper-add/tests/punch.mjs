@@ -1,12 +1,15 @@
-// The punch on the page, with real CDP keys and then a stub controller behind an idle virtual device: from a stand,
-// twice in a row, from a walk and after a run. A punch counts when the game plays its clip.
-// Usage: node tests/punch.mjs <page.html> <screenshot folder> [cdp port]. Start the test Chrome with --mute-audio.
+// The punch or the kick on the page, with real CDP keys and then a stub controller behind an idle virtual device: from a stand,
+// twice in a row, from a walk and after a run. A press counts when the game plays the clip of the skill.
+// Usage: node tests/punch.mjs <page.html> <screenshot folder> [cdp port] [punch|kick].
+// Start the test Chrome with --mute-audio.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const page = `file://${resolve(process.argv[2])}`;
 const folder = resolve(process.argv[3]);
 const port = Number(process.argv[4] ?? 9459);
+const skill = process.argv[5] ?? 'punch';
+const { clip, code, button } = { punch: { clip: 5, code: 'KeyJ', button: 2 }, kick: { clip: 6, code: 'KeyK', button: 3 } }[skill];
 mkdirSync(folder, { recursive: true });
 const target = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json();
 const socket = new WebSocket(target.webSocketDebuggerUrl);
@@ -64,24 +67,24 @@ async function punch(label, input, picture) {
   await input(true);
   await sleep(100);
   await input(false);
-  await sleep(350);
+  await sleep(skill === 'kick' ? 900 : 350);
   if (picture) await shot(picture);
   const during = await stats();
-  await sleep(1600);
+  await sleep(skill === 'kick' ? 2600 : 1600);
   const after = await stats();
-  const ok = during.clip === 5 && after.clip !== 5 && after.mode === 0;
+  const ok = during.clip === clip && after.clip !== clip && after.mode === 0;
   failed += !ok;
   console.log(`  ${label.padEnd(24)} ${ok ? 'ok' : 'NOT'} (clip during ${during.clip}, after ${after.clip}, mode ${after.mode})`);
 }
 
 const key = (type, code) => send('Input.dispatchKeyEvent', { type, code, key: code });
 const keyboard = {
-  punch: (on) => key(on ? 'keyDown' : 'keyUp', 'KeyJ'),
+  punch: (on) => key(on ? 'keyDown' : 'keyUp', code),
   walk: (on) => key(on ? 'keyDown' : 'keyUp', 'KeyW'),
   run: (on) => key(on ? 'keyDown' : 'keyUp', 'ShiftLeft'),
 };
 const controller = {
-  punch: (on) => evaluate(`window.__pad.buttons[2] = ${on ? 1 : 0};`),
+  punch: (on) => evaluate(`window.__pad.buttons[${button}] = ${on ? 1 : 0};`),
   walk: (on) => evaluate(`window.__pad.axes[1] = ${on ? -1 : 0};`),
   run: (on) => evaluate(`window.__pad.buttons[7] = ${on ? 1 : 0};`),
 };
@@ -91,7 +94,7 @@ for (const [title, input] of [['keyboard', keyboard], ['controller', controller]
   await sleep(150);
   await evaluate('new Promise((ok) => (function w() { if (window.paperAdd?.frames > 2) return ok(); setTimeout(w, 30); })())');
   await sleep(1000);
-  await punch('from a stand', input.punch, `${title}-punch`);
+  await punch('from a stand', input.punch, `${title}-${skill}`);
   await punch('again at once', input.punch);
   await input.walk(true);
   await sleep(1500);
