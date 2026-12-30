@@ -456,15 +456,19 @@ fn Game.tick(mut g: Game) {
         let b = g.world.bodies[g.shots[n].to_u64()]
         if b.active && b.v.length() > 14.0 { fast = true }
     }
-    // Half steps while a critter is fast, so that it does not pass thin glass.
+    // Half steps while a critter is fast, so that it does not pass thin glass. After each step, the soft bodies
+    // leave whatever they went into.
     if fast {
         g.world.h = STEP * 0.5
         g.world.step()
+        g.world.separate(g.stage.blobs.view_of(), 3, 0.05)
         g.damage()
         g.world.step()
+        g.world.separate(g.stage.blobs.view_of(), 3, 0.05)
     } else {
         g.world.h = STEP
         g.world.step()
+        g.world.separate(g.stage.blobs.view_of(), 3, 0.05)
     }
     g.damage()
     // A round critter that touches something slows down, else it rolls out of the valley.

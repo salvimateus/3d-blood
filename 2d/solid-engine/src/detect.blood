@@ -6,7 +6,7 @@ pub const BETA_ANGLE: f32 = 500.0
 pub const BETA_SOFT: f32 = 3000.0
 /// Stiffness bound of a contact with a particle, and its force bound in weights of the lighter side.
 pub const SOFT_K_MAX: f32 = 20000.0
-pub const SOFT_WEIGHTS: f32 = 30.0
+pub const SOFT_WEIGHTS: f32 = 14.0
 
 @inline
 @overflow(wrap)
@@ -48,6 +48,14 @@ fn World.still_of(w: World, id: u32) -> bool {
     p.mass <= 0.0 && p.v.x == 0.0 && p.v.y == 0.0
 }
 
+fn World.body_mass(w: World, id: u32) -> f32 {
+    if id == NO || id < BODY { return 0.0 }
+    w.bodies[(id - BODY).to_u64()].mass
+}
+
+/// A body that nothing moves.
+fn World.is_fixed(w: World, id: u32) -> bool { id != NO && id >= BODY && w.bodies[(id - BODY).to_u64()].mass <= 0.0 }
+
 /// Is this participant a particle of a soft body?
 fn World.is_soft(w: World, id: u32) -> bool { id < BODY && w.parts[id.to_u64()].soft }
 
@@ -65,8 +73,11 @@ fn World.contact(mut w: World, c: Contact, p0: V2, p1: V2, p2: V2, offset: f32) 
     let low = clampf(0.1 * light / (w.h * w.h), floor, std.f32.max(floor, 3000.0))
     out.kn = low
     out.kt = low
-    let soft = w.is_soft(c.i0) || w.is_soft(c.i1) || (c.i2 != NO && w.is_soft(c.i2))
-    out.limit = if soft { SOFT_WEIGHTS * std.f32.max(light, 0.05) * w.gravity + 4.0 } else { 1.0e12 }
+    // A fixed wall or floor holds any load: the bound is only between things that can give way.
+    let soft = (w.is_soft(c.i0) || w.is_soft(c.i1) || (c.i2 != NO && w.is_soft(c.i2))) && !w.is_fixed(c.i0) && !w.is_fixed(c.i1)
+    // A block that rests on a soft body needs a bound by its own weight, not by that of one particle.
+    let heaviest = std.f32.max(w.body_mass(c.i0), w.body_mass(c.i1))
+    out.limit = if soft { SOFT_WEIGHTS * std.f32.max(std.f32.max(light, 0.05), heaviest) * w.gravity + 4.0 } else { 1.0e12 }
     if found != NO {
         let o = w.old[found.to_u64()]
         let rest = w.still_of(c.i0) && w.still_of(c.i1) && w.still_of(c.i2)
@@ -243,7 +254,7 @@ fn World.against_segment(mut w: World, id: u32, at: V2, radius: f32, mu: f32, sp
         let side = out.dot(at.sub(a.p))
         if t > 0.001 && t < 0.999 {
             // A point that just crossed the edge still belongs outside.
-            if side > thick + margin || side < -(s.width * 4.0 + 0.2) { return }
+            if side > thick + margin || side < -(if id >= BODY { s.width * 4.0 + 0.2 } else { thick }) { return }
             n = out
         } else {
             if dist > thick + margin || side < -0.001 || dist < 1.0e-5 { return }

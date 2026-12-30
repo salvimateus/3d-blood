@@ -1,0 +1,302 @@
+/// Nothing stays inside another body. The contacts of the solver keep surfaces apart while they are seen to
+/// approach; this pass runs after the step and takes out whatever got past them: a vertex inside a body leaves by the
+/// shortest way, a whole body inside another leaves as one, at a bounded speed and with no speed added.
+namespace solid
+
+/// The outline of a soft body: its skin edges, and the box around it.
+struct Skin {
+    a: Vec<u32> = []
+    b: Vec<u32> = []
+    points: Vec<u32> = []
+    low: V2 = V2 {}
+    high: V2 = V2 {}
+    centre: V2 = V2 {}
+    mass: f32 = 0.0
+    size: f32 = 0.0
+}
+
+fn World.skin_of(w: World, first: u32, last: u32, link0: u32, link1: u32) -> Skin {
+    let s = Skin {}
+    let seen: Vec<bool> = Vec.filled((last - first).to_u64(), false)
+    for i in link0..link1 {
+        let l = w.links[i.to_u64()]
+        if !l.collide || l.broken { continue }
+        s.a.push(l.a)
+        s.b.push(l.b)
+        for id in [l.a, l.b] {
+            let k = (id - first).to_u64()
+            if !seen[k] {
+                seen[k] = true
+                s.points.push(id)
+            }
+        }
+    }
+    return s
+}
+
+fn World.refresh(w: World, first: u32, last: u32, mut s: Skin) {
+    s.low = v2(1.0e9, 1.0e9)
+    s.high = v2(-1.0e9, -1.0e9)
+    let sum = V2 {}
+    s.mass = 0.0
+    for id in first..last {
+        let p = w.parts[id.to_u64()]
+        sum = sum.add(p.p)
+        s.mass += p.mass
+        s.low = v2(std.f32.min(s.low.x, p.p.x), std.f32.min(s.low.y, p.p.y))
+        s.high = v2(std.f32.max(s.high.x, p.p.x), std.f32.max(s.high.y, p.p.y))
+    }
+    s.centre = sum.scale(1.0 / std.num.max(last - first, 1).to_f32())
+    s.size = std.f32.min(s.high.x - s.low.x, s.high.y - s.low.y)
+}
+
+/// Even-odd test against every edge of the skin, so that a ring keeps its hole.
+fn World.inside_skin(w: World, s: Skin, p: V2) -> bool {
+    if p.x < s.low.x || p.x > s.high.x || p.y < s.low.y || p.y > s.high.y { return false }
+    let odd = false
+    for k in 0..s.a.len() {
+        let a = w.parts[s.a[k].to_u64()].p
+        let b = w.parts[s.b[k].to_u64()].p
+        if (a.y > p.y) != (b.y > p.y) {
+            let x = a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x)
+            if p.x < x { odd = !odd }
+        }
+    }
+    odd
+}
+
+/// The nearest edge of the skin to `p`, and where on it.
+fn World.exit(w: World, s: Skin, p: V2) -> (u64, f32, V2) {
+    let best: f32 = 1.0e18
+    let edge: u64 = 0
+    let at: f32 = 0.0
+    let q = p
+    for k in 0..s.a.len() {
+        let a = w.parts[s.a[k].to_u64()].p
+        let e = w.parts[s.b[k].to_u64()].p.sub(a)
+        let t = clampf(p.sub(a).dot(e) / std.f32.max(e.dot(e), 1.0e-9), 0.0, 1.0)
+        let c = a.add(e.scale(t))
+        let d = c.sub(p)
+        let l = d.dot(d)
+        if l < best {
+            best = l
+            edge = k
+            at = t
+            q = c
+        }
+    }
+    (edge, at, q)
+}
+
+/// Asks a particle to move on its way out. The pass applies the mean of all that was asked, so that many
+/// vertices against one edge do not throw it, which would fold the body.
+fn World.shove(mut w: World, id: u64, step: V2) {
+    if w.parts[id].mass <= 0.0 { return }
+    w.push[id] = w.push[id].add(step)
+    w.asked[id] += 1
+}
+
+/// Moves what was asked, without giving speed, and takes off the speed that goes back the way it came.
+fn World.apply_pushes(mut w: World) {
+    for id in 0..w.parts.len() {
+        if w.asked[id] == 0 { continue }
+        let step = w.push[id].scale(1.0 / w.asked[id].to_f32())
+        w.push[id] = V2 {}
+        w.asked[id] = 0
+        let p = w.parts[id]
+        w.parts[id].p = p.p.add(step)
+        w.parts[id].p0 = p.p0.add(step)
+        let l = step.length()
+        if l > 1.0e-6 {
+            let n = step.scale(1.0 / l)
+            let back = p.v.dot(n)
+            if back < 0.0 { w.parts[id].v = p.v.sub(n.scale(back * 0.8)) }
+        }
+    }
+}
+
+fn World.shove_body(mut w: World, i: u64, step: V2) {
+    let b = w.bodies[i]
+    if b.mass <= 0.0 { return }
+    w.wake(i)
+    w.bodies[i].p = b.p.add(step)
+    w.bodies[i].p0 = b.p0.add(step)
+    let l = step.length()
+    if l > 1.0e-6 {
+        let n = step.scale(1.0 / l)
+        let back = b.v.dot(n)
+        if back < 0.0 { w.bodies[i].v = b.v.sub(n.scale(back * 0.8)) }
+    }
+}
+
+/// A body with a triangle that turned over is folded on itself, and no test of inside and outside works on it.
+/// It goes part of the way back to its rest shape, in the turn that fits it best, until none is turned.
+fn World.unfold(mut w: World, b: Blob) {
+    let folded = false
+    for k in b.tri0..b.tri1 {
+        let t = w.tris[k.to_u64()]
+        let a = w.parts[t.a.to_u64()].p
+        let e1 = w.parts[t.b.to_u64()].p.sub(a)
+        let e2 = w.parts[t.c.to_u64()].p.sub(a)
+        let f1 = v2(e1.x * t.gb.x + e2.x * t.gc.x, e1.y * t.gb.x + e2.y * t.gc.x)
+        let f2 = v2(e1.x * t.gb.y + e2.x * t.gc.y, e1.y * t.gb.y + e2.y * t.gc.y)
+        if f1.cross(f2) < 0.04 {
+            folded = true
+            break
+        }
+    }
+    if !folded { return }
+    let count = (b.last - b.first).to_u64()
+    let centre = V2 {}
+    let middle = V2 {}
+    for i in 0..count {
+        centre = centre.add(w.parts[b.first.to_u64() + i].p)
+        middle = middle.add(b.rest[i])
+    }
+    let inv = 1.0 / count.to_u32().to_f32()
+    centre = centre.scale(inv)
+    middle = middle.scale(inv)
+    let cosine: f32 = 0.0
+    let sine: f32 = 0.0
+    for i in 0..count {
+        let r = b.rest[i].sub(middle)
+        let q = w.parts[b.first.to_u64() + i].p.sub(centre)
+        cosine += r.dot(q)
+        sine += r.cross(q)
+    }
+    let angle = std.f32.atan2(sine, cosine)
+    for i in 0..count {
+        let k = b.first.to_u64() + i
+        let p = w.parts[k]
+        if p.mass <= 0.0 { continue }
+        let goal = centre.add(b.rest[i].sub(middle).rotate(angle))
+        let step = goal.sub(p.p).scale(0.22)
+        w.parts[k].p = p.p.add(step)
+        w.parts[k].p0 = p.p0.add(step)
+        w.parts[k].v = p.v.scale(0.9)
+    }
+}
+
+/// `most` is the farthest that one pass moves anything, so that a way out is never a jump.
+pub fn World.separate(mut w: World, blobs: [Blob], passes: u32, most: f32) {
+    for k in 0..blobs.len() { w.unfold(blobs[k]) }
+    let skins: Vec<Skin> = []
+    for k in 0..blobs.len() { skins.push(w.skin_of(blobs[k].first, blobs[k].last, blobs[k].link0, blobs[k].link1)) }
+    if w.stuck.len() == 0 { w.stuck = Vec.filled(65536, 0) }
+    while w.push.len() < w.parts.len() {
+        w.push.push(V2 {})
+        w.asked.push(0)
+    }
+    for pass in 0..passes {
+        for k in 0..blobs.len() {
+            w.refresh(blobs[k].first, blobs[k].last, mut skins[k])
+        }
+        for i in 0..blobs.len() {
+            for j in 0..blobs.len() {
+                if i == j { continue }
+                if skins[i].low.x > skins[j].high.x || skins[j].low.x > skins[i].high.x || skins[i].low.y > skins[j].high.y || skins[j].low.y > skins[i].high.y { continue }
+                // A body whose middle is inside another leaves as one.
+                if pass < 2 && skins[i].mass <= skins[j].mass && w.inside_skin(skins[j], skins[i].centre) {
+                    let (_, _, q) = w.exit(skins[j], skins[i].centre)
+                    let way = q.sub(skins[i].centre)
+                    let dir = if way.length() < 1.0e-4 { v2(0.0, 1.0) } else { way.normal() }
+                    let step = dir.scale(most)
+                    let share = skins[i].mass / std.f32.max(skins[i].mass + skins[j].mass, 1.0e-6)
+                    for id in blobs[i].first..blobs[i].last { w.shove(id.to_u64(), step.scale(1.0 - share)) }
+                    for id in blobs[j].first..blobs[j].last { w.shove(id.to_u64(), step.scale(-share)) }
+                }
+                // Two bodies that interlock would push each other vertex by vertex for ever, each toward its own
+                // nearest side. With several vertices in, the two also move apart as wholes.
+                let caught: u32 = 0
+                for n in 0..skins[i].points.len() {
+                    if w.inside_skin(skins[j], w.parts[skins[i].points[n].to_u64()].p) { caught += 1 }
+                }
+                let pair = (i % 256) * 256 + j % 256
+                if pass == 0 {
+                    w.stuck[pair] = if caught == 0 { 0 } else if w.stuck[pair] < 60000 { w.stuck[pair] + 1 } else { w.stuck[pair] }
+                }
+                // Still inside after a sixth of a second: the two leave as wholes, the upper one upward.
+                if caught > 0 && w.stuck[pair] > 20 {
+                    let apart = skins[i].centre.sub(skins[j].centre)
+                    let dir = v2(apart.x, apart.y + (if apart.y >= 0.0 { 0.6f32 } else { -0.2 })).normal()
+                    let step = dir.scale(most * 0.3)
+                    let share = skins[i].mass / std.f32.max(skins[i].mass + skins[j].mass, 1.0e-6)
+                    for id in blobs[i].first..blobs[i].last { w.shove(id.to_u64(), step.scale(1.0 - share)) }
+                    for id in blobs[j].first..blobs[j].last { w.shove(id.to_u64(), step.scale(-share)) }
+                }
+                if pass == 0 && caught >= 2 {
+                    let apart = skins[i].centre.sub(skins[j].centre)
+                    let dir = if apart.length() < 1.0e-4 { v2(0.0, 1.0) } else { apart.normal() }
+                    let step = dir.scale(std.f32.min(0.004 * caught.to_f32(), most * 0.6))
+                    let share = skins[i].mass / std.f32.max(skins[i].mass + skins[j].mass, 1.0e-6)
+                    for id in blobs[i].first..blobs[i].last { w.shove(id.to_u64(), step.scale(1.0 - share)) }
+                    for id in blobs[j].first..blobs[j].last { w.shove(id.to_u64(), step.scale(-share)) }
+                }
+                for n in 0..skins[i].points.len() {
+                    let id = skins[i].points[n].to_u64()
+                    let p = w.parts[id].p
+                    if !w.inside_skin(skins[j], p) { continue }
+                    let (edge, t, q) = w.exit(skins[j], p)
+                    let way = q.sub(p)
+                    let depth = way.length()
+                    if depth < 1.0e-5 { continue }
+                    let step = way.scale(std.f32.min(depth + 0.012, most) / depth)
+                    let ea = skins[j].a[edge].to_u64()
+                    let eb = skins[j].b[edge].to_u64()
+                    w.shove(id, step.scale(0.6))
+                    w.shove(ea, step.scale(-0.6 * (1.0 - t)))
+                    w.shove(eb, step.scale(-0.6 * t))
+                }
+                // An edge may cross the other body with both its ends outside: test its middle too.
+                for n in 0..skins[i].a.len() {
+                    let one = skins[i].a[n].to_u64()
+                    let two = skins[i].b[n].to_u64()
+                    let p = w.parts[one].p.lerp(w.parts[two].p, 0.5)
+                    if !w.inside_skin(skins[j], p) { continue }
+                    let (edge, t, q) = w.exit(skins[j], p)
+                    let way = q.sub(p)
+                    let depth = way.length()
+                    if depth < 1.0e-5 { continue }
+                    let step = way.scale(std.f32.min(depth + 0.008, most) / depth)
+                    w.shove(one, step.scale(0.55))
+                    w.shove(two, step.scale(0.55))
+                    w.shove(skins[j].a[edge].to_u64(), step.scale(-0.55 * (1.0 - t)))
+                    w.shove(skins[j].b[edge].to_u64(), step.scale(-0.55 * t))
+                }
+            }
+            // Blocks: a corner or the middle of a block inside a soft body, and soft vertices inside a block.
+            for b in 0..w.bodies.len() {
+                let body = w.bodies[b]
+                if !body.active || body.n == 0 { continue }
+                if body.p.x + body.radius < skins[i].low.x || body.p.x - body.radius > skins[i].high.x || body.p.y + body.radius < skins[i].low.y || body.p.y - body.radius > skins[i].high.y { continue }
+                if body.mass > 0.0 {
+                    let count = body.n.to_u64()
+                    for v in 0..count + 1 {
+                        let at = if v == count { w.bodies[b].p } else { w.bodies[b].world(w.bodies[b].verts[v]) }
+                        if !w.inside_skin(skins[i], at) { continue }
+                        let (edge, t, q) = w.exit(skins[i], at)
+                        let way = q.sub(at)
+                        let depth = way.length()
+                        if depth < 1.0e-5 { continue }
+                        let step = way.scale(std.f32.min(depth + 0.004, most) / depth)
+                        let share = body.mass / (body.mass + skins[i].mass)
+                        w.shove_body(b, step.scale(1.0 - share))
+                        let ea = skins[i].a[edge].to_u64()
+                        let eb = skins[i].b[edge].to_u64()
+                        w.shove(ea, step.scale(-share * (1.0 - t)))
+                        w.shove(eb, step.scale(-share * t))
+                    }
+                }
+                let shape = place(w.bodies[b])
+                for n in 0..skins[i].points.len() {
+                    let id = skins[i].points[n].to_u64()
+                    let p = w.parts[id].p
+                    let (d, out, _) = nearest(shape, p)
+                    if d >= 0.0 { continue }
+                    w.shove(id, out.scale(std.f32.min(0.012 - d, most)))
+                }
+            }
+        }
+        w.apply_pushes()
+    }
+}

@@ -26,6 +26,8 @@ function createInput(canvas, { onDevice, onFirst }) {
 
   addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey) return;
+    // A focused button keeps Enter and Space for itself.
+    if (e.target instanceof HTMLButtonElement && (e.code === 'Enter' || e.code === 'Space')) return;
     first();
     device(0);
     if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
@@ -68,6 +70,11 @@ function createInput(canvas, { onDevice, onFirst }) {
 
   // On-screen buttons for touch: data-btn="A" or data-axis="lx:-1".
   for (const el of document.querySelectorAll('[data-btn], [data-axis]')) {
+    el.addEventListener('click', (e) => {
+      if (e.detail !== 0 || !el.dataset.btn) return;
+      first();
+      state.hit |= BTN[el.dataset.btn];
+    });
     el.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       first();

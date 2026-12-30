@@ -142,6 +142,11 @@ pub const EVENT_SNAP: u32 = 5
 pub struct World {
     bodies: Vec<Body> = []
     parts: Vec<Particle> = []
+    /// How long each pair of soft bodies has been inside one another, by their places in the list.
+    stuck: Vec<u16> = []
+    /// Way out that each particle was asked to move in one pass, and how many asked.
+    push: Vec<V2> = []
+    asked: Vec<u32> = []
     links: Vec<Link> = []
     tris: Vec<Tri> = []
     joints: Vec<Joint> = []

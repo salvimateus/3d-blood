@@ -63,8 +63,8 @@ fn table(half: f32) -> World {
     w.gravity = 11.0
     w.ground = 0.0
     w.iterations = 8
-    w.particle_speed = 22.0
-    w.max_speed = 30.0
+    w.particle_speed = 13.0
+    w.max_speed = 13.0
     let _ = w.wall(0.0, -3.0, half + 8.0, 3.0, 0x8a5a3c)
     let _ = w.wall(-half - 1.0, 10.0, 1.0, 12.0, 0x5c7a8a)
     let _ = w.wall(half + 1.0, 10.0, 1.0, 12.0, 0x5c7a8a)
@@ -85,6 +85,34 @@ fn Game.block(mut g: Game, x: f32, y: f32, hx: f32, hy: f32, mass: f32) -> u32 {
     b.kind = KIND_BLOCK
     b.color = rgb(0x6b7486)
     g.world.add(move b)
+}
+
+/// The room has walls and a ceiling that nothing passes, however hard it is thrown.
+fn World.keep_in(mut w: World, half: f32, top: f32) {
+    for i in 0..w.parts.len() {
+        let p = w.parts[i]
+        if !p.active || p.mass <= 0.0 { continue }
+        if std.f32.abs(p.p.x) > half - p.radius {
+            w.parts[i].p.x = clampf(p.p.x, -half + p.radius, half - p.radius)
+            w.parts[i].v.x = -p.v.x * 0.2
+        }
+        if p.p.y > top {
+            w.parts[i].p.y = top
+            w.parts[i].v.y = std.f32.min(p.v.y, 0.0)
+        }
+    }
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if !b.active || b.mass <= 0.0 { continue }
+        if std.f32.abs(b.p.x) > half - 0.3 {
+            w.bodies[i].p.x = clampf(b.p.x, -half + 0.3, half - 0.3)
+            w.bodies[i].v.x = -b.v.x * 0.2
+        }
+        if b.p.y > top {
+            w.bodies[i].p.y = top
+            w.bodies[i].v.y = std.f32.min(b.v.y, 0.0)
+        }
+    }
 }
 
 /// The dessert table of the opening.
@@ -108,7 +136,7 @@ fn Game.set_table(mut g: Game) {
     g.jelly(5, 8.4, 1.3, 1.2, 220.0, hue(2))
     g.jelly(6, -9.6, 6.9, 1.0, 240.0, hue(6))
     g.jelly(4, 9.0, 8.4, 0.95, 260.0, hue(1))
-    g.jelly(1, -8.2, 6.7, 0.8, 120.0, hue(3))
+    g.jelly(1, -7.6, 6.7, 0.75, 120.0, hue(3))
     for i in 0..4u32 { let _ = g.block(11.0, 0.45 + i.to_f32() * 0.82, 0.55 - i.to_f32() * 0.07, 0.4, 1.0) }
 }
 
@@ -222,10 +250,10 @@ fn Game.carry(mut g: Game, i: u64, to: V2) {
     if g.hands[i].hard {
         let j = g.hands[i].joint
         let was = g.world.joints[j].ra
-        g.world.joints[j].ra = was.add(inside.sub(was).limit(0.3))
+        g.world.joints[j].ra = was.add(inside.sub(was).limit(0.12))
         g.world.wake(g.hands[i].body.to_u64())
     } else {
-        g.hands[i].at = g.hands[i].at.add(inside.sub(g.hands[i].at).limit(0.3))
+        g.hands[i].at = g.hands[i].at.add(inside.sub(g.hands[i].at).limit(0.13))
     }
 }
 
@@ -245,8 +273,8 @@ fn Game.lead(mut g: Game) {
         }
         middle = middle.scale(1.0 / total)
         speed = speed.scale(1.0 / total)
-        let want = g.hands[h].at.sub(middle).scale(13.0).limit(20.0)
-        let fix = want.sub(speed).limit(2.6)
+        let want = g.hands[h].at.sub(middle).scale(10.0).limit(8.0)
+        let fix = want.sub(speed).limit(1.6)
         // The whole body is carried too, else a large soft one trails far behind: it keeps its place under the
         // hand and takes off most of its weight. A uniform push does not deform it.
         let group = g.world.parts[g.hands[h].ids[0].to_u64()].group
@@ -263,7 +291,7 @@ fn Game.lead(mut g: Game) {
         centre = centre.scale(1.0 / count)
         going = going.scale(1.0 / count)
         let under = g.hands[h].at.sub(v2(0.0, 0.25))
-        let carry = under.sub(centre).scale(7.0).limit(16.0).sub(going).limit(0.9).add(v2(0.0, g.world.gravity * STEP * 0.85))
+        let carry = under.sub(centre).scale(6.0).limit(8.0).sub(going).limit(0.9).add(v2(0.0, g.world.gravity * STEP * 0.85))
         for i in 0..g.world.parts.len() {
             if g.world.parts[i].group == group { g.world.parts[i].v = g.world.parts[i].v.add(carry) }
         }
@@ -520,14 +548,13 @@ fn Game.tick(mut g: Game, input: Input) {
     g.controls(input)
     g.pour()
     g.lead()
-    // A crowded table is solved in half steps, so that soft pieces under a pile do not cross.
-    if g.world.parts.len() > 1400 {
-        g.world.h = STEP * 0.5
-        g.world.step()
-    } else {
-        g.world.h = STEP
-    }
+    // Half steps: at the top speed nothing moves more than a skin and a half in one of them.
+    g.world.h = STEP * 0.5
     g.world.step()
+    g.world.separate(g.blobs.view_of(), 3, 0.04)
+    g.world.step()
+    g.world.separate(g.blobs.view_of(), 4, 0.04)
+    g.world.keep_in(13.45, 17.8)
     if g.compare {
         g.other.xpbd_step()
     }

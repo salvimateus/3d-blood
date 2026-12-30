@@ -74,21 +74,11 @@ test "a fast yank turns no triangle for good and the jelly follows the hand" {
         if g.grab(from) is .Some(hand) { g.hands[0] = move hand }
         assert(g.hands[0].active)
         let worst: u32 = 0
-        for s in 0..90u32 {
+        for s in 0..180u32 {
             let t = std.f32.min((s + 1).to_f32() / 15.0, 1.0)
             g.carry(0, from.lerp(to, t))
-            g.lead()
-            g.world.step()
-            g.world.events.clear()
+            frame_of(mut g)
             worst = std.num.max(worst, turned(g.world))
-            if s % 10 == 0 {
-                let q = g.world.parts[g.hands[0].ids[0].to_u64()]
-                let qx = q.p.x
-                let qy = q.p.y
-                let vy = q.v.y
-                let n = g.hands[0].ids.len()
-                let _ = dbg("  s=$s q=($qx,$qy) vy=$vy held=$n")
-            }
         }
         let held = V2 {}
         for n in 0..g.hands[0].ids.len() { held = held.add(g.world.parts[g.hands[0].ids[n].to_u64()].p) }
@@ -136,4 +126,114 @@ test "the block of the paper rests on the soft cube with AVBD" {
     let other = g.other.bodies[g.other.bodies.len() - 1].p.y
     let _ = dbg("avbd cube=$a block=$top  xpbd cube=$b block=$other")
     assert(a > 1.2)
+}
+
+/// Share of the area of body `a` whose triangles lie inside body `b`, and whether its middle does.
+fn overlap(w: World, a: Blob, b: Blob) -> (f32, bool) {
+    let other = w.skin_of(b.first, b.last, b.link0, b.link1)
+    w.refresh(b.first, b.last, mut other)
+    let mine = w.skin_of(a.first, a.last, a.link0, a.link1)
+    w.refresh(a.first, a.last, mut mine)
+    if mine.low.x > other.high.x || other.low.x > mine.high.x || mine.low.y > other.high.y || other.low.y > mine.high.y { return (0.0, false) }
+    let inside: f32 = 0.0
+    let total: f32 = 0.0
+    for k in a.tri0..a.tri1 {
+        let t = w.tris[k.to_u64()]
+        let pa = w.parts[t.a.to_u64()].p
+        let pb = w.parts[t.b.to_u64()].p
+        let pc = w.parts[t.c.to_u64()].p
+        let area = std.f32.abs(pb.sub(pa).cross(pc.sub(pa))) * 0.5
+        total += area
+        // Three samples near the corners of each triangle.
+        let mid = pa.add(pb).add(pc).scale(1.0 / 3.0)
+        for corner in [pa, pb, pc] {
+            if w.inside_skin(other, mid.lerp(corner, 0.5)) { inside += area / 3.0 }
+        }
+    }
+    (inside / std.f32.max(total, 1.0e-6), w.inside_skin(other, mine.centre))
+}
+
+fn worst_overlap(g: Game) -> (f32, u32) {
+    let worst: f32 = 0.0
+    let centres: u32 = 0
+    for i in 0..g.blobs.len() {
+        for j in 0..g.blobs.len() {
+            if i == j { continue }
+            let (share, centre) = overlap(g.world, g.blobs[i], g.blobs[j])
+            worst = std.f32.max(worst, share)
+            if centre { centres += 1 }
+        }
+    }
+    (worst, centres)
+}
+
+/// Grabs a jelly, takes it somewhere in a quarter of a second, lets go and waits one second.
+fn fling(mut g: Game, from: V2, to: V2) {
+    g.drop_hand(0)
+    if g.grab(from) is .Some(hand) { g.hands[0] = move hand }
+    for s in 0..24u32 {
+        g.carry(0, from.lerp(to, std.f32.min((s + 1).to_f32() / 15.0, 1.0)))
+        frame_of(mut g)
+    }
+    g.drop_hand(0)
+    for _ in 0..60u32 { frame_of(mut g) }
+}
+
+fn frame_of(mut g: Game) {
+    g.lead()
+    g.world.h = STEP * 0.5
+    g.world.step()
+    g.world.separate(g.blobs.view_of(), 3, 0.04)
+    g.world.step()
+    g.world.separate(g.blobs.view_of(), 4, 0.04)
+    g.world.keep_in(13.45, 17.8)
+    g.world.events.clear()
+}
+
+test "two hundred fast drags and throws leave no jelly inside another" {
+    let g = Game.new(0)
+    g.hands.push(Hand {})
+    g.hands.push(Hand {})
+    for _ in 0..60u32 { frame_of(mut g) }
+    let rng = Rng { state: 99887766 }
+    let bad: u32 = 0
+    let worst_ever: f32 = 0.0
+    for n in 0..200u32 {
+        let k = rng.next() % g.blobs.len()
+        let from = g.world.centre(g.blobs[k]).add(v2(rng.range(-0.3, 0.3), rng.range(-0.3, 0.3)))
+        // Half of the throws go at another jelly.
+        let to = if n % 2 == 0 { g.world.centre(g.blobs[rng.next() % g.blobs.len()]) } else { v2(rng.range(-12.0, 12.0), rng.range(0.5, 11.0)) }
+        fling(mut g, from, to)
+        let (share, centres) = worst_overlap(g)
+        worst_ever = std.f32.max(worst_ever, share)
+        if share > 0.02 || centres > 0 {
+            bad += 1
+            if bad < 8 { let _ = dbg("drag $n: overlap=$share centres=$centres") }
+        }
+    }
+    let _ = dbg("drags with a jelly inside another: $bad of 200, worst share $worst_ever")
+    assert(bad == 0)
+    assert(g.world.all_finite())
+}
+
+test "the rain and heavy blocks leave no jelly inside another" {
+    let g = Game.new(0)
+    for _ in 0..30u32 { frame_of(mut g) }
+    for i in 0..8u32 {
+        g.drop_block(v2(-9.0 + i.to_f32() * 2.4, 12.0))
+        for _ in 0..25u32 { frame_of(mut g) }
+    }
+    for _ in 0..120u32 { frame_of(mut g) }
+    let (share, centres) = worst_overlap(g)
+    let _ = dbg("blocks: worst share $share centres=$centres")
+    assert(share <= 0.02 && centres == 0)
+    g.rain = 100
+    for _ in 0..800u32 {
+        g.pour()
+        frame_of(mut g)
+    }
+    let (wet, inside) = worst_overlap(g)
+    let jellies = g.blobs.len()
+    let _ = dbg("rain of $jellies: worst share $wet centres=$inside")
+    assert(wet <= 0.02 && inside == 0)
 }
