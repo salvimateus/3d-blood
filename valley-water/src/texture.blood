@@ -1,0 +1,80 @@
+/// One tiling noise texture for the shaders.
+namespace valley
+
+fn wrapped(x: f32, y: f32, period: u32, seed: u32) -> f32 {
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let tx = x - fx
+    let ty = y - fy
+    let sx = tx * tx * (3.0 - 2.0 * tx)
+    let sy = ty * ty * (3.0 - 2.0 * ty)
+    let i = fx.to_u32() % period
+    let j = fy.to_u32() % period
+    let i1 = (i + 1) % period
+    let j1 = (j + 1) % period
+    mixf(mixf(hashf(i, j, seed), hashf(i1, j, seed), sx), mixf(hashf(i, j1, seed), hashf(i1, j1, seed), sx), sy)
+}
+
+fn layered(u: f32, v: f32, start: u32, octaves: u32, seed: u32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 0.5
+    let period = start
+    for o in 0..octaves {
+        sum += amp * wrapped(u * period.to_f32(), v * period.to_f32(), period, seed + o)
+        period *= 2
+        amp *= 0.5
+    }
+    sum
+}
+
+/// Distance to the nearest and to the second nearest of one point per cell.
+fn cells(u: f32, v: f32, period: u32, seed: u32) -> (f32, f32) {
+    let x = u * period.to_f32()
+    let y = v * period.to_f32()
+    let i = x.to_u32()
+    let j = y.to_u32()
+    let first: f32 = 9.0
+    let second: f32 = 9.0
+    for dj in 0..3 {
+        for di in 0..3 {
+            let ci = (i + period + di.to_u32() - 1) % period
+            let cj = (j + period + dj.to_u32() - 1) % period
+            let px = i.to_f32() + di.to_f32() - 1.0 + hashf(ci, cj, seed)
+            let py = j.to_f32() + dj.to_f32() - 1.0 + hashf(ci, cj, seed + 1)
+            let d = std.f32.sqrt((x - px) * (x - px) + (y - py) * (y - py))
+            if d < first {
+                second = first
+                first = d
+            } else if d < second {
+                second = d
+            }
+        }
+    }
+    (first, second)
+}
+
+/// RG the slope of a height noise, B the walls of a foam-like network, A the height noise.
+pub fn noise_texture(size: u32, mut out: [u8]) {
+    let n = size.to_u64()
+    let heights = Vec.filled<f32>(n * n, 0.0)
+    for j in 0..n {
+        for i in 0..n {
+            heights[j * n + i] = layered(i.to_f32() / n.to_f32(), j.to_f32() / n.to_f32(), 8, 5, 77)
+        }
+    }
+    for j in 0..n {
+        for i in 0..n {
+            let c = j * n + i
+            let gx = heights[j * n + (i + 1) % n] - heights[j * n + (i + n - 1) % n]
+            let gy = heights[((j + 1) % n) * n + i] - heights[((j + n - 1) % n) * n + i]
+            let u = i.to_f32() / n.to_f32()
+            let v = j.to_f32() / n.to_f32()
+            let warp = (layered(u, v, 16, 3, 9) - 0.44) * 0.05
+            let (a, b) = cells(u + warp + 1.0, v - warp + 1.0, 18, 31)
+            out[c * 4] = (clampf(0.5 + gx * 7.0, 0.0, 1.0) * 255.0).to_u8()
+            out[c * 4 + 1] = (clampf(0.5 + gy * 7.0, 0.0, 1.0) * 255.0).to_u8()
+            out[c * 4 + 2] = (clampf(1.0 - (b - a) * 2.2, 0.0, 1.0) * 255.0).to_u8()
+            out[c * 4 + 3] = (clampf(heights[c] * 1.05, 0.0, 1.0) * 255.0).to_u8()
+        }
+    }
+}

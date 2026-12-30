@@ -1,0 +1,588 @@
+/// Triangle meshes. A vertex is position, normal, colour and material: ten floats.
+namespace valley
+
+pub const STRIDE: u64 = 10
+
+@derive(Copy)
+pub struct V3 {
+    x: f32
+    y: f32
+    z: f32
+}
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+pub fn V3.add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn V3.sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn V3.mul(a: V3, s: f32) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn V3.cross(a: V3, b: V3) -> V3 { V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+pub fn V3.length(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+pub fn V3.unit(a: V3) -> V3 { a.mul(1.0 / hi(a.length(), 0.000001)) }
+
+pub struct Mesh {
+    verts: Vec<f32>
+    indices: Vec<u32>
+}
+
+pub fn Mesh.new() -> Mesh { Mesh { verts: [], indices: [] } }
+
+pub fn Mesh.vertex(mut m: Mesh, p: V3, n: V3, c: V3, material: f32) -> u32 {
+    let id = (m.verts.len() / STRIDE).to_u32()
+    m.verts.push(p.x)
+    m.verts.push(p.y)
+    m.verts.push(p.z)
+    m.verts.push(n.x)
+    m.verts.push(n.y)
+    m.verts.push(n.z)
+    m.verts.push(c.x)
+    m.verts.push(c.y)
+    m.verts.push(c.z)
+    m.verts.push(material)
+    id
+}
+
+pub fn Mesh.triangle(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.indices.push(a)
+    m.indices.push(b)
+    m.indices.push(c)
+}
+
+pub fn Mesh.quad(mut m: Mesh, a: u32, b: u32, c: u32, d: u32) {
+    m.triangle(a, b, c)
+    m.triangle(a, c, d)
+}
+
+/// Normals of the vertices from `first` on, from the triangles that use them.
+pub fn Mesh.smooth_normals(mut m: Mesh, first_vertex: u64, first_index: u64) {
+    for v in first_vertex..m.verts.len() / STRIDE {
+        m.verts[v * STRIDE + 3] = 0.0
+        m.verts[v * STRIDE + 4] = 0.0
+        m.verts[v * STRIDE + 5] = 0.0
+    }
+    for t in 0..(m.indices.len() - first_index) / 3 {
+        let a = m.indices[first_index + t * 3].to_u64()
+        let b = m.indices[first_index + t * 3 + 1].to_u64()
+        let c = m.indices[first_index + t * 3 + 2].to_u64()
+        let pa = point(m, a)
+        let n = point(m, b).sub(pa).cross(point(m, c).sub(pa))
+        for v in [a, b, c] {
+            m.verts[v * STRIDE + 3] += n.x
+            m.verts[v * STRIDE + 4] += n.y
+            m.verts[v * STRIDE + 5] += n.z
+        }
+    }
+    for v in first_vertex..m.verts.len() / STRIDE {
+        let o = v * STRIDE + 3
+        let n = v3(m.verts[o], m.verts[o + 1], m.verts[o + 2]).unit()
+        m.verts[o] = n.x
+        m.verts[o + 1] = n.y
+        m.verts[o + 2] = n.z
+    }
+}
+
+fn point(m: Mesh, v: u64) -> V3 {
+    v3(m.verts[v * STRIDE], m.verts[v * STRIDE + 1], m.verts[v * STRIDE + 2])
+}
+
+/// A box turned by `yaw`, with flat faces.
+pub fn add_box(mut m: Mesh, centre: V3, half: V3, yaw: f32, colour: V3, material: f32) {
+    let cs = std.f32.cos(yaw)
+    let sn = std.f32.sin(yaw)
+    let axes: [V3; 3] = [v3(cs, 0.0, sn), v3(0.0, 1.0, 0.0), v3(-sn, 0.0, cs)]
+    let sizes: [f32; 3] = [half.x, half.y, half.z]
+    for face in 0..6 {
+        let axis = face / 2
+        let sign: f32 = if face % 2 == 0 { 1.0 } else { -1.0 }
+        let n = axes[axis].mul(sign)
+        let a = axes[(axis + 1) % 3].mul(sizes[(axis + 1) % 3] * sign)
+        let b = axes[(axis + 2) % 3].mul(sizes[(axis + 2) % 3])
+        let o = centre.add(n.mul(sizes[axis]))
+        let p = m.vertex(o.sub(a).sub(b), n, colour, material)
+        let q = m.vertex(o.add(a).sub(b), n, colour, material)
+        let r = m.vertex(o.add(a).add(b), n, colour, material)
+        let s = m.vertex(o.sub(a).add(b), n, colour, material)
+        m.quad(p, q, r, s)
+    }
+}
+
+/// A tube from a to b with radius r0 to r1, closed by flat ends.
+pub fn add_tube(mut m: Mesh, a: V3, b: V3, r0: f32, r1: f32, sides: u32, colour: V3, material: f32) {
+    let axis = b.sub(a).unit()
+    let side = axis.cross(if absf(axis.y) < 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) }).unit()
+    let up = side.cross(axis)
+    let base = (m.verts.len() / STRIDE).to_u32()
+    for k in 0..=sides {
+        let angle = k.to_f32() / sides.to_f32() * 6.2831853
+        let d = side.mul(std.f32.cos(angle)).add(up.mul(std.f32.sin(angle)))
+        m.vertex(a.add(d.mul(r0)), d, colour, material)
+        m.vertex(b.add(d.mul(r1)), d, colour, material)
+    }
+    for k in 0..sides {
+        let o = base + k * 2
+        m.quad(o, o + 2, o + 3, o + 1)
+    }
+    for end in 0..2 {
+        let at = if end == 0 { a } else { b }
+        let radius = if end == 0 { r0 } else { r1 }
+        let n = if end == 0 { axis.mul(-1.0) } else { axis }
+        let centre = m.vertex(at, n, colour, material + 0.5)
+        let first = centre + 1
+        for k in 0..=sides {
+            let angle = k.to_f32() / sides.to_f32() * 6.2831853
+            let d = side.mul(std.f32.cos(angle)).add(up.mul(std.f32.sin(angle)))
+            m.vertex(at.add(d.mul(radius)), n, colour, material + 0.5)
+        }
+        for k in 0..sides {
+            if end == 0 { m.triangle(centre, first + k, first + k + 1) } else { m.triangle(centre, first + k + 1, first + k) }
+        }
+    }
+}
+
+/// Unit directions of a subdivided octahedron, and its triangles.
+fn sphere(steps: u32, mut points: Vec<V3>, mut faces: Vec<u32>) {
+    let corners: [V3; 6] = [v3(1.0, 0.0, 0.0), v3(-1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, -1.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 0.0, -1.0)]
+    let sides: [u32; 24] = [2, 4, 0, 2, 0, 5, 2, 5, 1, 2, 1, 4, 3, 0, 4, 3, 5, 0, 3, 1, 5, 3, 4, 1]
+    for f in 0..8 {
+        let a = corners[sides[f * 3].to_u64()]
+        let b = corners[sides[f * 3 + 1].to_u64()]
+        let c = corners[sides[f * 3 + 2].to_u64()]
+        let base = points.len().to_u32()
+        for i in 0..=steps {
+            for j in 0..=steps - i {
+                let u = i.to_f32() / steps.to_f32()
+                let v = j.to_f32() / steps.to_f32()
+                points.push(a.mul(1.0 - u - v).add(b.mul(u)).add(c.mul(v)).unit())
+            }
+        }
+        let row = base
+        for i in 0..steps {
+            let next = row + steps - i + 1
+            for j in 0..steps - i {
+                faces.push(row + j)
+                faces.push(next + j)
+                faces.push(row + j + 1)
+                if j + 1 < steps - i {
+                    faces.push(row + j + 1)
+                    faces.push(next + j)
+                    faces.push(next + j + 1)
+                }
+            }
+            row = next
+        }
+    }
+}
+
+/// A boulder whose top is the same surface that the water feels.
+pub fn add_rock(mut m: Mesh, r: Rock, steps: u32) {
+    let points: Vec<V3> = []
+    let faces: Vec<u32> = []
+    sphere(steps, mut points, mut faces)
+    let first_vertex = m.verts.len() / STRIDE
+    let first_index = m.indices.len()
+    let tone = hashf(r.seed, 11, 3)
+    for k in 0..points.len() {
+        let d = points[k]
+        let s = rock_bump(r, d.x, d.y, d.z)
+        // Creases finer than a water cell, which only the eye sees.
+        let crease = noise3(d.x * 11.0, d.y * 11.0, d.z * 11.0, r.seed + 4) - 0.5
+        let p = v3(r.x + r.rx * d.x * s, r.y + r.ry * d.y * s, r.z + r.rz * d.z * s).add(d.mul(crease * 0.07 * r.ry))
+        m.vertex(p, d, v3(tone, s, d.y), 1.0)
+    }
+    let base = first_vertex.to_u32()
+    for k in 0..faces.len() / 3 {
+        m.triangle(base + faces[k * 3], base + faces[k * 3 + 1], base + faces[k * 3 + 2])
+    }
+    m.smooth_normals(first_vertex, first_index)
+}
+
+/// The ground on the same samples as the water grid. Colour: distance outside the channel,
+/// dry-basin mud and how hollow the spot is.
+pub fn terrain_mesh(nx: u64, nz: u64) -> Mesh {
+    let m = Mesh.new()
+    let dx = LX / nx.to_f32()
+    let heights = Vec.filled<f32>(nx * nz, 0.0)
+    for j in 0..nz {
+        for i in 0..nx {
+            heights[j * nx + i] = ground((i.to_f32() + 0.5) * dx, (j.to_f32() + 0.5) * dx)
+        }
+    }
+    let reach = (1.2 / dx).to_u64() + 1
+    for j in 0..nz {
+        for i in 0..nx {
+            let c = j * nx + i
+            let x = (i.to_f32() + 0.5) * dx
+            let z = (j.to_f32() + 0.5) * dx
+            let h = heights[c]
+            let il = if i > 0 { c - 1 } else { c }
+            let ir = if i + 1 < nx { c + 1 } else { c }
+            let jl = if j > 0 { c - nx } else { c }
+            let jr = if j + 1 < nz { c + nx } else { c }
+            let n = v3(heights[il] - heights[ir], 2.0 * dx, heights[jl] - heights[jr]).unit()
+            let around = (heights[if i >= reach { c - reach } else { c }] + heights[if i + reach < nx { c + reach } else { c }]
+                + heights[if j >= reach { c - reach * nx } else { c }] + heights[if j + reach < nz { c + reach * nx } else { c }]) * 0.25
+            let near = nearest(x, z)
+            let bx = (x - 188.0) / 24.0
+            let bz = (z - 56.0) / 33.0
+            let basin = smooth(1.08, 0.85, std.f32.sqrt(bx * bx + bz * bz))
+            m.vertex(v3(x, h, z), n, v3(near.d - near.w, basin, clampf(around - h, -1.0, 1.0)), 0.0)
+        }
+    }
+    for j in 0..nz - 1 {
+        for i in 0..nx - 1 {
+            let a = (j * nx + i).to_u32()
+            let w = nx.to_u32()
+            m.triangle(a, a + w, a + 1)
+            m.triangle(a + 1, a + w, a + w + 1)
+        }
+    }
+    m
+}
+
+fn hills(x: f32, z: f32) -> f32 {
+    let cx = clampf(x, 0.6, LX - 0.6)
+    let cz = clampf(z, 0.6, LZ - 0.6)
+    let away = std.f32.sqrt((x - cx) * (x - cx) + (z - cz) * (z - cz))
+    let ridge = 1.0 - absf(fbm2(x * 0.013 + 3.0, z * 0.013, 57, 5))
+    ground(cx, cz) + smooth(0.0, 45.0, away) * (ridge * ridge * 34.0 - 14.0 + away * 0.06) + fbm2(x * 0.05, z * 0.05, 13, 3) * lo(away * 0.2, 3.5)
+}
+
+/// The mountains around the map, which no water reaches.
+pub fn hills_mesh() -> Mesh {
+    let m = Mesh.new()
+    let step: f32 = 2.5
+    let cols: u64 = 217
+    let rows: u64 = 173
+    for j in 0..rows {
+        for i in 0..cols {
+            let x = -160.0 + i.to_f32() * step
+            let z = -160.0 + j.to_f32() * step
+            let inside = x > 0.0 && x < LX && z > 0.0 && z < LZ
+            // Inside the map the sheet hides below the ground.
+            let h = if inside { ground(x, z) - 4.0 } else { hills(x, z) }
+            m.vertex(v3(x, h, z), v3(0.0, 1.0, 0.0), v3(50.0, 0.0, 0.0), 0.0)
+        }
+    }
+    for j in 0..rows - 1 {
+        for i in 0..cols - 1 {
+            let x = -160.0 + i.to_f32() * step
+            let z = -160.0 + j.to_f32() * step
+            if x > 3.0 && x + step < LX - 3.0 && z > 3.0 && z + step < LZ - 3.0 { continue }
+            let a = (j * cols + i).to_u32()
+            let w = cols.to_u32()
+            m.triangle(a, a + w, a + 1)
+            m.triangle(a + 1, a + w, a + w + 1)
+        }
+    }
+    m.smooth_normals(0, 0)
+    m
+}
+
+/// Pines on those mountains.
+pub fn far_trees(mut out: Vec<f32>) {
+    for row in 0..70 {
+        for col in 0..90 {
+            let i: u32 = col.to_u32()
+            let j: u32 = row.to_u32()
+            let x = -150.0 + (i.to_f32() + hashf(i, j, 71)) * 5.8
+            let z = -150.0 + (j.to_f32() + hashf(i, j, 72)) * 5.8
+            if x > -1.0 && x < LX + 1.0 && z > -1.0 && z < LZ + 1.0 { continue }
+            if fbm2(x * 0.03, z * 0.03, 73, 3) < -0.1 { continue }
+            out.push(x)
+            out.push(hills(x, z) - 0.4)
+            out.push(z)
+            out.push(4.0 + hashf(i, j, 74) * 4.0)
+            out.push(hashf(i, j, 75) * 6.28)
+            out.push(hashf(i, j, 76))
+        }
+    }
+}
+
+/// A broken stone face over the step of the ground at the cliff.
+fn add_cliff(mut m: Mesh, detail: u32) {
+    let step: f32 = if detail > 4 { 0.22 } else { 0.4 }
+    let across = (54.0 / step).to_u64()
+    let up: u64 = if detail > 4 { 28 } else { 16 }
+    let first_vertex = m.verts.len() / STRIDE
+    let first_index = m.indices.len()
+    for k in 0..=across {
+        let z = 37.0 + k.to_f32() * step
+        let face = cliff_at(z)
+        let low = ground(face + 0.9, z) - 0.5
+        let high = hi(ground(face - 0.8, z) - 0.08, low)
+        // The face behind the fall stays flat, so that the water passes in front of it.
+        let rough = smooth(2.8, 5.0, absf(z - 64.0))
+        for n in 0..=up {
+            let t = n.to_f32() / up.to_f32()
+            let y = mixf(low, high, t)
+            let broken = noise2(z * 0.55, y * 0.9, 83) * 0.9 + noise2(z * 1.7, y * 2.4, 84) * 0.35 - 0.3
+            let ledge = absf(noise2(z * 0.13, y * 1.25, 85) - 0.5) * 0.7
+            let lip = smooth(0.82, 1.0, t)
+            let x = face + 0.12 + (broken + ledge) * mixf(0.12, 1.0, rough) * (1.0 - lip) - lip * 0.5
+            m.vertex(v3(x, y, z), v3(1.0, 0.0, 0.0), v3(0.62, 1.0, 0.45), 1.0)
+        }
+    }
+    let base = first_vertex.to_u32()
+    let w = (up + 1).to_u32()
+    for k in 0..across {
+        for n in 0..up {
+            let a = base + k.to_u32() * w + n.to_u32()
+            m.triangle(a, a + 1, a + w)
+            m.triangle(a + 1, a + w + 1, a + w)
+        }
+    }
+    m.smooth_normals(first_vertex, first_index)
+}
+
+pub fn rocks_mesh(detail: u32) -> Mesh {
+    let m = Mesh.new()
+    add_cliff(mut m, detail)
+    let rocks = fixed_rocks()
+    for k in 0..rocks.len() {
+        let r = rocks[k]
+        let steps = if r.rx > 1.2 { detail * 2 } else if r.rx > 0.6 { detail + detail / 2 } else { detail }
+        add_rock(mut m, r, steps)
+    }
+    m
+}
+
+/// The stone wall of the dam, block by block, the gate posts and the walkway.
+pub fn dam_mesh() -> Mesh {
+    let m = Mesh.new()
+    let seed: u32 = 500
+    let course: f32 = 0.55
+    for row in 0..11 {
+        let y = DAM_TOP - (row.to_f32() + 0.5) * course
+        let z: f32 = GATE_Z - 16.0 + (if row % 2 == 0 { 0.0 } else { 0.5 })
+        while z < GATE_Z + 16.0 {
+            seed += 1
+            let length = 0.9 + hashf(seed, 1, 2) * 0.7
+            let from = z
+            let to = lo(z + length, GATE_Z + 16.0)
+            z = to
+            // The passage of the gate stays open up to the lintel.
+            let a = from
+            let b = to
+            if y < GATE_SILL + GATE_HEIGHT + 0.3 {
+                if a >= GATE_Z - GATE_HALF && b <= GATE_Z + GATE_HALF { continue }
+                if a < GATE_Z - GATE_HALF && b > GATE_Z - GATE_HALF { b = GATE_Z - GATE_HALF }
+                if a < GATE_Z + GATE_HALF && b > GATE_Z + GATE_HALF { a = GATE_Z + GATE_HALF }
+            }
+            if b - a < 0.15 { continue }
+            let tone = hashf(seed, 3, 2)
+            let thick = 1.04 + hashf(seed, 4, 2) * 0.14
+            add_box(mut m, v3(DAM_X, y, (a + b) * 0.5), v3(thick, course * 0.47, (b - a) * 0.485), 0.0, v3(tone, 0.0, 0.0), 4.0)
+        }
+    }
+    // The cap stones.
+    for k in 0..26 {
+        let z = GATE_Z - 15.6 + k.to_f32() * 1.2
+        add_box(mut m, v3(DAM_X, DAM_TOP + 0.12, z), v3(1.3, 0.16, 0.57), 0.0, v3(hashf(k.to_u32(), 7, 7), 0.0, 0.0), 4.0)
+    }
+    // Iron guides of the gate, and the timber frame that carries the wheel.
+    let iron = v3(0.3, 0.0, 0.0)
+    for side in 0..2 {
+        let z = GATE_Z + (if side == 0 { -1.0 } else { 1.0 }) * (GATE_HALF + 0.08)
+        add_box(mut m, v3(DAM_X + 1.2, GATE_SILL + 1.9, z), v3(0.16, 2.1, 0.12), 0.0, iron, 3.0)
+        add_box(mut m, v3(DAM_X + 0.55, DAM_TOP + 1.25, z), v3(0.17, 1.15, 0.17), 0.0, v3(0.5, 0.0, 0.0), 2.0)
+    }
+    add_box(mut m, v3(DAM_X + 0.55, DAM_TOP + 2.35, GATE_Z), v3(0.2, 0.18, GATE_HALF + 0.45), 0.0, v3(0.4, 0.0, 0.0), 2.0)
+    // A wooden rail on the upstream side of the crest.
+    for k in 0..17 {
+        let z = GATE_Z - 15.0 + k.to_f32() * 1.875
+        add_box(mut m, v3(DAM_X - 1.05, DAM_TOP + 0.75, z), v3(0.07, 0.5, 0.07), 0.0, v3(0.6, 0.0, 0.0), 2.0)
+    }
+    add_box(mut m, v3(DAM_X - 1.05, DAM_TOP + 1.22, GATE_Z), v3(0.06, 0.06, 15.0), 0.0, v3(0.55, 0.0, 0.0), 2.0)
+    m
+}
+
+/// The gate plate, closed, with its bottom on the sill. The page lifts it.
+pub fn gate_mesh() -> Mesh {
+    let m = Mesh.new()
+    for k in 0..6 {
+        let y = GATE_SILL + 0.24 + k.to_f32() * 0.47
+        add_box(mut m, v3(DAM_X + 1.18, y, GATE_Z), v3(0.09, 0.225, GATE_HALF), 0.0, v3(hashf(k.to_u32(), 3, 3), 0.0, 0.0), 2.0)
+    }
+    for k in 0..3 {
+        let y = GATE_SILL + 0.35 + k.to_f32() * 1.1
+        add_box(mut m, v3(DAM_X + 1.29, y, GATE_Z), v3(0.03, 0.07, GATE_HALF + 0.02), 0.0, v3(0.35, 0.0, 0.0), 3.0)
+    }
+    // The stem that the wheel winds up.
+    add_tube(mut m, v3(DAM_X + 1.1, GATE_SILL + 2.6, GATE_Z), v3(DAM_X + 0.6, DAM_TOP + 2.2, GATE_Z), 0.07, 0.07, 10, v3(0.3, 0.0, 0.0), 3.0)
+    m
+}
+
+/// The iron wheel, around the origin in the yz plane.
+pub fn wheel_mesh() -> Mesh {
+    let m = Mesh.new()
+    let iron = v3(0.45, 0.0, 0.0)
+    let count: u32 = 28
+    for k in 0..count {
+        let a = k.to_f32() / count.to_f32() * 6.2831853
+        let b = (k + 1).to_f32() / count.to_f32() * 6.2831853
+        add_tube(mut m, v3(0.0, std.f32.sin(a) * 0.95, std.f32.cos(a) * 0.95), v3(0.0, std.f32.sin(b) * 0.95, std.f32.cos(b) * 0.95), 0.085, 0.085, 8, iron, 3.0)
+    }
+    for k in 0..6 {
+        let a = k.to_f32() / 6.0 * 6.2831853
+        add_tube(mut m, v3(0.0, 0.0, 0.0), v3(0.0, std.f32.sin(a) * 1.15, std.f32.cos(a) * 1.15), 0.055, 0.045, 8, iron, 3.0)
+    }
+    add_tube(mut m, v3(-0.18, 0.0, 0.0), v3(0.18, 0.0, 0.0), 0.17, 0.17, 12, v3(0.6, 0.0, 0.0), 3.0)
+    m
+}
+
+pub const LOG_HALF: f32 = 1.6
+pub const LOG_RADIUS: f32 = 0.27
+
+/// A log along x.
+pub fn log_mesh() -> Mesh {
+    let m = Mesh.new()
+    add_tube(mut m, v3(-LOG_HALF, 0.0, 0.0), v3(LOG_HALF, 0.0, 0.0), LOG_RADIUS, LOG_RADIUS * 0.86, 14, v3(0.5, 0.0, 0.0), 6.0)
+    add_tube(mut m, v3(0.3, 0.1, 0.0), v3(0.75, 0.48, 0.2), 0.08, 0.04, 7, v3(0.4, 0.0, 0.0), 6.0)
+    m
+}
+
+/// A small rowing boat, its bow towards +x, with the waterline at y = 0.
+pub fn boat_mesh() -> Mesh {
+    let m = Mesh.new()
+    let long: u32 = 20
+    let round: u32 = 12
+    for skin in 0..2 {
+        let first_vertex = m.verts.len() / STRIDE
+        let first_index = m.indices.len()
+        let shrink: f32 = if skin == 0 { 1.0 } else { 0.86 }
+        for i in 0..=long {
+            let t = i.to_f32() / long.to_f32()
+            let x = (t - 0.5) * 3.0
+            let beam = std.f32.sqrt(hi(1.0 - std.f32.pow(absf(t * 1.9 - 0.85) / 1.06, 2.6), 0.0)) * 0.66 * shrink
+            let sheer = 0.3 + (t - 0.5) * (t - 0.5) * 0.7
+            for k in 0..=round {
+                let a = (k.to_f32() / round.to_f32() - 0.5) * 3.14159
+                let y = sheer - std.f32.cos(a) * (sheer + 0.22) * shrink
+                let colour = if skin == 0 { v3(0.55, if y > sheer - 0.12 { 1.0 } else { 0.0 }, 0.0) } else { v3(0.35, 0.0, 0.0) }
+                m.vertex(v3(x * (if skin == 0 { 1.0 } else { 0.96 }), y, std.f32.sin(a) * beam), v3(0.0, 1.0, 0.0), colour, 2.0)
+            }
+        }
+        let first = first_vertex.to_u32()
+        for i in 0..long {
+            for k in 0..round {
+                let a = first + i * (round + 1) + k
+                let b = a + round + 1
+                if skin == 0 { m.quad(a, b, b + 1, a + 1) } else { m.quad(a, a + 1, b + 1, b) }
+            }
+        }
+        m.smooth_normals(first_vertex, first_index)
+    }
+    // Gunwales and two seats.
+    for k in 0..2 {
+        add_box(mut m, v3(if k == 0 { -0.45 } else { 0.4 }, 0.17, 0.0), v3(0.12, 0.03, 0.56), 0.0, v3(0.75, 0.0, 0.0), 2.0)
+    }
+    m
+}
+
+/// A pine of unit height: a trunk and drooping layers of branches with ragged edges.
+pub fn pine_mesh(seed: u32, sides: u32) -> Mesh {
+    let m = Mesh.new()
+    add_tube(mut m, v3(0.0, -0.05, 0.0), v3(0.0, 0.75, 0.0), 0.028, 0.008, 6, v3(0.35, 0.0, 0.0), 6.0)
+    let layers: u32 = 11
+    for l in 0..layers {
+        let t = l.to_f32() / (layers - 1).to_f32()
+        let y = 0.17 + t * 0.77
+        let radius = (1.0 - t) * 0.26 + 0.035
+        let apex = m.vertex(v3(0.0, y + 0.11 + 0.03 * (1.0 - t), 0.0), v3(0.0, 1.0, 0.0), v3(t, 0.0, 0.0), 5.0)
+        let under = m.vertex(v3(0.0, y + 0.015, 0.0), v3(0.0, -1.0, 0.0), v3(t, 1.0, 0.0), 5.0)
+        let rim = (m.verts.len() / STRIDE).to_u32()
+        for k in 0..sides {
+            let a = (k.to_f32() + hashf(seed, l, k)) / sides.to_f32() * 6.2831853
+            let tip = if k % 2 == 0 { 1.0 } else { 0.55 }
+            let r = radius * tip * (0.8 + 0.4 * hashf(seed + 1, l, k))
+            let droop = -0.035 * tip - hashf(seed + 2, l, k) * 0.025
+            let n = v3(std.f32.cos(a), 0.55, std.f32.sin(a)).unit()
+            m.vertex(v3(std.f32.cos(a) * r, y + droop, std.f32.sin(a) * r), n, v3(t, 0.5, 0.0), 5.0)
+        }
+        for k in 0..sides {
+            let next = rim + (k + 1) % sides
+            m.triangle(apex, next, rim + k)
+            m.triangle(under, rim + k, next)
+        }
+    }
+    m
+}
+
+/// A tuft of grass of unit height.
+pub fn grass_mesh() -> Mesh {
+    let m = Mesh.new()
+    for k in 0..7 {
+        let a = k.to_f32() * 2.4
+        let lean = 0.15 + hashf(k.to_u32(), 1, 4) * 0.5
+        let base = v3(std.f32.cos(a) * 0.12, 0.0, std.f32.sin(a) * 0.12)
+        let tip = v3(std.f32.cos(a) * lean, 0.65 + hashf(k.to_u32(), 2, 4) * 0.35, std.f32.sin(a) * lean)
+        let side = v3(-std.f32.sin(a) * 0.045, 0.0, std.f32.cos(a) * 0.045)
+        let n = v3(std.f32.cos(a) * 0.4, 0.8, std.f32.sin(a) * 0.4).unit()
+        let p = m.vertex(base.sub(side), n, v3(0.0, 0.0, 0.0), 7.0)
+        let q = m.vertex(base.add(side), n, v3(0.0, 0.0, 0.0), 7.0)
+        let r = m.vertex(tip, n, v3(1.0, 0.0, 0.0), 7.0)
+        m.triangle(p, q, r)
+    }
+    m
+}
+
+fn close_to(x: f32, z: f32, ax: f32, az: f32, bx: f32, bz: f32, reach: f32) -> bool {
+    let ex = bx - ax
+    let ez = bz - az
+    let t = clampf(((x - ax) * ex + (z - az) * ez) / (ex * ex + ez * ez), 0.0, 1.0)
+    let dx = x - ax - ex * t
+    let dz = z - az - ez * t
+    dx * dx + dz * dz < reach * reach
+}
+
+fn in_view(x: f32, z: f32) -> bool {
+    (x > 38.0 && x < 70.0 && z > 46.0 && z < 78.0)
+        || close_to(x, z, 49.0, 55.0, 74.0, 68.0, 7.0)
+        || close_to(x, z, 84.0, 46.0, 95.0, 76.0, 6.0)
+        || close_to(x, z, 124.0, 64.0, 152.0, 74.0, 7.0)
+}
+
+/// Trees or grass tufts as x, y, z, size, turn and tint, six floats each.
+pub fn scatter(grass: bool, spacing: f32, mut out: Vec<f32>) {
+    let cols = (LX / spacing).to_u32()
+    let rows = (LZ / spacing).to_u32()
+    let rocks = fixed_rocks()
+    let seed: u32 = if grass { 61 } else { 23 }
+    for j in 0..rows {
+        for i in 0..cols {
+            let x = (i.to_f32() + hashf(i, j, seed)) * spacing
+            let z = (j.to_f32() + hashf(i, j, seed + 1)) * spacing
+            if x < 1.0 || x > LX - 1.0 || z < 1.0 || z > LZ - 1.0 { continue }
+            let near = nearest(x, z)
+            let e = near.d - near.w
+            let clump = fbm2(x * 0.07, z * 0.07, seed + 2, 3)
+            if grass {
+                if e < 0.55 || clump < -0.12 { continue }
+            } else if e < 4.2 || clump < -0.22 + hashf(i, j, seed + 3) * 0.4 {
+                continue
+            }
+            if absf(x - DAM_X) < 4.0 && absf(z - GATE_Z) < 19.0 { continue }
+            if !grass && in_view(x, z) { continue }
+            let lx = (x - 188.0) / 24.0
+            let lz = (z - 56.0) / 33.0
+            if lx * lx + lz * lz < (if grass { 1.0 } else { 1.3 }) { continue }
+            let ux = (x - 28.0) / 20.5
+            let uz = (z - 55.0) / 25.0
+            if x < 49.0 && ux * ux + uz * uz < (if grass { 1.12 } else { 1.3 }) { continue }
+            let y = ground(x, z)
+            let slope = absf(ground(x + 0.6, z) - y) + absf(ground(x, z + 0.6) - y)
+            if slope > (if grass { 0.7 } else { 0.95 }) { continue }
+            let buried = false
+            for k in 0..rocks.len() {
+                if rock_top(rocks[k], x, z) > y { buried = true }
+            }
+            if buried { continue }
+            let size = if grass { 0.13 + hashf(i, j, seed + 4) * 0.25 } else { 2.6 + hashf(i, j, seed + 4) * 3.6 + hi(clump, 0.0) * 2.0 }
+            out.push(x)
+            out.push(y - (if grass { 0.03 } else { 0.15 }))
+            out.push(z)
+            out.push(size)
+            out.push(hashf(i, j, seed + 5) * 6.2831853)
+            out.push(hashf(i, j, seed + 6))
+        }
+    }
+}

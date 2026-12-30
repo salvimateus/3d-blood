@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Abra a comporta do lago e veja a água descer o vale em tempo real.">
+<title>O vale da comporta</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --ink: oklch(97% 0.01 230); --glass: oklch(17% 0.02 240 / 0.82); --line: oklch(100% 0 0 / 0.14); --accent: oklch(82% 0.11 220); }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; background: #111820; color: var(--ink); font: 0.8125rem/1.4 system-ui, sans-serif; }
+  canvas { display: block; width: 100vw; height: 100dvh; touch-action: none; }
+  h1 { font-size: 0.9375rem; }
+  .card { position: fixed; background: var(--glass); border: 1px solid var(--line); border-radius: 0.7rem; }
+  #panel { top: 0.6rem; left: 0.6rem; width: min(17rem, 100vw - 1.2rem); padding: 0.6rem 0.75rem; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 0.1rem 0.6rem; margin-top: 0.35rem; font-variant-numeric: tabular-nums; }
+  dt { color: oklch(85% 0.02 230); }
+  dd { text-align: right; }
+  .machine { font-size: 0.6875rem; border-top: 1px solid var(--line); margin-top: 0.4rem; padding-top: 0.3rem; }
+  label { display: block; margin-top: 0.45rem; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+  nav { bottom: 0.4rem; left: 50%; translate: -50% 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 0.2rem; padding: 0.25rem; width: max-content; max-width: calc(100vw - 1rem); font-size: 0.6875rem; }
+  nav, #hint { transition: opacity 280ms; }
+  .idle nav, .idle #hint { opacity: 0; }
+  .idle nav:focus-within { opacity: 1; }
+  button { font: inherit; color: inherit; background: oklch(30% 0.03 240); border: 1px solid var(--line); border-radius: 0.45rem; padding: 0.15rem 0.45rem; min-height: 1.5rem; cursor: pointer; }
+  button:hover { background: oklch(38% 0.05 235); }
+  button:active { translate: 0 1px; }
+  button[aria-pressed="true"] { background: var(--accent); color: oklch(18% 0.03 240); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .sep { width: 1px; background: var(--line); margin-inline: 0.2rem; }
+  #hint { top: 0.6rem; right: 0.6rem; max-width: min(20rem, 100vw - 19rem); padding: 0.45rem 0.65rem; font-size: 0.75rem; }
+  #padhint { position: fixed; right: 0.6rem; top: 6rem; opacity: 0.8; font-size: 0.6875rem; text-shadow: 0 1px 2px #000; }
+  #loading { position: fixed; inset: 50% auto auto 50%; translate: -50% -50%; background: var(--glass); padding: 0.8rem 1.1rem; border-radius: 0.6rem; text-align: center; }
+  #reticle { position: fixed; top: 50%; left: 50%; width: 1.4rem; height: 1.4rem; translate: -50% -50%; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 2px #0008; pointer-events: none; }
+  .clean .card, .clean #padhint { display: none; }
+  @media (max-width: 40rem) {
+    #panel { width: 13rem; font-size: 0.6875rem; padding: 0.4rem 0.5rem; }
+    .machine, #hint, #padhint { display: none; }
+    nav button { padding: 0.2rem 0.4rem; font-size: 0.6875rem; }
+    .sep { display: none; }
+  }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="view" role="img" aria-label="Vale com um lago no alto, uma comporta, um riacho com pedras, uma cachoeira e um lago seco embaixo"></canvas>
+<section class="card" id="panel" aria-label="Painel da água">
+  <h1>O vale da comporta</h1>
+  <label for="gate">Comporta</label>
+  <input id="gate" type="range" min="0" max="100" value="0">
+  <dl>
+    <dt>Abertura</dt><dd id="opening">0%</dd>
+    <dt>Vazão</dt><dd id="flow">0,0 m³/s</dd>
+    <dt>Lago de cima</dt><dd id="upper">–</dd>
+    <dt>Lago de baixo</dt><dd id="lower">–</dd>
+  </dl>
+  <dl class="machine">
+    <dt>Quadros/s</dt><dd id="fps">–</dd>
+    <dt>Física</dt><dd id="physics">–</dd>
+    <dt>Grade</dt><dd id="cells">–</dd>
+    <dt>Partículas</dt><dd id="particles">–</dd>
+  </dl>
+</section>
+<p class="card" id="hint"></p>
+<p id="padhint">Controle Xbox: aperte um botão para ativar</p>
+<nav class="card" aria-label="Ações">
+  <button type="button" data-do="toggleGate">Abrir / fechar</button>
+  <span class="sep"></span>
+  <button type="button" data-do="view" data-value="1">Vale</button>
+  <button type="button" data-do="view" data-value="2">Comporta</button>
+  <button type="button" data-do="view" data-value="3">Corredeiras</button>
+  <button type="button" data-do="view" data-value="4">Cachoeira</button>
+  <button type="button" data-do="view" data-value="5">Lago</button>
+  <button type="button" data-do="follow">Seguir a água</button>
+  <span class="sep"></span>
+  <button type="button" data-do="rock" id="rock" aria-pressed="false" title="Clique põe uma pedra; botão direito tira">Pedra</button>
+  <button type="button" data-do="clearRocks">Limpar pedras</button>
+  <button type="button" data-do="log">Tronco</button>
+  <button type="button" data-do="boat">Barco</button>
+  <span class="sep"></span>
+  <button type="button" data-do="slow" id="slow" aria-pressed="false">Câmera lenta</button>
+  <button type="button" data-do="pause" id="pause" aria-pressed="false">Pausa</button>
+  <button type="button" data-do="reset">Esvaziar e recomeçar</button>
+  <button type="button" data-do="mute" id="mute" aria-pressed="false">Som ligado</button>
+  <button type="button" data-do="quality" id="quality">Qualidade</button>
+</nav>
+<div id="reticle" hidden></div>
+<p id="loading">Construindo o vale…</p>
+<!--SCRIPT-->
+</body>
+</html>

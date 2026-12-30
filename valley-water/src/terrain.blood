@@ -1,0 +1,300 @@
+/// The valley: ground height, the channel, the dam and the rocks. Metres, y up.
+namespace valley
+
+pub const LX: f32 = 220.0
+pub const LZ: f32 = 110.0
+/// The cliff line: ground jumps down here over one cell.
+pub const FALL_X: f32 = 120.0
+pub const DAM_X: f32 = 48.0
+pub const GATE_Z: f32 = 55.0
+pub const GATE_HALF: f32 = 2.4
+pub const GATE_SILL: f32 = 22.0
+pub const GATE_HEIGHT: f32 = 2.6
+pub const DAM_TOP: f32 = 26.6
+pub const UPPER_LEVEL: f32 = 25.0
+
+/// A point of the course: position, bed height and half width.
+@derive(Copy)
+pub struct Knot {
+    x: f32
+    z: f32
+    y: f32
+    w: f32
+}
+
+@derive(Copy)
+pub struct Pool {
+    x: f32
+    z: f32
+    r: f32
+    depth: f32
+}
+
+/// A boulder: a squashed sphere with noise on its radius.
+@derive(Copy)
+pub struct Rock {
+    x: f32
+    y: f32
+    z: f32
+    rx: f32
+    ry: f32
+    rz: f32
+    seed: u32
+}
+
+pub const UPPER_KNOTS: u64 = 10
+
+pub fn knot(i: u64) -> Knot {
+    let k: [Knot; 17] = [
+        Knot { x: 40.0, z: 55.0, y: 21.9, w: 6.0 },
+        Knot { x: 49.0, z: 55.0, y: 21.9, w: 2.8 },
+        Knot { x: 57.0, z: 54.0, y: 20.1, w: 2.8 },
+        Knot { x: 69.0, z: 44.0, y: 17.4, w: 2.6 },
+        Knot { x: 80.0, z: 41.0, y: 17.0, w: 4.0 },
+        Knot { x: 89.0, z: 47.0, y: 16.8, w: 2.6 },
+        Knot { x: 98.0, z: 61.0, y: 13.4, w: 2.4 },
+        Knot { x: 106.0, z: 68.0, y: 12.6, w: 4.0 },
+        Knot { x: 114.0, z: 66.0, y: 12.5, w: 3.0 },
+        Knot { x: 121.0, z: 64.0, y: 12.3, w: 3.2 },
+        // Below the fall.
+        Knot { x: 119.0, z: 64.3, y: 4.8, w: 4.2 },
+        Knot { x: 127.0, z: 63.0, y: 4.9, w: 3.8 },
+        Knot { x: 136.0, z: 57.0, y: 4.5, w: 2.6 },
+        Knot { x: 143.0, z: 45.0, y: 3.1, w: 4.2 },
+        Knot { x: 153.0, z: 43.0, y: 1.9, w: 4.4 },
+        Knot { x: 161.0, z: 50.0, y: 0.9, w: 3.2 },
+        Knot { x: 171.0, z: 54.0, y: 0.2, w: 4.0 },
+    ]
+    k[i]
+}
+
+pub const KNOTS: u64 = 17
+
+pub fn pool(i: u64) -> Pool {
+    let p: [Pool; 3] = [
+        Pool { x: 80.0, z: 41.5, r: 6.0, depth: 0.8 },
+        Pool { x: 107.0, z: 68.0, r: 6.5, depth: 0.8 },
+        Pool { x: 126.5, z: 63.2, r: 5.0, depth: 1.1 },
+    ]
+    p[i]
+}
+
+/// Distance from the centre line of one part of the course, with the bed height and width there.
+@derive(Copy)
+pub struct Near {
+    d: f32
+    y: f32
+    w: f32
+    s: f32
+}
+
+/// Where the cliff runs: straight across the stream, ragged away from it.
+pub fn cliff_at(z: f32) -> f32 {
+    FALL_X + smooth(5.0, 13.0, absf(z - 64.0)) * fbm2(z * 0.11, 3.7, 41, 3) * 9.0
+}
+
+/// The nearest point of the course on the side of the fall that holds x. `s` is the length along it.
+pub fn nearest(x: f32, z: f32) -> Near {
+    let upstream = x < cliff_at(z)
+    let first: u64 = if upstream { 0 } else { UPPER_KNOTS }
+    let last: u64 = if upstream { UPPER_KNOTS } else { KNOTS }
+    let best = Near { d: 1.0e9, y: 0.0, w: 1.0, s: 0.0 }
+    let score: f32 = 1.0e9
+    let along: f32 = if upstream { 0.0 } else { 90.0 }
+    for i in first..last - 1 {
+        let a = knot(i)
+        let b = knot(i + 1)
+        let ex = b.x - a.x
+        let ez = b.z - a.z
+        let len = std.f32.sqrt(ex * ex + ez * ez)
+        let t = clampf(((x - a.x) * ex + (z - a.z) * ez) / (len * len), 0.0, 1.0)
+        let dx = x - a.x - ex * t
+        let dz = z - a.z - ez * t
+        let d = std.f32.sqrt(dx * dx + dz * dz)
+        let y = mixf(a.y, b.y, t)
+        let w = mixf(a.w, b.w, t)
+        let value = y + bank(d - w)
+        if value < score {
+            score = value
+            best = Near { d, y, w, s: along + t * len }
+        }
+        along += len
+    }
+    best
+}
+
+/// The height of the valley side above the bed, at `e` metres outside the channel.
+fn bank(e: f32) -> f32 {
+    if e <= 0.0 { 0.0 } else { lo(e, 1.2) * 0.85 + hi(lo(e, 7.0) - 1.2, 0.0) * 0.42 + hi(e - 7.0, 0.0) * 0.75 }
+}
+
+fn ellipse(x: f32, z: f32, cx: f32, cz: f32, rx: f32, rz: f32) -> f32 {
+    let dx = (x - cx) / rx
+    let dz = (z - cz) / rz
+    std.f32.sqrt(dx * dx + dz * dz)
+}
+
+/// The bowl of a lake: a flat floor, then a shore that rises through `edge` and beyond.
+fn bowl(e: f32, floor: f32, edge: f32, outer: f32) -> f32 {
+    let inner = floor + (edge - floor) * e * e * e * e
+    if e < 1.0 { inner } else { edge + (e - 1.0) * outer }
+}
+
+/// The ground with no rocks.
+pub fn ground(x: f32, z: f32) -> f32 {
+    let n = nearest(x, z)
+    let e = n.d - n.w
+    let across = if e < 0.0 { 0.35 * (n.d / n.w) * (n.d / n.w) - 0.2 } else { 0.15 + bank(e) }
+    let channel = n.y + across
+    // The highland that the valley is cut into.
+    let cap = 30.5 - 0.135 * hi(x - 45.0, 0.0) + fbm2(x * 0.045, z * 0.045, 7, 4) * 4.5
+        + hi(absf(z - 55.0) - 38.0, 0.0) * 0.28
+    let h = lo(channel, cap)
+    for i in 0..3 {
+        let p = pool(i)
+        let dx = x - p.x
+        let dz = z - p.z
+        let q = (dx * dx + dz * dz) / (p.r * p.r)
+        // A pool stays on its side of the cliff.
+        if q < 1.0 && (p.x < FALL_X) == (x < cliff_at(z)) {
+            let dip = n.y + 0.3 - p.depth * (1.0 - q) * (1.4 - 0.4 * q)
+            h = lo(h, mixf(h, dip, smooth(1.0, 0.55, q)))
+        }
+    }
+    let wobble = fbm2(x * 0.09, z * 0.09, 19, 3) * 0.12
+    let upper = ellipse(x, z, 28.0, 55.0, 20.5, 25.0) + wobble * 0.5
+    if x < DAM_X + 0.5 {
+        h = lo(h, bowl(upper, 20.6, 25.7, 17.0))
+    }
+    let lower = ellipse(x, z, 188.0, 56.0, 24.0, 33.0) + wobble
+    if x >= cliff_at(z) {
+        h = lo(h, bowl(lower, 0.1, 3.8, 15.0))
+    }
+    // Fine relief, weak in the channel.
+    let rough = fbm2(x * 0.42, z * 0.42, 3, 3)
+    h += rough * (0.09 + 0.3 * smooth(0.0, 7.0, e) * smooth(0.95, 1.25, upper) * smooth(0.95, 1.25, lower))
+    // The stone dam, with a passage for the gate.
+    if x >= DAM_X - 0.9 && x <= DAM_X + 0.9 && absf(z - GATE_Z) < 16.0 {
+        if absf(z - GATE_Z) < GATE_HALF {
+            h = GATE_SILL - 0.1
+        } else {
+            h = hi(h, DAM_TOP)
+        }
+    } else if x > DAM_X - 0.9 && x < DAM_X + 4.0 && absf(z - GATE_Z) < GATE_HALF + 0.3 {
+        h = lo(h, GATE_SILL - 0.05)
+    } else if x > 37.0 && x < DAM_X && absf(z - GATE_Z) < 7.0 {
+        // A wide mouth, so that the lake feeds the gate without a drop.
+        h = lo(h, 21.5 + hi(absf(z - GATE_Z) - 4.5, 0.0) * 1.1)
+    }
+    // The border of the map is high, so that no water leaves it.
+    let border = lo(lo(x, LX - x), lo(z, LZ - z))
+    if border < 3.0 {
+        h = hi(h, 30.0 - 0.12 * x + (3.0 - border))
+    }
+    h
+}
+
+/// The radius of a rock in one direction, around 1.
+pub fn rock_bump(r: Rock, dx: f32, dy: f32, dz: f32) -> f32 {
+    0.74 + 0.36 * noise3(dx * 2.1 + 7.0, dy * 2.1 + 7.0, dz * 2.1 + 7.0, r.seed)
+        + 0.17 * noise3(dx * 5.0 + 3.0, dy * 5.0 + 3.0, dz * 5.0 + 3.0, r.seed + 9)
+}
+
+/// The top of a rock above (x, z), or a very low value outside it.
+pub fn rock_top(r: Rock, x: f32, z: f32) -> f32 {
+    let ux = (x - r.x) / r.rx
+    let uz = (z - r.z) / r.rz
+    let q = ux * ux + uz * uz
+    if q > 1.6 { return -100.0 }
+    let s: f32 = 1.0
+    let dy: f32 = 0.0
+    for pass in 0..3 {
+        let ax = ux / s
+        let az = uz / s
+        dy = std.f32.sqrt(hi(1.0 - ax * ax - az * az, 0.0))
+        s = rock_bump(r, ax, dy, az)
+    }
+    let ax = ux / s
+    let az = uz / s
+    if ax * ax + az * az > 1.0 { return -100.0 }
+    r.y + r.ry * dy * s
+}
+
+fn keeps_clear(x: f32, z: f32) -> bool {
+    absf(x - FALL_X) < 1.6 || (x > DAM_X - 4.0 && x < DAM_X + 5.0 && absf(z - GATE_Z) < 4.0)
+}
+
+fn make_rock(x: f32, z: f32, size: f32, seed: u32, sink: f32) -> Rock {
+    let a = hashf(seed, 1, 5)
+    let b = hashf(seed, 2, 5)
+    let ry = size * mixf(0.65, 1.1, hashf(seed, 3, 5))
+    Rock { x, y: ground(x, z) - ry * sink, z, rx: size * mixf(0.8, 1.3, a), ry, rz: size * mixf(0.8, 1.3, b), seed }
+}
+
+/// Every fixed rock of the scene: in the stream, on its banks and in the wide curve.
+pub fn fixed_rocks() -> Vec<Rock> {
+    let out: Vec<Rock> = []
+    let seed: u32 = 100
+    for i in 1..KNOTS - 1 {
+        if i == UPPER_KNOTS - 1 { continue }
+        let a = knot(i)
+        let b = knot(i + 1)
+        let ex = b.x - a.x
+        let ez = b.z - a.z
+        let len = std.f32.sqrt(ex * ex + ez * ez)
+        let count = (len * 0.85).to_u32()
+        for k in 0..count {
+            seed += 1
+            let t = (k.to_f32() + hashf(seed, 4, 1)) / count.to_f32()
+            let w = mixf(a.w, b.w, t)
+            let side = hashf(seed, 5, 1)
+            // A third lies in the water, the rest lines the banks.
+            let off = if side < 0.34 {
+                (hashf(seed, 6, 1) - 0.5) * 1.6 * w
+            } else {
+                (w + hashf(seed, 6, 1) * 1.8) * (if hashf(seed, 7, 1) < 0.5 { -1.0 } else { 1.0 })
+            }
+            let x = a.x + ex * t - ez / len * off
+            let z = a.z + ez * t + ex / len * off
+            if keeps_clear(x, z) || x > 168.0 { continue }
+            let big = hashf(seed, 8, 1)
+            let size = if side < 0.34 { 0.35 + big * big * 0.55 } else { 0.55 + big * big * 1.1 }
+            out.push(make_rock(x, z, size, seed, 0.35))
+        }
+    }
+    // Large rocks of the wide curve and of the cliff foot.
+    let large: [f32; 27] = [
+        141.0, 47.5, 1.9, 146.0, 41.0, 2.3, 150.0, 45.5, 1.5, 156.0, 41.5, 2.0, 149.0, 50.0, 1.3,
+        122.6, 67.6, 1.5, 123.0, 59.6, 1.7, 118.6, 68.4, 1.9, 118.4, 60.2, 1.8,
+    ]
+    for i in 0..9 {
+        let x = large[i * 3]
+        let z = large[i * 3 + 1]
+        out.push(make_rock(x, z, large[i * 3 + 2], 900 + i.to_u32(), 0.3))
+    }
+    // Broken stone that hides the flat face of the cliff.
+    for k in 0..44 {
+        seed += 1
+        let side: f32 = if k % 2 == 0 { -1.0 } else { 1.0 }
+        let z = 64.0 + side * (5.2 + hashf(seed, 1, 12) * 15.0)
+        let face = cliff_at(z)
+        let low = ground(face + 0.8, z)
+        let high = ground(face - 0.8, z)
+        if high - low < 1.2 { continue }
+        let size = 0.55 + hashf(seed, 2, 12) * 1.1
+        out.push(Rock { x: face + 0.5, y: low + 0.1, z, rx: size * 0.9, ry: size * mixf(0.6, 1.0, hashf(seed, 4, 12)), rz: size, seed })
+    }
+    // Boulders scattered around the lakes.
+    for k in 0..170 {
+        seed += 1
+        let lower = k % 2 == 0
+        let angle = hashf(seed, 1, 9) * 6.28318
+        let ring = mixf(0.92, 1.18, hashf(seed, 2, 9))
+        let x = (if lower { 188.0 } else { 28.0 }) + std.f32.cos(angle) * ring * (if lower { 24.0 } else { 20.5 })
+        let z = (if lower { 56.0 } else { 55.0 }) + std.f32.sin(angle) * ring * (if lower { 33.0 } else { 25.0 })
+        if x < 4.0 || x > 216.0 || (x > 42.0 && x < 170.0) { continue }
+        let big = hashf(seed, 3, 9)
+        out.push(make_rock(x, z, 0.3 + big * big * big * 1.7, seed, 0.4))
+    }
+    out
+}

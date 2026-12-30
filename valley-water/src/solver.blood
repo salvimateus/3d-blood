@@ -1,0 +1,631 @@
+/// Shallow water on a staggered grid over a horizontal strip of rows of the valley.
+///
+/// After Chentanez and Mueller 2010, "Real-Time Simulation of Large Bodies of Water with Small Scale
+/// Details", Section 2.1: semi-Lagrangian velocity, upwind flux-form height (Eqs. 4 to 7), explicit
+/// velocity update from the surface gradient (Eqs. 8 and 9), reflective wet-dry faces and the depth
+/// and speed clamps. Added here: outflow scaling in place of the clamp of negative depth, which keeps
+/// the volume; Manning friction; a limit on the driving head; a sluice gate and a fall.
+///
+/// A strip owns rows [own0, own1) and keeps GHOST rows of each neighbour, exchanged once per step.
+namespace valley
+
+pub const GHOST: u64 = 6
+const G: f32 = 9.81
+const UMAX: f32 = 11.0
+/// Depth below which a cell is dry.
+pub const EPS: f32 = 0.0005
+const MANNING2: f32 = 0.0009
+const TILE: u64 = 16
+/// Time that water takes to fall down the cliff, and how far it flies.
+pub const FALL_TIME: f32 = 1.2
+pub const FALL_REACH: f32 = 3.4
+/// Floats per cell in a halo row.
+pub const HALO: u64 = 6
+
+pub struct Sim {
+    nx: u64
+    nz: u64
+    dx: f32
+    dt: f32
+    /// First global row that is stored, and how many rows are stored.
+    r0: u64
+    nr: u64
+    own0: u64
+    own1: u64
+    base: Vec<f32>
+    b: Vec<f32>
+    h: Vec<f32>
+    u: Vec<f32>
+    v: Vec<f32>
+    ua: Vec<f32>
+    va: Vec<f32>
+    fx: Vec<f32>
+    fz: Vec<f32>
+    out: Vec<f32>
+    foam: Vec<f32>
+    mud: Vec<f32>
+    ever: Vec<f32>
+    sa: Vec<f32>
+    sb: Vec<f32>
+    /// Depth in the air over the fall, one slot per step of the fall and per row.
+    air: Vec<f32>
+    air_slots: u64
+    step: u64
+    tiles_x: u64
+    tiles_z: u64
+    wet: Vec<u8>
+    active: Vec<u32>
+    gate_col: u64
+    lip_col: u64
+    gate: f32
+    gate_volume: f64
+    lip_volume: f64
+    user_rocks: Vec<Rock>
+}
+
+pub fn step_length(nx: u64) -> f32 {
+    lo(0.55 * (LX / nx.to_f32()) / UMAX, 0.02)
+}
+
+pub fn Sim.new(nx: u64, nz: u64, own0: u64, own1: u64) -> Sim {
+    let r0 = if own0 > GHOST { own0 - GHOST } else { 0 }
+    let r1 = std.num.min(own1 + GHOST, nz)
+    let nr = r1 - r0
+    let n = nx * nr
+    let dx = LX / nx.to_f32()
+    let dt = step_length(nx)
+    let slots = (FALL_TIME / dt).to_u64() + 1
+    let tiles_x = (nx + TILE - 1) / TILE
+    let tiles_z = (nr + TILE - 1) / TILE
+    let s = Sim {
+        nx, nz, dx, dt, r0, nr, own0, own1,
+        base: Vec.filled<f32>(n, 0.0),
+        b: Vec.filled<f32>(n, 0.0),
+        h: Vec.filled<f32>(n, 0.0),
+        u: Vec.filled<f32>(n, 0.0),
+        v: Vec.filled<f32>(n, 0.0),
+        ua: Vec.filled<f32>(n, 0.0),
+        va: Vec.filled<f32>(n, 0.0),
+        fx: Vec.filled<f32>(n, 0.0),
+        fz: Vec.filled<f32>(n, 0.0),
+        out: Vec.filled<f32>(n, 0.0),
+        foam: Vec.filled<f32>(n, 0.0),
+        mud: Vec.filled<f32>(n, 0.0),
+        ever: Vec.filled<f32>(n, 0.0),
+        sa: Vec.filled<f32>(n, 0.0),
+        sb: Vec.filled<f32>(n, 0.0),
+        air: Vec.filled<f32>(slots * nr, 0.0),
+        air_slots: slots,
+        step: 0,
+        tiles_x, tiles_z,
+        wet: Vec.filled<u8>(tiles_x * tiles_z, 0),
+        active: Vec.with_capacity<u32>(tiles_x * tiles_z),
+        gate_col: (DAM_X / dx).to_u64(),
+        lip_col: (FALL_X / dx - 0.5).to_u64(),
+        gate: 0.0,
+        gate_volume: 0.0,
+        lip_volume: 0.0,
+        user_rocks: [],
+    }
+    build_bed(mut s)
+    fill_water(mut s)
+    s
+}
+
+fn raise(mut bed: Vec<f32>, r: Rock, nx: u64, r0: u64, nr: u64, dx: f32) {
+    let reach_x = r.rx * 1.3
+    let reach_z = r.rz * 1.3
+    let i0 = (hi(r.x - reach_x, 0.0) / dx).to_u64()
+    let i1 = std.num.min(((r.x + reach_x) / dx).to_u64() + 1, nx)
+    let j0 = std.num.max((hi(r.z - reach_z, 0.0) / dx).to_u64(), r0)
+    let j1 = std.num.min(((r.z + reach_z) / dx).to_u64() + 1, r0 + nr)
+    for j in j0..j1 {
+        for i in i0..i1 {
+            let c = (j - r0) * nx + i
+            bed[c] = hi(bed[c], rock_top(r, (i.to_f32() + 0.5) * dx, (j.to_f32() + 0.5) * dx))
+        }
+    }
+}
+
+fn build_bed(mut s: Sim) {
+    for j in 0..s.nr {
+        let z = ((j + s.r0).to_f32() + 0.5) * s.dx
+        for i in 0..s.nx {
+            s.base[j * s.nx + i] = ground((i.to_f32() + 0.5) * s.dx, z)
+        }
+    }
+    let rocks = fixed_rocks()
+    for k in 0..rocks.len() {
+        raise(mut s.base, rocks[k], s.nx, s.r0, s.nr, s.dx)
+    }
+    apply_rocks(mut s)
+}
+
+fn apply_rocks(mut s: Sim) {
+    for c in 0..s.b.len() {
+        s.b[c] = s.base[c]
+    }
+    for k in 0..s.user_rocks.len() {
+        let r = s.user_rocks[k]
+        raise(mut s.b, r, s.nx, s.r0, s.nr, s.dx)
+    }
+}
+
+/// The player's rocks. The water keeps its depth, so it rides up and runs off.
+pub fn set_rocks(mut s: Sim, data: [f32]) {
+    s.user_rocks.clear()
+    for k in 0..data.len() / 7 {
+        let o = k * 7
+        s.user_rocks.push(Rock {
+            x: data[o], y: data[o + 1], z: data[o + 2],
+            rx: data[o + 3], ry: data[o + 4], rz: data[o + 5],
+            seed: data[o + 6].to_u32(),
+        })
+    }
+    apply_rocks(mut s)
+}
+
+/// The upper lake at rest, the rest of the valley dry.
+pub fn fill_water(mut s: Sim) {
+    for j in 0..s.nr {
+        for i in 0..s.nx {
+            let c = j * s.nx + i
+            let upper = i <= s.gate_col
+            s.h[c] = if upper && s.b[c] < UPPER_LEVEL { UPPER_LEVEL - s.b[c] } else { 0.0 }
+            s.ever[c] = if s.h[c] > EPS { 1.0 } else { 0.0 }
+            s.u[c] = 0.0
+            s.v[c] = 0.0
+            s.ua[c] = 0.0
+            s.va[c] = 0.0
+            s.foam[c] = 0.0
+            s.mud[c] = 0.0
+            s.sa[c] = 0.0
+            s.sb[c] = 0.0
+        }
+    }
+    for k in 0..s.air.len() {
+        s.air[k] = 0.0
+    }
+    s.gate = 0.0
+    s.gate_volume = 0.0
+    s.lip_volume = 0.0
+    mark_rows(mut s, 0, s.nr)
+}
+
+fn mark_rows(mut s: Sim, j0: u64, j1: u64) {
+    for j in j0..j1 {
+        for i in 0..s.nx {
+            if s.h[j * s.nx + i] > EPS {
+                s.wet[(j / TILE) * s.tiles_x + i / TILE] = 1
+            }
+        }
+    }
+}
+
+/// Tiles that hold water, and their neighbours.
+fn choose_tiles(mut s: Sim) {
+    s.active.clear()
+    for tz in 0..s.tiles_z {
+        for tx in 0..s.tiles_x {
+            let found = false
+            for z in (if tz > 0 { tz - 1 } else { 0 })..std.num.min(tz + 2, s.tiles_z) {
+                for x in (if tx > 0 { tx - 1 } else { 0 })..std.num.min(tx + 2, s.tiles_x) {
+                    if s.wet[z * s.tiles_x + x] != 0 { found = true }
+                }
+            }
+            if found { s.active.push((tz * s.tiles_x + tx).to_u32()) }
+        }
+    }
+    for k in 0..s.wet.len() {
+        s.wet[k] = 0
+    }
+}
+
+/// Columns and rows of an active tile, without the outermost ring of the strip.
+@derive(Copy)
+struct Span {
+    i0: u64
+    i1: u64
+    j0: u64
+    j1: u64
+}
+
+fn span(s: Sim, k: u64) -> Span {
+    let t = s.active[k].to_u64()
+    let tx = t % s.tiles_x
+    let tz = t / s.tiles_x
+    Span {
+        i0: std.num.max(tx * TILE, 1),
+        i1: std.num.min((tx + 1) * TILE, s.nx - 1),
+        j0: std.num.max(tz * TILE, 1),
+        j1: std.num.min((tz + 1) * TILE, s.nr - 1),
+    }
+}
+
+/// Bilinear sample at (x, z) in units of the samples themselves.
+@inline
+fn sample(f: [f32], nx: u64, nr: u64, x: f32, z: f32) -> f32 {
+    let cx = clampf(x, 0.0, (nx - 1).to_f32() - 0.001)
+    let cz = clampf(z, 0.0, (nr - 1).to_f32() - 0.001)
+    let i = cx.to_u64()
+    let j = cz.to_u64()
+    let tx = cx - i.to_f32()
+    let tz = cz - j.to_f32()
+    let c = j * nx + i
+    mixf(mixf(f[c], f[c + 1], tx), mixf(f[c + nx], f[c + nx + 1], tx), tz)
+}
+
+fn land(mut s: Sim) {
+    let slot = s.step % s.air_slots
+    let first = s.lip_col + (FALL_REACH / s.dx).to_u64()
+    for j in 0..s.nr {
+        let water = s.air[slot * s.nr + j]
+        if water <= 0.0 { continue }
+        s.air[slot * s.nr + j] = 0.0
+        let spread = (1.5 / s.dx).to_u64() + 1
+        let share = water / spread.to_f32()
+        for k in 0..spread {
+            let c = j * s.nx + first + k
+            let mixing = share / (s.h[c] + share)
+            s.u[c] = mixf(s.u[c], 3.0, mixing)
+            s.h[c] += share
+            s.foam[c] = lo(s.foam[c] + mixing * 3.0 + 0.25, 1.0)
+            s.ever[c] = 1.0
+            s.wet[(j / TILE) * s.tiles_x + (first + k) / TILE] = 1
+        }
+    }
+}
+
+fn advect(mut s: Sim) {
+    let nx = s.nx
+    let nr = s.nr
+    let r = s.dt / s.dx
+    for k in 0..s.active.len() {
+        let p = span(s, k)
+        for j in p.j0..p.j1 {
+            for i in p.i0..p.i1 {
+                let c = j * nx + i
+                let x = i.to_f32()
+                let z = j.to_f32()
+                // The u samples sit at (i + 1, j + 0.5), the v samples at (i + 0.5, j + 1).
+                let cv = (s.v[c] + s.v[c + 1] + s.v[c - nx] + s.v[c - nx + 1]) * 0.25
+                s.ua[c] = if s.u[c] != 0.0 || cv != 0.0 || s.u[c - 1] != 0.0 {
+                    sample(s.u, nx, nr, x - s.u[c] * r, z - cv * r)
+                } else { 0.0 }
+                let cu = (s.u[c] + s.u[c - 1] + s.u[c + nx] + s.u[c + nx - 1]) * 0.25
+                s.va[c] = if s.v[c] != 0.0 || cu != 0.0 || s.v[c - nx] != 0.0 {
+                    sample(s.v, nx, nr, x - cu * r, z - s.v[c] * r)
+                } else { 0.0 }
+                // Foam and mud ride at the cell centres.
+                if s.h[c] > EPS {
+                    let mx = (s.u[c] + s.u[c - 1]) * 0.5
+                    let mz = (s.v[c] + s.v[c - nx]) * 0.5
+                    s.sa[c] = sample(s.foam, nx, nr, x - mx * r, z - mz * r)
+                    s.sb[c] = sample(s.mud, nx, nr, x - mx * r, z - mz * r)
+                } else {
+                    s.sa[c] = 0.0
+                    s.sb[c] = 0.0
+                }
+            }
+        }
+    }
+}
+
+/// Depth that a face carries: the upwind depth, less the excess of very deep water (Section 2.1.5).
+@inline
+fn carried(s: Sim, donor: u64, most: f32) -> f32 {
+    let d = s.h[donor]
+    if d <= most { d } else {
+        let around = (s.h[donor - 1] + s.h[donor + 1] + s.h[donor - s.nx] + s.h[donor + s.nx]) * 0.25
+        hi(d - hi(around - most, 0.0), 0.0)
+    }
+}
+
+fn gate_row(s: Sim, j: u64) -> bool {
+    absf(((j + s.r0).to_f32() + 0.5) * s.dx - GATE_Z) < GATE_HALF
+}
+
+fn fluxes(mut s: Sim) {
+    let nx = s.nx
+    let r = s.dt / s.dx
+    let most = 2.0 * s.dx / (G * s.dt)
+    let opening = s.gate * GATE_HEIGHT
+    for k in 0..s.active.len() {
+        let p = span(s, k)
+        for j in p.j0..p.j1 {
+            for i in p.i0..p.i1 {
+                let c = j * nx + i
+                s.out[c] = 0.0
+                // The gate sets its own speed: the advected one would be the slow water behind it.
+                let ux = if i == s.gate_col && gate_row(s, j) { s.u[c] } else { s.ua[c] }
+                let donor = if ux > 0.0 { c } else { c + 1 }
+                s.fx[c] = if i == s.lip_col { 0.0 }
+                    else if ux == 0.0 || donor % nx == 0 || donor % nx == nx - 1 { 0.0 }
+                    else {
+                        let deep = carried(s, donor, most)
+                        r * ux * (if i == s.gate_col { lo(deep, opening) } else { deep })
+                    }
+                let uz = s.va[c]
+                let below = if uz > 0.0 { c } else { c + nx }
+                let jd = below / nx
+                s.fz[c] = if uz == 0.0 || jd == 0 || jd == s.nr - 1 { 0.0 } else { r * uz * carried(s, below, most) }
+            }
+        }
+    }
+}
+
+/// Moves the water. Each face takes from one cell exactly what it gives to the other.
+fn transport(mut s: Sim) {
+    let nx = s.nx
+    let r = s.dt / s.dx
+    for k in 0..s.active.len() {
+        let p = span(s, k)
+        for j in p.j0..p.j1 {
+            for i in p.i0..p.i1 {
+                let c = j * nx + i
+                let f = s.fx[c]
+                if f > 0.0 { s.out[c] += f } else if f < 0.0 { s.out[c + 1] -= f }
+                let g = s.fz[c]
+                if g > 0.0 { s.out[c] += g } else if g < 0.0 { s.out[c + nx] -= g }
+                if i == s.lip_col && s.h[c] > EPS {
+                    let speed = hi(s.ua[c], 0.65 * std.f32.sqrt(G * s.h[c]))
+                    s.out[c] += r * speed * s.h[c]
+                }
+            }
+        }
+    }
+    // `out` turns into the share of each outflow that the cell can pay.
+    for k in 0..s.active.len() {
+        let p = span(s, k)
+        for j in p.j0..p.j1 {
+            for i in p.i0..p.i1 {
+                let c = j * nx + i
+                let asked = s.out[c]
+                s.out[c] = if asked > s.h[c] { s.h[c] / asked } else { 1.0 }
+            }
+        }
+    }
+    let slot = s.step % s.air_slots
+    for k in 0..s.active.len() {
+        let p = span(s, k)
+        for j in p.j0..p.j1 {
+            let owned = j + s.r0 >= s.own0 && j + s.r0 < s.own1
+            for i in p.i0..p.i1 {
+                let c = j * nx + i
+                if i == s.lip_col && s.h[c] > EPS {
+                    let speed = hi(s.ua[c], 0.65 * std.f32.sqrt(G * s.h[c]))
+                    let taken = lo(r * speed * s.h[c] * s.out[c], s.h[c])
+                    s.h[c] -= taken
+                    s.air[slot * s.nr + j] += taken
+                    if owned { s.lip_volume += taken.to_f64() }
+                }
+                let f = s.fx[c]
+                if f != 0.0 {
+                    let share = if f > 0.0 { s.out[c] } else { s.out[c + 1] }
+                    let moved = f * share
+                    s.h[c] -= moved
+                    s.h[c + 1] += moved
+                    if i == s.gate_col && owned { s.gate_volume += moved.to_f64() }
+                }
+                let g = s.fz[c]
+                if g != 0.0 {
+                    let share = if g > 0.0 { s.out[c] } else { s.out[c + nx] }
+                    let moved = g * share
+                    s.h[c] -= moved
+                    s.h[c + nx] += moved
+                }
+            }
+        }
+    }
+}
+
+/// The new velocity of one face from the surfaces on its two sides.
+@inline
+fn drive(hl: f32, bl: f32, hr: f32, br: f32, carried_on: f32, dt: f32, dx: f32) -> f32 {
+    let el = bl + hl
+    let er = br + hr
+    let dry_l = hl <= EPS
+    let dry_r = hr <= EPS
+    if (dry_l && dry_r) || (dry_l && bl > er) || (dry_r && br > el) { return 0.0 }
+    // A drop in the bed drives no harder than a slope of about one.
+    let step = clampf(er - el, -(hl + 1.1 * dx), hr + 1.1 * dx)
+    let w = carried_on - G * dt / dx * step
+    if (w > 0.0 && dry_l) || (w < 0.0 && dry_r) { return 0.0 }
+    let deep = hi(if w > 0.0 { hl } else { hr }, 0.015)
+    let slowed = w / (1.0 + dt * G * MANNING2 * absf(w) / (deep * std.f32.sqrt(deep)))
+    clampf(slowed, -UMAX, UMAX)
+}
+
+fn accelerate(mut s: Sim) {
+    let nx = s.nx
+    let dt = s.dt
+    let dx = s.dx
+    let opening = s.gate * GATE_HEIGHT
+    for k in 0..s.active.len() {
+        let p = span(s, k)
+        for j in p.j0..p.j1 {
+            for i in p.i0..p.i1 {
+                let c = j * nx + i
+                let h = s.h[c]
+                let b = s.b[c]
+                s.u[c] = drive(h, b, s.h[c + 1], s.b[c + 1], s.ua[c], dt, dx)
+                s.v[c] = drive(h, b, s.h[c + nx], s.b[c + nx], s.va[c], dt, dx)
+                if i == s.lip_col {
+                    s.u[c] = if h > EPS { lo(hi(s.ua[c], 0.65 * std.f32.sqrt(G * h)), UMAX) } else { 0.0 }
+                }
+                if i == s.gate_col && gate_row(s, j) {
+                    if opening < 0.02 {
+                        s.u[c] = 0.0
+                    } else {
+                        let el = b + h
+                        let er = s.b[c + 1] + s.h[c + 1]
+                        let head = hi(hi(el, er) - hi(lo(el, er), GATE_SILL), 0.0)
+                        let speed = 0.85 * std.f32.sqrt(2.0 * G * head)
+                        s.u[c] = if el > er { if h > EPS { speed } else { 0.0 } } else if s.h[c + 1] > EPS { -speed } else { 0.0 }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Foam from water that piles up, races or breaks over a step; mud where the front meets dry ground.
+fn colour(mut s: Sim) {
+    let nx = s.nx
+    let dt = s.dt
+    let dx = s.dx
+    let fade = 1.0 - dt / 2.2
+    let settle = 1.0 - dt / 24.0
+    for k in 0..s.active.len() {
+        let p = span(s, k)
+        let found = false
+        for j in p.j0..p.j1 {
+            for i in p.i0..p.i1 {
+                let c = j * nx + i
+                let h = s.h[c]
+                if h <= EPS {
+                    if h < 0.0 && h > -0.0001 { s.h[c] = 0.0 }
+                    s.foam[c] = 0.0
+                    s.mud[c] = 0.0
+                    continue
+                }
+                found = true
+                let um = (s.u[c] + s.u[c - 1]) * 0.5
+                let vm = (s.v[c] + s.v[c - nx]) * 0.5
+                let speed2 = um * um + vm * vm
+                let foam = s.sa[c] * fade
+                let mud = s.sb[c] * settle
+                let squeeze = -(s.u[c] - s.u[c - 1] + s.v[c] - s.v[c - nx]) / dx
+                foam += hi(squeeze - 1.7, 0.0) * 0.45 * dt * lo(h * 8.0, 1.0)
+                if speed2 > 6.0 {
+                    // Only wet neighbours tell the slope: a dry bank is not a breaking wave.
+                    let level = s.b[c] + h
+                    let xl = if s.h[c - 1] > EPS { s.b[c - 1] + s.h[c - 1] } else { level }
+                    let xr = if s.h[c + 1] > EPS { s.b[c + 1] + s.h[c + 1] } else { level }
+                    let zl = if s.h[c - nx] > EPS { s.b[c - nx] + s.h[c - nx] } else { level }
+                    let zr = if s.h[c + nx] > EPS { s.b[c + nx] + s.h[c + nx] } else { level }
+                    let steep = lo((absf(xr - xl) + absf(zr - zl)) * 0.5 / dx, 1.2)
+                    foam += hi(steep - 0.34, 0.0) * lo(speed2 - 6.0, 25.0) * 0.17 * dt
+                }
+                if s.ever[c] == 0.0 {
+                    s.ever[c] = 1.0
+                    foam = hi(foam, 0.6)
+                    mud = 1.0
+                }
+                s.foam[c] = lo(foam, 1.0)
+                s.mud[c] = mud
+            }
+        }
+        if found { s.wet[s.active[k].to_u64()] = 1 }
+    }
+}
+
+/// One fixed step. The ghost rows must hold the neighbours' state of the same step.
+pub fn advance(mut s: Sim) {
+    mark_rows(mut s, 0, std.num.min(GHOST + 1, s.nr))
+    mark_rows(mut s, if s.nr > GHOST + 1 { s.nr - GHOST - 1 } else { 0 }, s.nr)
+    land(mut s)
+    choose_tiles(mut s)
+    advect(mut s)
+    fluxes(mut s)
+    transport(mut s)
+    accelerate(mut s)
+    colour(mut s)
+    s.step += 1
+}
+
+/// Copies owned rows that a neighbour keeps as ghosts: the first rows (`top` false) or the last.
+pub fn pack(s: Sim, top: bool, mut out: [f32]) {
+    let first = if top { s.own1 - GHOST - s.r0 } else { s.own0 - s.r0 }
+    let n = GHOST * s.nx
+    let start = first * s.nx
+    for k in 0..n {
+        let c = start + k
+        out[k] = s.h[c]
+        out[n + k] = s.u[c]
+        out[2 * n + k] = s.v[c]
+        out[3 * n + k] = s.foam[c]
+        out[4 * n + k] = s.mud[c]
+        out[5 * n + k] = s.ever[c]
+    }
+}
+
+/// Fills the ghost rows before (`top` false) or after the owned ones.
+pub fn unpack(mut s: Sim, top: bool, data: [f32]) {
+    let first = if top { s.own1 - s.r0 } else { s.own0 - GHOST - s.r0 }
+    let n = GHOST * s.nx
+    let start = first * s.nx
+    for k in 0..n {
+        let c = start + k
+        s.h[c] = data[k]
+        s.u[c] = data[n + k]
+        s.v[c] = data[2 * n + k]
+        s.foam[c] = data[3 * n + k]
+        s.mud[c] = data[4 * n + k]
+        s.ever[c] = data[5 * n + k]
+    }
+}
+
+pub const STATS: u64 = 12
+
+/// The owned rows for drawing: depth, velocity at the centre and foam, then mud and wetness.
+/// Stats: volume, upper, lower, air, gate flow since the last call, fall flow since the last call,
+/// top speed, least depth, not-a-number cells, active tiles, step.
+pub fn snapshot(mut s: Sim, mut state: [f32], mut extra: [f32], mut stats: [f64]) {
+    let area = (s.dx * s.dx).to_f64()
+    let total: f64 = 0.0
+    let upper: f64 = 0.0
+    let lower: f64 = 0.0
+    let air: f64 = 0.0
+    let fastest: f32 = 0.0
+    let least: f32 = 0.0
+    let bad: f64 = 0.0
+    let lower_col = (158.0 / s.dx).to_u64()
+    for j in s.own0 - s.r0..s.own1 - s.r0 {
+        let row = j + s.r0 - s.own0
+        for i in 0..s.nx {
+            let c = j * s.nx + i
+            let o = row * s.nx + i
+            let h = s.h[c]
+            if h != h || s.u[c] != s.u[c] || s.v[c] != s.v[c] { bad += 1.0 }
+            let um = if i > 0 { (s.u[c] + s.u[c - 1]) * 0.5 } else { 0.0 }
+            let vm = if j > 0 { (s.v[c] + s.v[c - s.nx]) * 0.5 } else { 0.0 }
+            state[o * 4] = h
+            state[o * 4 + 1] = um
+            state[o * 4 + 2] = vm
+            state[o * 4 + 3] = s.foam[c]
+            extra[o * 2] = s.mud[c]
+            extra[o * 2 + 1] = s.ever[c]
+            if h < least { least = h }
+            if h > EPS {
+                let speed = um * um + vm * vm
+                if speed > fastest { fastest = speed }
+            }
+            total += h.to_f64()
+            if i <= s.gate_col { upper += h.to_f64() } else if i >= lower_col { lower += h.to_f64() }
+        }
+        for slot in 0..s.air_slots {
+            air += s.air[slot * s.nr + j].to_f64()
+        }
+    }
+    stats[0] = (total + air) * area
+    stats[1] = upper * area
+    stats[2] = lower * area
+    stats[3] = air * area
+    stats[4] = s.gate_volume * area
+    stats[5] = s.lip_volume * area
+    stats[6] = std.f32.sqrt(fastest).to_f64()
+    stats[7] = least.to_f64()
+    stats[8] = bad
+    stats[9] = s.active.len().to_f64()
+    stats[10] = s.step.to_f64()
+    s.gate_volume = 0.0
+    s.lip_volume = 0.0
+}
+
+/// The bed of the owned rows, rocks included.
+pub fn bed(s: Sim, mut out: [f32]) {
+    for k in 0..(s.own1 - s.own0) * s.nx {
+        out[k] = s.b[(s.own0 - s.r0) * s.nx + k]
+    }
+}

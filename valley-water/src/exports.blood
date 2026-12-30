@@ -1,0 +1,243 @@
+/// The functions that JavaScript calls. JavaScript owns every buffer and lends it on each call.
+namespace valley
+
+/// Halo floats per column, ghost rows, stats length.
+@export("valley_sizes")
+pub fn valley_sizes(nx: u32, mut out: [f32]) {
+    if out.len() < 8 { return }
+    out[0] = (GHOST * HALO).to_u32().to_f32()
+    out[1] = GHOST.to_u32().to_f32()
+    out[2] = STATS.to_u32().to_f32()
+    out[3] = step_length(nx.to_u64())
+    out[4] = LX
+    out[5] = LZ
+    out[6] = FALL_TIME
+}
+
+@export("valley_new")
+pub fn valley_new(nx: u32, nz: u32, own0: u32, own1: u32) -> u64 {
+    std.hot.box_new<Sim>(Sim.new(nx.to_u64(), nz.to_u64(), own0.to_u64(), own1.to_u64()))
+}
+
+@export("valley_step")
+pub fn valley_step(handle: u64, gate: f32) {
+    let s = std.hot.box_take<Sim>(handle)
+    s.gate = clampf(gate, 0.0, 1.0)
+    advance(mut s)
+    std.hot.box_put<Sim>(handle, move s)
+}
+
+@export("valley_pack")
+pub fn valley_pack(handle: u64, top: u32, mut out: [f32]) {
+    let s = std.hot.box_take<Sim>(handle)
+    pack(s, top != 0, mut out)
+    std.hot.box_put<Sim>(handle, move s)
+}
+
+@export("valley_unpack")
+pub fn valley_unpack(handle: u64, top: u32, data: [f32]) {
+    let s = std.hot.box_take<Sim>(handle)
+    unpack(mut s, top != 0, data)
+    std.hot.box_put<Sim>(handle, move s)
+}
+
+@export("valley_snapshot")
+pub fn valley_snapshot(handle: u64, mut state: [f32], mut extra: [f32], mut stats: [f64]) {
+    let s = std.hot.box_take<Sim>(handle)
+    snapshot(mut s, mut state, mut extra, mut stats)
+    std.hot.box_put<Sim>(handle, move s)
+}
+
+@export("valley_bed")
+pub fn valley_bed(handle: u64, mut out: [f32]) {
+    let s = std.hot.box_take<Sim>(handle)
+    bed(s, mut out)
+    std.hot.box_put<Sim>(handle, move s)
+}
+
+@export("valley_rocks")
+pub fn valley_rocks(handle: u64, data: [f32]) {
+    let s = std.hot.box_take<Sim>(handle)
+    set_rocks(mut s, data)
+    std.hot.box_put<Sim>(handle, move s)
+}
+
+@export("valley_reset")
+pub fn valley_reset(handle: u64) {
+    let s = std.hot.box_take<Sim>(handle)
+    fill_water(mut s)
+    std.hot.box_put<Sim>(handle, move s)
+}
+
+/// A mesh or a list of instances: 0 terrain, 1 rocks, 2 dam, 3 gate, 4 wheel, 5 log, 6 boat,
+/// 7 and 8 pines, 9 grass tuft, 10 the player's rock, 11 tree places, 12 grass places.
+@export("valley_mesh")
+pub fn valley_mesh(id: u32, nx: u32, nz: u32, detail: u32, spacing: f32) -> u64 {
+    let m = match id {
+        0 => terrain_mesh(nx.to_u64(), nz.to_u64()),
+        1 => rocks_mesh(detail),
+        2 => dam_mesh(),
+        3 => gate_mesh(),
+        4 => wheel_mesh(),
+        5 => log_mesh(),
+        6 => boat_mesh(),
+        7 => pine_mesh(5, detail),
+        8 => pine_mesh(91, detail),
+        9 => grass_mesh(),
+        10 => {
+            let one = Mesh.new()
+            add_rock(mut one, Rock { x: 0.0, y: 0.0, z: 0.0, rx: 1.0, ry: 1.0, rz: 1.0, seed: USER_SEED }, detail * 2)
+            one
+        }
+        13 => hills_mesh(),
+        14 => {
+            let places = Mesh.new()
+            far_trees(mut places.verts)
+            places
+        }
+        _ => {
+            let places = Mesh.new()
+            scatter(id == 12, spacing, mut places.verts)
+            places
+        }
+    }
+    std.hot.box_new<Mesh>(move m)
+}
+
+@export("valley_mesh_info")
+pub fn valley_mesh_info(handle: u64, mut out: [u32]) {
+    let m = std.hot.box_take<Mesh>(handle)
+    out[0] = m.verts.len().to_u32()
+    out[1] = m.indices.len().to_u32()
+    std.hot.box_put<Mesh>(handle, move m)
+}
+
+/// Copies the mesh out and frees it.
+@export("valley_mesh_take")
+pub fn valley_mesh_take(handle: u64, mut verts: [f32], mut indices: [u32]) {
+    let m = std.hot.box_take<Mesh>(handle)
+    for k in 0..std.num.min(verts.len(), m.verts.len()) {
+        verts[k] = m.verts[k]
+    }
+    for k in 0..std.num.min(indices.len(), m.indices.len()) {
+        indices[k] = m.indices[k]
+    }
+}
+
+@export("valley_noise")
+pub fn valley_noise(size: u32, mut out: [u8]) {
+    noise_texture(size, mut out)
+}
+
+@export("valley_split")
+pub fn valley_split(nx: u32, nz: u32, parts: u32, mut out: [f32]) {
+    split_rows(nx.to_u64(), nz.to_u64(), parts.to_u64(), mut out)
+}
+
+@export("valley_world")
+pub fn valley_world(nx: u32, nz: u32, capacity: u32) -> u64 {
+    std.hot.box_new<World>(World.new(nx.to_u64(), nz.to_u64(), capacity.to_u64()))
+}
+
+/// Input: dt of the scene, dt of the camera, aspect, particle share, yaw, pitch, zoom, slide right,
+/// slide forward, tile size. Info: drops, fall rows, bodies, tiles, camera mode, front, energy,
+/// distance from the camera to the gate and to the fall.
+@export("valley_frame")
+pub fn valley_frame(handle: u64, input: [f32], state: [f32], bed: [f32], mut drops: [f32], mut fall: [f32], mut bodies: [f32], mut tiles: [f32], mut camera: [f32], mut info: [f32]) {
+    let w = std.hot.box_take<World>(handle)
+    animate(mut w, state, bed, input[0], input[3])
+    steer(mut w.cam, input[4], input[5], input[6], input[7], input[8])
+    follow(mut w.cam, w.path, w.front, input[1])
+    write_camera(w.cam, input[2], mut camera)
+    info[0] = write_drops(w, mut drops).to_f32()
+    info[1] = write_fall(w, state, bed, mut fall).to_f32()
+    info[2] = write_bodies(w, mut bodies).to_f32()
+    info[3] = wet_tiles(w.grid, state, input[9].to_u64(), mut tiles).to_f32()
+    info[4] = w.cam.mode.to_f32()
+    info[5] = w.front
+    info[6] = w.stream_energy
+    info[7] = v3(w.cam.ex - DAM_X, w.cam.ey - GATE_SILL, w.cam.ez - GATE_Z).length()
+    info[8] = v3(w.cam.ex - FALL_X, w.cam.ey - 8.0, w.cam.ez - 64.0).length()
+    std.hot.box_put<World>(handle, move w)
+}
+
+/// 0 view preset (a), 1 add a rock at (a, b), 2 remove the rock near (a, b), 3 drop a log at (a, b),
+/// 4 drop the boat at (a, b), 5 clear, 6 remove all rocks. Returns 1 when the rocks changed.
+@export("valley_command")
+pub fn valley_command(handle: u64, command: u32, a: f32, b: f32, state: [f32], bed: [f32]) -> u32 {
+    let w = std.hot.box_take<World>(handle)
+    let changed: u32 = 0
+    if command == 0 {
+        view_preset(mut w.cam, a.to_u32())
+    } else if command == 1 {
+        if add_user_rock(mut w, a, b, 1.25) { changed = 1 }
+    } else if command == 2 {
+        if remove_user_rock(mut w, a, b) { changed = 1 }
+    } else if command == 3 || command == 4 {
+        drop_body(mut w, state, bed, command - 3, a, b)
+    } else if command == 5 {
+        clear_world(mut w)
+    } else if command == 6 {
+        w.rocks.clear()
+        changed = 1
+    }
+    std.hot.box_put<World>(handle, move w)
+    changed
+}
+
+@export("valley_user_rocks")
+pub fn valley_user_rocks(handle: u64, mut out: [f32]) -> u32 {
+    let w = std.hot.box_take<World>(handle)
+    let n = write_rocks(w, mut out)
+    std.hot.box_put<World>(handle, move w)
+    n
+}
+
+/// Screen point to a point of the bed: out x, y, z.
+@export("valley_pick")
+pub fn valley_pick(handle: u64, bed: [f32], aspect: f32, sx: f32, sy: f32, mut out: [f32]) -> u32 {
+    let w = std.hot.box_take<World>(handle)
+    let found = pick(w.cam, w.grid, bed, aspect, sx, sy, mut out)
+    std.hot.box_put<World>(handle, move w)
+    if found { 1 } else { 0 }
+}
+
+/// Anchor: the compiler only keeps in the .wasm what the root can reach.
+@export("valley_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let small: [f32; 16] = [0.0; 16]
+        let wide: [f64; 16] = [0.0; 16]
+        valley_sizes(64, mut small)
+        let h = valley_new(64, 32, 0, 32)
+        valley_step(h, 0.5)
+        valley_pack(h, 0, mut small)
+        valley_unpack(h, 0, small)
+        let other: [f32; 16] = [0.0; 16]
+        valley_snapshot(h, mut small, mut other, mut wide)
+        valley_bed(h, mut small)
+        valley_rocks(h, small)
+        valley_reset(h)
+        let ints: [u32; 16] = [0; 16]
+        let bytes: [u8; 64] = [0; 64]
+        let mesh = valley_mesh(0, 4, 4, 2, 4.0)
+        valley_mesh_info(mesh, mut ints)
+        valley_mesh_take(mesh, mut small, mut ints)
+        valley_noise(4, mut bytes)
+        valley_split(64, 32, 2, mut small)
+        let world = valley_world(64, 32, 4)
+        let input: [f32; 16] = [0.0; 16]
+        let b1: [f32; 16] = [0.0; 16]
+        let b2: [f32; 16] = [0.0; 16]
+        let b3: [f32; 16] = [0.0; 16]
+        let b4: [f32; 16] = [0.0; 16]
+        let b5: [f32; 32] = [0.0; 32]
+        let b6: [f32; 16] = [0.0; 16]
+        valley_frame(world, input, small, small, mut b1, mut b2, mut b3, mut b4, mut b5, mut b6)
+        valley_command(world, 0, 1.0, 1.0, small, small)
+        valley_user_rocks(world, mut b1)
+        valley_pick(world, small, 1.0, 0.0, 0.0, mut b2)
+        return small[0].to_u32()
+    }
+    0
+}

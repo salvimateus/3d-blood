@@ -1,0 +1,8 @@
+/// A mountain lake, a sluice gate and a course down to a dry basin: shallow water in Blood.
+Package {
+    name: "valley"
+    toolchain: "0.0.26"
+    entry: "valley.root"
+    caps: []
+    ffi: Ffi { symbols: ["valley_*"] }
+}

@@ -1,0 +1,603 @@
+/// What the main thread runs: camera, spray, falling water, floating objects and the player's rocks.
+/// It reads the water that the workers computed and never changes it.
+namespace valley
+
+/// The last snapshot and the bed, on the solver grid.
+@derive(Copy)
+pub struct Grid {
+    nx: u64
+    nz: u64
+    dx: f32
+}
+
+@derive(Copy)
+pub struct Wet {
+    h: f32
+    u: f32
+    v: f32
+    foam: f32
+    bed: f32
+}
+
+fn cell_of(g: Grid, x: f32, z: f32) -> u64 {
+    let i = std.num.min((hi(x, 0.0) / g.dx).to_u64(), g.nx - 1)
+    let j = std.num.min((hi(z, 0.0) / g.dx).to_u64(), g.nz - 1)
+    j * g.nx + i
+}
+
+fn water_at(g: Grid, state: [f32], bed: [f32], x: f32, z: f32) -> Wet {
+    let c = cell_of(g, x, z)
+    Wet { h: state[c * 4], u: state[c * 4 + 1], v: state[c * 4 + 2], foam: state[c * 4 + 3], bed: bed[c] }
+}
+
+fn bed_at(g: Grid, bed: [f32], x: f32, z: f32) -> f32 {
+    let cx = clampf(x / g.dx - 0.5, 0.0, (g.nx - 1).to_f32() - 0.001)
+    let cz = clampf(z / g.dx - 0.5, 0.0, (g.nz - 1).to_f32() - 0.001)
+    let i = cx.to_u64()
+    let j = cz.to_u64()
+    let c = j * g.nx + i
+    let tx = cx - i.to_f32()
+    mixf(mixf(bed[c], bed[c + 1], tx), mixf(bed[c + g.nx], bed[c + g.nx + 1], tx), cz - j.to_f32())
+}
+
+/// Kinds: a drop of spray, a puff of mist, a lump of falling water.
+@derive(Copy)
+pub struct Drop {
+    x: f32
+    y: f32
+    z: f32
+    vx: f32
+    vy: f32
+    vz: f32
+    age: f32
+    life: f32
+    size: f32
+    kind: u32
+}
+
+/// A floating object: 0 is a log, 1 is the boat.
+@derive(Copy)
+pub struct Body {
+    kind: u32
+    x: f32
+    y: f32
+    z: f32
+    vx: f32
+    vy: f32
+    vz: f32
+    yaw: f32
+    spin: f32
+    pitch: f32
+    roll: f32
+}
+
+pub const FALL_SLOTS: u64 = 32
+pub const FALL_SEGMENTS: u64 = 16
+pub const MAX_BODIES: u64 = 16
+pub const MAX_ROCKS: u64 = 48
+
+pub struct World {
+    grid: Grid
+    drops: Vec<Drop>
+    next: u64
+    capacity: u64
+    bodies: Vec<Body>
+    rocks: Vec<Rock>
+    /// Flow per metre over the lip, per row and per moment, newest at `fall_head`.
+    fall: Vec<f32>
+    fall_head: u64
+    fall_clock: f32
+    fall_row0: u64
+    fall_rows: u64
+    time: f32
+    random: u32
+    spawn_owed: f32
+    cam: Camera
+    front: f32
+    path: Vec<f32>
+    stream_energy: f32
+}
+
+pub fn World.new(nx: u64, nz: u64, capacity: u64) -> World {
+    let grid = Grid { nx, nz, dx: LX / nx.to_f32() }
+    let row0 = (50.0 / grid.dx).to_u64()
+    let rows = (28.0 / grid.dx).to_u64()
+    // Points of the course, one per metre, as x, z, direction x, direction z.
+    let path: Vec<f32> = []
+    for i in 1..KNOTS - 1 {
+        if i == UPPER_KNOTS - 1 { continue }
+        let a = knot(i)
+        let b = knot(i + 1)
+        let ex = b.x - a.x
+        let ez = b.z - a.z
+        let len = std.f32.sqrt(ex * ex + ez * ez)
+        let count = len.to_u64() + 1
+        for k in 0..count {
+            let t = k.to_f32() / count.to_f32()
+            path.push(a.x + ex * t)
+            path.push(a.z + ez * t)
+            path.push(ex / len)
+            path.push(ez / len)
+        }
+    }
+    World {
+        grid,
+        drops: Vec.filled<Drop>(capacity, Drop { x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, age: 1.0, life: 0.0, size: 0.0, kind: 0 }),
+        next: 0,
+        capacity,
+        bodies: [],
+        rocks: [],
+        fall: Vec.filled<f32>(rows * FALL_SLOTS, 0.0),
+        fall_head: 0,
+        fall_clock: 0.0,
+        fall_row0: row0,
+        fall_rows: rows,
+        time: 0.0,
+        random: 1,
+        spawn_owed: 0.0,
+        cam: Camera.new(),
+        front: 0.0,
+        path,
+        stream_energy: 0.0,
+    }
+}
+
+fn rand(mut w: World) -> f32 {
+    w.random = xorshift(w.random)
+    (w.random >> 8).to_f32() / 16777216.0
+}
+
+@overflow(wrap)
+fn xorshift(x: u32) -> u32 {
+    let a = x ^ (x << 13)
+    let b = a ^ (a >> 17)
+    b ^ (b << 5)
+}
+
+fn emit(mut w: World, d: Drop) {
+    w.drops[w.next] = d
+    w.next = (w.next + 1) % w.capacity
+}
+
+fn puff(mut w: World, x: f32, y: f32, z: f32, vx: f32, vz: f32, size: f32) {
+    let a = rand(mut w)
+    let b = rand(mut w)
+    let c = rand(mut w)
+    emit(mut w, Drop {
+        x: x + (a - 0.5) * 0.8, y: y + b * 0.3, z: z + (c - 0.5) * 0.8,
+        vx: vx * 0.3 + (a - 0.3) * 0.9, vy: 0.25 + c * 0.9, vz: vz * 0.3 + (b - 0.5) * 0.9,
+        age: 0.0, life: 0.9 + a * 1.6, size: size * (0.6 + b), kind: 1,
+    })
+}
+
+fn spray(mut w: World, x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32, size: f32) {
+    let a = rand(mut w)
+    let b = rand(mut w)
+    let c = rand(mut w)
+    emit(mut w, Drop {
+        x, y, z,
+        vx: vx + (a - 0.5) * 1.6, vy: vy + b * 1.1, vz: vz + (c - 0.5) * 1.6,
+        age: 0.0, life: 0.6 + a * 0.7, size: size * (0.5 + b), kind: 0,
+    })
+}
+
+/// Falling water, mist at the foot, and spray where the stream breaks.
+fn spawn(mut w: World, state: [f32], bed: [f32], dt: f32, rich: f32) {
+    let g = w.grid
+    let lip = (FALL_X / g.dx - 0.5).to_u64()
+    w.fall_clock += dt
+    let record = w.fall_clock >= 0.05
+    if record {
+        w.fall_clock = 0.0
+        w.fall_head = (w.fall_head + FALL_SLOTS - 1) % FALL_SLOTS
+    }
+    for k in 0..w.fall_rows {
+        let j = w.fall_row0 + k
+        let c = j * g.nx + lip
+        let h = state[c * 4]
+        let speed = if h > 0.004 { hi(state[c * 4 + 1], 0.65 * std.f32.sqrt(9.81 * h)) } else { 0.0 }
+        let flow = h * speed
+        if record { w.fall[k * FALL_SLOTS + w.fall_head] = flow }
+        if flow <= 0.0005 { continue }
+        let owed = flow * g.dx * dt * 420.0 * rich
+        let fine = 1.0 / (1.0 + hi(rich - 1.0, 0.0) * 0.13)
+        let count = (owed + rand(mut w)).to_u32()
+        for n in 0..std.num.min(count, 240) {
+            let z = (j.to_f32() + rand(mut w)) * g.dx
+            let y = bed[c] + h * (0.25 + 0.85 * rand(mut w))
+            let push = speed * (0.75 + 0.5 * rand(mut w))
+            let across = (rand(mut w) - 0.5) * 0.45
+            let size = (0.035 + rand(mut w) * 0.09) * fine
+            emit(mut w, Drop {
+                x: FALL_X + rand(mut w) * 0.25, y, z, vx: push, vy: rand(mut w) * 0.3 - 0.1, vz: across,
+                age: 0.0, life: 1.7, size, kind: 2,
+            })
+        }
+    }
+    // Mist that rises where the fall lands.
+    for k in 0..w.fall_rows {
+        let past = w.fall[k * FALL_SLOTS + (w.fall_head + 22) % FALL_SLOTS]
+        if past <= 0.02 { continue }
+        if rand(mut w) < past * g.dx * dt * 16.0 * rich {
+            let z = ((w.fall_row0 + k).to_f32() + 0.5) * g.dx
+            let x = FALL_X + FALL_REACH * (0.7 + rand(mut w) * 0.5)
+            let here = water_at(g, state, bed, x, z)
+            puff(mut w, x, here.bed + here.h, z, 1.0, 0.0, 0.75)
+            for n in 0..3 {
+                spray(mut w, x, here.bed + here.h + 0.05, z, rand(mut w) * 2.5, 1.0 + rand(mut w) * 2.0, (rand(mut w) - 0.5) * 2.0, 0.05)
+            }
+        }
+    }
+    // Random looks over the stream: a break throws drops.
+    w.spawn_owed += dt * 220000.0 * rich
+    let looks = std.num.min(w.spawn_owed.to_u32(), 90000)
+    w.spawn_owed -= w.spawn_owed.to_u32().to_f32()
+    let energy: f32 = 0.0
+    for n in 0..looks {
+        let x = 46.0 + rand(mut w) * 130.0
+        let z = 30.0 + rand(mut w) * 50.0
+        let here = water_at(g, state, bed, x, z)
+        if here.h < 0.03 { continue }
+        let speed = std.f32.sqrt(here.u * here.u + here.v * here.v)
+        energy += speed * (0.3 + here.foam)
+        if speed < 2.0 || here.foam < 0.25 { continue }
+        if rand(mut w) < (here.foam - 0.25) * 1.1 {
+            spray(mut w, x, here.bed + here.h + 0.02, z, here.u * 0.7, 0.4 + speed * 0.3, here.v * 0.7, 0.022 + here.foam * 0.016)
+        }
+        if here.foam > 0.85 && rand(mut w) < 0.008 {
+            puff(mut w, x, here.bed + here.h, z, here.u, here.v, 0.35)
+        }
+    }
+    if looks > 0 {
+        w.stream_energy = mixf(w.stream_energy, energy / looks.to_f32(), 0.06)
+    }
+}
+
+fn move_drops(mut w: World, state: [f32], bed: [f32], dt: f32) {
+    let g = w.grid
+    let slow = 1.0 - dt * 1.8
+    let air = 1.0 - dt * 0.25
+    for k in 0..w.capacity {
+        let d = w.drops[k]
+        if d.age >= d.life { continue }
+        d.age += dt
+        if d.kind == 1 {
+            d.vx *= slow
+            d.vy = d.vy * slow + dt * 0.25
+            d.vz *= slow
+            d.size += dt * 0.45
+        } else {
+            d.vy -= 9.81 * dt
+            d.vx *= air
+            d.vz *= air
+        }
+        d.x += d.vx * dt
+        d.y += d.vy * dt
+        d.z += d.vz * dt
+        if d.kind != 1 && d.vy < 0.0 {
+            let here = water_at(g, state, bed, d.x, d.z)
+            if d.y < here.bed + hi(here.h, 0.0) {
+                // Falling water that lands throws up a little more.
+                if d.kind == 2 && here.h > 0.02 && rand(mut w) < 0.16 {
+                    spray(mut w, d.x, here.bed + here.h + 0.03, d.z, d.vx * 0.3, 0.8 + rand(mut w) * 1.6, d.vz, 0.04)
+                }
+                d.age = d.life
+            }
+        }
+        w.drops[k] = d
+    }
+}
+
+/// x, y, z, size, velocity, then the kind plus the share of life left.
+pub fn write_drops(w: World, mut out: [f32]) -> u32 {
+    let n: u64 = 0
+    for k in 0..w.capacity {
+        let d = w.drops[k]
+        if d.age >= d.life || n * 8 + 8 > out.len() { continue }
+        let o = n * 8
+        out[o] = d.x
+        out[o + 1] = d.y
+        out[o + 2] = d.z
+        out[o + 3] = d.size
+        out[o + 4] = d.vx
+        out[o + 5] = d.vy
+        out[o + 6] = d.vz
+        out[o + 7] = d.kind.to_f32() + 0.999 * clampf(1.0 - d.age / d.life, 0.0, 1.0)
+        n += 1
+    }
+    n.to_u32()
+}
+
+/// The falling sheet: per row and segment, x, y, z, flow. Returns rows and points per row.
+pub fn write_fall(w: World, state: [f32], bed: [f32], mut out: [f32]) -> u32 {
+    let g = w.grid
+    let lip = (FALL_X / g.dx - 0.5).to_u64()
+    let row_points = FALL_SEGMENTS + 1
+    for k in 0..w.fall_rows {
+        let j = w.fall_row0 + k
+        let z = (j.to_f32() + 0.5) * g.dx
+        let c = j * g.nx + lip
+        let top = bed[c] + hi(state[c * 4], 0.0)
+        let foot = water_at(g, state, bed, FALL_X + FALL_REACH, z)
+        let low = foot.bed + hi(foot.h, 0.0) - 0.15
+        for s in 0..row_points {
+            let t = s.to_f32() / FALL_SEGMENTS.to_f32()
+            let slot = std.num.min((t * FALL_TIME / 0.05).to_u64(), FALL_SLOTS - 1)
+            let flow = w.fall[k * FALL_SLOTS + (w.fall_head + slot) % FALL_SLOTS]
+            let o = (k * row_points + s) * 4
+            if o + 4 > out.len() { return 0 }
+            out[o] = FALL_X - 0.5 * g.dx + FALL_REACH * t
+            out[o + 1] = top + (low - top) * t * t
+            out[o + 2] = z
+            out[o + 3] = flow
+        }
+    }
+    w.fall_rows.to_u32()
+}
+
+fn move_bodies(mut w: World, state: [f32], bed: [f32], dt: f32) {
+    let g = w.grid
+    for k in 0..w.bodies.len() {
+        let b = w.bodies[k]
+        let half: f32 = if b.kind == 0 { LOG_HALF } else { 1.3 }
+        let draft: f32 = if b.kind == 0 { 0.05 } else { 0.0 }
+        let keel: f32 = if b.kind == 0 { LOG_RADIUS } else { 0.22 }
+        let cx = std.f32.cos(b.yaw)
+        let cz = std.f32.sin(b.yaw)
+        let ax: f32 = 0.0
+        let az: f32 = 0.0
+        let turn: f32 = 0.0
+        let level: [f32; 3] = [0.0; 3]
+        for n in 0..3 {
+            let r = (n.to_f32() - 1.0) * half * 0.85
+            let px = b.x + cx * r
+            let pz = b.z + cz * r
+            let here = water_at(g, state, bed, px, pz)
+            let ground_y = bed_at(g, bed, px, pz)
+            let vx = b.vx - b.spin * cz * r
+            let vz = b.vz + b.spin * cx * r
+            let afloat = here.h > 0.12 && b.y - keel < here.bed + here.h + 0.2
+            let fx: f32 = 0.0
+            let fz: f32 = 0.0
+            if afloat {
+                let grip = 2.6 * lo(here.h * 2.5, 1.0)
+                fx = (here.u - vx) * grip
+                fz = (here.v - vz) * grip
+            } else if b.y - keel < ground_y + 0.15 {
+                fx = -vx * 3.0
+                fz = -vz * 3.0
+            }
+            // Ground or rock above the keel pushes back down its slope.
+            let gx = (bed_at(g, bed, px + 0.3, pz) - bed_at(g, bed, px - 0.3, pz)) / 0.6
+            let gz = (bed_at(g, bed, px, pz + 0.3) - bed_at(g, bed, px, pz - 0.3)) / 0.6
+            let sunk = ground_y - (b.y - keel * 0.4)
+            if sunk > 0.0 {
+                let steep = std.f32.sqrt(gx * gx + gz * gz)
+                if steep > 0.05 {
+                    let push = lo(sunk, 0.8) * 26.0 / steep
+                    fx -= gx * push
+                    fz -= gz * push
+                    let into = (vx * gx + vz * gz) / steep
+                    if into > 0.0 {
+                        fx -= gx / steep * into * 6.0
+                        fz -= gz / steep * into * 6.0
+                    }
+                }
+            } else if here.h > 0.02 && here.h < 0.4 {
+                // Shallow water on a slope lets go of the object slowly.
+                fx -= gx * 1.5
+                fz -= gz * 1.5
+            }
+            ax += fx / 3.0
+            az += fz / 3.0
+            turn += (cx * r * fz - cz * r * fx) / (half * half * 2.0)
+            level[n] = if here.h > 0.12 { hi(here.bed + here.h - draft, ground_y + keel * 0.8) } else { ground_y + keel * 0.8 }
+        }
+        b.vx = clampf(b.vx + ax * dt, -7.0, 7.0)
+        b.vz = clampf(b.vz + az * dt, -7.0, 7.0)
+        b.spin = clampf((b.spin + turn * dt) * (1.0 - dt * 0.8), -2.5, 2.5)
+        b.x = clampf(b.x + b.vx * dt, 4.0, LX - 4.0)
+        b.z = clampf(b.z + b.vz * dt, 4.0, LZ - 4.0)
+        b.yaw += b.spin * dt
+        let want = (level[0] + level[1] * 2.0 + level[2]) * 0.25
+        if b.y > want + 0.45 {
+            b.vy -= 9.81 * dt
+        } else {
+            b.vy += ((want - b.y) * 45.0 - b.vy * 9.0) * dt
+        }
+        b.y = hi(b.y + b.vy * dt, bed_at(g, bed, b.x, b.z) + keel * 0.4)
+        let tilt = clampf((level[2] - level[0]) / (half * 1.7), -0.6, 0.6)
+        b.pitch = mixf(b.pitch, tilt, lo(dt * 4.0, 1.0))
+        let speed = std.f32.sqrt(b.vx * b.vx + b.vz * b.vz)
+        b.roll = std.f32.sin(w.time * 2.1 + k.to_f32() * 3.0) * 0.03 * lo(speed, 2.0)
+        w.bodies[k] = b
+    }
+}
+
+/// Per body a model matrix (16) and its kind.
+pub fn write_bodies(w: World, mut out: [f32]) -> u32 {
+    let n = std.num.min(w.bodies.len(), out.len() / 17)
+    for k in 0..n {
+        let b = w.bodies[k]
+        let cy = std.f32.cos(b.yaw)
+        let sy = std.f32.sin(b.yaw)
+        let cp = std.f32.cos(b.pitch)
+        let sp = std.f32.sin(b.pitch)
+        let cr = std.f32.cos(b.roll)
+        let sr = std.f32.sin(b.roll)
+        let fwd = v3(cy * cp, sp, sy * cp)
+        let side0 = v3(-sy, 0.0, cy)
+        let up0 = side0.cross(fwd)
+        let up = up0.mul(cr).add(side0.mul(sr))
+        let side = fwd.cross(up)
+        let o = k * 17
+        let m: [f32; 17] = [fwd.x, fwd.y, fwd.z, 0.0, up.x, up.y, up.z, 0.0, side.x, side.y, side.z, 0.0, b.x, b.y, b.z, 1.0, b.kind.to_f32()]
+        for i in 0..17 {
+            out[o + i] = m[i]
+        }
+    }
+    n.to_u32()
+}
+
+pub fn drop_body(mut w: World, state: [f32], bed: [f32], kind: u32, x: f32, z: f32) {
+    if w.bodies.len() >= MAX_BODIES { return }
+    let here = water_at(w.grid, state, bed, x, z)
+    let yaw = rand(mut w) * 0.6 - 0.3
+    w.bodies.push(Body { kind, x, y: here.bed + hi(here.h, 0.0) + 1.6, z, vx: 0.0, vy: 0.0, vz: 0.0, yaw, spin: 0.0, pitch: 0.0, roll: 0.0 })
+}
+
+/// The player's rock: the same shape as the fixed ones, with one seed so that one mesh serves all.
+pub const USER_SEED: u32 = 4242
+
+pub fn add_user_rock(mut w: World, x: f32, z: f32, size: f32) -> bool {
+    if w.rocks.len() >= MAX_ROCKS { return false }
+    if absf(x - FALL_X) < 1.0 || absf(x - DAM_X) < 2.0 { return false }
+    let ry = size * 0.85
+    w.rocks.push(Rock { x, y: ground(x, z) - ry * 0.2, z, rx: size, ry, rz: size, seed: USER_SEED })
+    true
+}
+
+pub fn remove_user_rock(mut w: World, x: f32, z: f32) -> bool {
+    let best: f32 = 9.0
+    let found = w.rocks.len()
+    for k in 0..w.rocks.len() {
+        let dx = w.rocks[k].x - x
+        let dz = w.rocks[k].z - z
+        let d = dx * dx + dz * dz
+        if d < best {
+            best = d
+            found = k
+        }
+    }
+    if found == w.rocks.len() { return false }
+    let last = w.rocks.len() - 1
+    let moved = w.rocks[last]
+    w.rocks[found] = moved
+    w.rocks.truncate(last)
+    true
+}
+
+pub fn write_rocks(w: World, mut out: [f32]) -> u32 {
+    let n = std.num.min(w.rocks.len(), out.len() / 7)
+    for k in 0..n {
+        let r = w.rocks[k]
+        let o = k * 7
+        out[o] = r.x
+        out[o + 1] = r.y
+        out[o + 2] = r.z
+        out[o + 3] = r.rx
+        out[o + 4] = r.ry
+        out[o + 5] = r.rz
+        out[o + 6] = r.seed.to_f32()
+    }
+    n.to_u32()
+}
+
+/// The farthest point of the course that has water, in metres from the gate.
+fn find_front(w: World, state: [f32], bed: [f32]) -> f32 {
+    let count = w.path.len() / 4
+    let far: u64 = 0
+    for k in 0..count {
+        let x = w.path[k * 4]
+        let z = w.path[k * 4 + 1]
+        let found = false
+        for n in 0..3 {
+            let off = (n.to_f32() - 1.0) * 1.3
+            if water_at(w.grid, state, bed, x - w.path[k * 4 + 3] * off, z + w.path[k * 4 + 2] * off).h > 0.03 { found = true }
+        }
+        // A short gap, as under the fall, does not end the front.
+        if found && k <= far + 10 { far = k }
+    }
+    far.to_f32()
+}
+
+/// One frame of everything but the water. `rich` scales the number of particles.
+pub fn animate(mut w: World, state: [f32], bed: [f32], dt: f32, rich: f32) {
+    if dt > 0.0 {
+        w.time += dt
+        spawn(mut w, state, bed, dt, rich)
+        move_drops(mut w, state, bed, dt)
+        let steps = (dt / 0.012).to_u32() + 1
+        for n in 0..steps {
+            move_bodies(mut w, state, bed, dt / steps.to_f32())
+        }
+    }
+    w.front = find_front(w, state, bed)
+}
+
+pub fn clear_world(mut w: World) {
+    for k in 0..w.capacity {
+        w.drops[k].age = w.drops[k].life
+    }
+    for k in 0..w.fall.len() {
+        w.fall[k] = 0.0
+    }
+    w.bodies.clear()
+    w.front = 0.0
+}
+
+/// The tiles of the grid that hold water, as first column and first row.
+pub fn wet_tiles(g: Grid, state: [f32], size: u64, mut out: [f32]) -> u32 {
+    let n: u64 = 0
+    let across = g.nx / size
+    let down = g.nz / size
+    for tz in 0..down {
+        for tx in 0..across {
+            let wet = false
+            let j1 = std.num.min((tz + 1) * size + 1, g.nz)
+            let i1 = std.num.min((tx + 1) * size + 1, g.nx)
+            for j in tz * size..j1 {
+                for i in tx * size..i1 {
+                    if state[(j * g.nx + i) * 4] > 0.003 {
+                        wet = true
+                        break
+                    }
+                }
+                if wet { break }
+            }
+            if wet && n * 2 + 2 <= out.len() {
+                out[n * 2] = (tx * size).to_f32()
+                out[n * 2 + 1] = (tz * size).to_f32()
+                n += 1
+            }
+        }
+    }
+    n.to_u32()
+}
+
+/// Rows that split the work of the solver evenly: rows near the course and the lakes cost more.
+pub fn split_rows(nx: u64, nz: u64, parts: u64, mut out: [f32]) {
+    let dz = LZ / nz.to_f32()
+    let weight = Vec.filled<f32>(nz, 0.0)
+    let total: f32 = 0.0
+    for j in 0..nz {
+        let z = (j.to_f32() + 0.5) * dz
+        let sum: f32 = 0.0
+        for k in 0..220 {
+            let x = k.to_f32() + 0.5
+            let near = nearest(x, z)
+            let ux = (x - 28.0) / 20.5
+            let uz = (z - 55.0) / 25.0
+            let lx = (x - 188.0) / 24.0
+            let lz = (z - 56.0) / 33.0
+            let water = (x > 46.0 && x < 172.0 && near.d < near.w + 1.0) || ux * ux + uz * uz < 1.0 || lx * lx + lz * lz < 0.85
+            sum += if water { 1.0 } else { 0.06 }
+        }
+        weight[j] = sum
+        total += sum
+    }
+    out[0] = 0.0
+    let run: f32 = 0.0
+    let part: u64 = 1
+    for j in 0..nz {
+        run += weight[j]
+        while part < parts && run >= total * part.to_f32() / parts.to_f32() {
+            // A strip is never thinner than its ghost rows.
+            let least = out[part - 1] + 12.0
+            let most = (nz - (parts - part) * 12).to_f32()
+            out[part] = clampf((j + 1).to_f32(), least, most)
+            part += 1
+        }
+    }
+    out[parts] = nz.to_f32()
+}
