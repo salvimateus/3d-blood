@@ -234,7 +234,7 @@ fn Walker.footing(w: Walker, ground: Ground, leg: u64, wished: V3, ahead: V3) ->
     let normal = up
     let hold = NOTHING
     let found = false
-    let limit = w.reach() * 0.97
+    let limit = (w.spec.upper + w.spec.lower) * 0.975
     for n in 0..21 {
         let c = wished
         let from: V3 = V3 {}
@@ -269,9 +269,11 @@ fn Walker.footing(w: Walker, ground: Ground, leg: u64, wished: V3, ahead: V3) ->
         for probe in [t, t.neg(), s, s.neg()] {
             if ground.distance(p.add(probe.scale(0.07)).sub(facing.scale(0.03))) > 0.015 { score += 0.3 }
         }
-        let away = p.sub(hip).length()
-        if away > limit { score += 4.0 + (away - limit) * 20.0 }
-        if away < h * 0.25 { score += 1.0 }
+        // Out of reach is judged as the legs will be solved, from where the body will be.
+        let (root, ankle, _, _) = w.chain(leg, p.sub(ahead), facing)
+        let span = ankle.sub(root).length()
+        if span > limit { score += 6.0 + (span - limit) * 30.0 }
+        if p.sub(hip).length() < h * 0.25 { score += 1.0 }
         for other in 0..w.legs.len() {
             if other == leg { continue }
             let o = w.legs[other]
@@ -361,9 +363,16 @@ fn Walker.lift_leg(mut w: Walker, ground: Ground, leg: u64, quick: bool) {
     l.ready = false
     l.from = l.foot
     l.from_normal = l.normal
-    l.to = if found { p } else { ground.push_out(w.home(leg).add(ahead), 0.002) }
+    l.to = p
     l.to_normal = n
     l.to_hold = hold
+    if !found {
+        // A foot never rests on air: it looks straight down, or stays where it is.
+        let (hit, on, which) = ground.cast(w.home(leg).add(ahead).add(v3(0.0, w.spec.height, 0.0)), v3(0.0, -1.0, 0.0), w.spec.height * 4.0)
+        l.to = if hit { on } else { l.from }
+        l.to_normal = if hit { ground.normal(on) } else { l.from_normal }
+        l.to_hold = if hit { which } else { l.hold }
+    }
     l.t = 0.0
     l.time = time
     l.lift = w.clearance(ground, l.from, l.to)
@@ -522,6 +531,8 @@ fn Walker.balance(mut w: Walker, ground: Ground, dt: f32) {
     w.heading = flat(carry(w.heading, old, w.up), w.up).normal()
     if s.climber { w.v = carry(w.v, old, w.up) }
 
+    // The velocity lies on the surface; the spring alone moves the body towards it or away.
+    if !s.climber { w.v = flat(w.v, w.up) }
     // Turns towards where it wants to go, then speeds up or slows down.
     let wish = flat(w.wish, w.up)
     let along = flat(w.v, w.up)
@@ -545,6 +556,20 @@ fn Walker.balance(mut w: Walker, ground: Ground, dt: f32) {
     // Height: a spring holds the body above the mean of its feet, with the bob of the gait.
     let bob = std.f32.sin(w.clock * 12.5663706) * s.height * 0.025 * clampf(w.speed(), 0.0, 1.0)
     let breathe = std.f32.sin(w.age * 2.1) * s.height * 0.006
+    // A climber keeps its height over the surface below it: feet left on the floor must not hold it off a wall.
+    if s.climber {
+        let (under, at, _) = ground.cast(w.p, w.up.neg(), s.height * 3.0)
+        if under { level = at.dot(w.up) * 0.7 + level * 0.3 }
+    }
+    // It looks ahead and rises before the step or the rock that it meets.
+    if !s.climber && w.speed() > 0.1 {
+        let ahead = w.p.add(flat(w.v, w.up).normal().scale(s.girth * w.leg_scale + s.height * 0.35))
+        let (hit, on, _) = ground.cast(ahead.add(w.up.scale(s.height * 0.3)), w.up.neg(), s.height * 1.6)
+        if hit {
+            let rise = on.dot(w.up) - level
+            if rise > 0.0 { level += std.f32.min(rise, s.height * 0.5) * 0.6 }
+        }
+    }
     let error = level + s.height + bob + breathe - w.p.dot(w.up)
     w.rise += (error * 130.0 - w.rise * 17.0) * dt
     w.p = w.p.add(w.v.scale(dt))
@@ -552,11 +577,15 @@ fn Walker.balance(mut w: Walker, ground: Ground, dt: f32) {
 
     // The trunk goes over what is in its way.
     let d = ground.distance(w.p)
+    // Too far from any surface, a climber comes back down.
+    if d > s.height * 1.6 { w.p.y -= std.f32.min(d - s.height * 1.6, 3.0 * dt) }
     if d < s.girth * w.leg_scale {
         let n = ground.normal(w.p)
-        w.p = w.p.add(n.scale((s.girth * w.leg_scale - d) * 0.6))
+        // A walker on its legs goes over a rock rather than back from it; a wall still stops it.
+        let out: V3 = if !s.climber && n.y > -0.2 { n.add(w.up.scale(0.9)).normal() } else { n }
+        w.p = w.p.add(out.scale((s.girth * w.leg_scale - d) * 0.6))
         let into = w.v.dot(n)
-        if into < 0.0 { w.v = w.v.sub(n.scale(into * 0.8)) }
+        if into < 0.0 { w.v = w.v.sub(n.scale(into * (if std.f32.abs(n.dot(w.up)) < 0.35 { 0.8 } else { 0.2 }))) }
     }
     w.spin = w.spin.sub(w.lean.scale(55.0 * dt)).sub(w.spin.scale(6.5 * dt))
     w.lean = w.lean.add(w.spin.scale(dt))
@@ -597,14 +626,15 @@ pub fn Walker.push(mut w: Walker, momentum: V3, at: V3) {
         return
     }
     if w.mode == RISING { return }
-    w.v = w.v.add(dv)
+    w.v = w.v.add(flat(dv, w.up))
+    w.rise += dv.dot(w.up) * 0.5
     let arm = at.sub(w.p)
     let turn = arm.cross(dv).add(w.up.cross(dv).scale(0.6))
     let local = v3(turn.dot(w.heading), turn.dot(w.up), turn.dot(w.right()))
     w.spin = w.spin.add(local.scale(2.4))
     // Past this the capture point lies beyond the longest step.
     let capture = flat(w.v.sub(w.wish), w.up).length() * std.f32.sqrt(w.spec.height / G)
-    let longest = w.reach() * 0.45 * (1.0 + 0.3 * (w.pairs.to_f32() - 1.0))
+    let longest = w.spec.height * 0.65 * (1.0 + 0.3 * (w.pairs.to_f32() - 1.0))
     if capture > longest { w.fall() }
 }
 

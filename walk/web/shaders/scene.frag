@@ -87,7 +87,11 @@ void main() {
   } else if (m == 11) {
     albedo *= 0.75 + 0.35 * noise(vec3(vWorld.x * 30.0, vWorld.y * 8.0, vWorld.z * 3.0)) + 0.15 * noise(vWorld * 40.0);
   } else if (m == 12) {
+    vec3 flatFace = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+    if (dot(flatFace, view) < 0.0) flatFace = -flatFace;
+    n = flatFace;
     albedo *= 0.75 + 0.4 * noise(vWorld * 9.0) + 0.15 * step(0.75, noise(vWorld * 31.0));
+    albedo *= 1.0 - 0.35 * smoothstep(0.04, 0.0, abs(noise(vWorld * 7.0) - 0.5));
     rough = 0.85;
   } else if (m == 13) {
     rough = 0.9;

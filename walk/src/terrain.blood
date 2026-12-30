@@ -246,7 +246,8 @@ pub fn canyon() -> Terrain {
         let c = chance(i + 303)
         let x = -12.4 + (i % 9).to_u32().to_f32() * 0.72 + a * 0.5
         let z = -5.0 + (i / 9).to_u32().to_f32() * 3.6 + b * 2.4
-        let r = 0.2 + c * c * 0.65
+        // The middle of the way keeps stones that a walker can step over.
+        let r = std.f32.min(0.2 + c * c * 0.65, if std.f32.abs(z) < 1.6 { 0.38 } else { 0.85 })
         t.prims.push(stone(v3(x, r * 0.42, z), v3(r, r * (0.65 + a * 0.35), r * (0.8 + b * 0.4)), c * 6.0, GROUND_ROCK))
     }
     // Steps up to a terrace.
@@ -272,7 +273,8 @@ pub fn canyon() -> Terrain {
         t.prims.push(stone(v3(9.4 + chance(i + 520) * 4.0, -0.5, -5.5 + chance(i + 540) * 11.0), v3(r, r * 0.8, r), chance(i) * 6.0, GROUND_STONE))
     }
     // The cave at the end: a wall, a back wall and a roof for the climbers.
-    t.prims.push(slab(v3(19.9, 1.8, -0.6), v3(0.8, 3.4, 7.0), 0.35, 0.09, GROUND_CLIFF))
+    t.prims.push(slab(v3(19.9, 2.6, -0.6), v3(0.8, 4.6, 8.2), 0.35, 0.09, GROUND_CLIFF))
+    t.prims.push(slab(v3(-20.4, 1.0, -0.6), v3(0.7, 2.6, 8.2), 0.4, 0.14, GROUND_CLIFF))
     t.prims.push(slab(v3(17.6, 4.6, -4.4), v3(3.0, 0.45, 3.4), 0.3, 0.09, GROUND_CLIFF))
     t.prims.push(slab(v3(17.6, 1.6, -7.4), v3(3.0, 3.0, 0.8), 0.3, 0.1, GROUND_CLIFF))
     t.bake(v3(-21.0, -3.2, -10.2), v3(21.4, 7.4, 10.0), 0.145)

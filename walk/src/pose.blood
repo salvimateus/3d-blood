@@ -223,10 +223,13 @@ pub fn Walker.step(mut w: Walker, ground: Ground, wish: V3) {
     w.wish = if w.wet { wish.scale(0.55) } else { wish }
     w.follow(ground)
     w.rhythm(STEP)
+    let before = w.p
     w.balance(ground, STEP)
     w.swing(ground, STEP)
     // A foot that has just landed must be within reach at once.
     w.hold_reach(ground)
+    // Against a wall the legs do not keep running: the speed follows what the body really does.
+    if flat(w.p.sub(before), w.up).length() < w.speed() * STEP * 0.25 { w.v = w.v.scale(0.92) }
     // A body that stays in the air has nothing to hold on to.
     let held = w.airborne() < w.legs.len()
     w.air = if held { 0.0 } else { w.air + STEP }

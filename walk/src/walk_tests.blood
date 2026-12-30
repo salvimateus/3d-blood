@@ -73,6 +73,22 @@ test "a planted foot neither slides nor sinks, and every body crosses rough fiel
     }
 }
 
+test "every body still walks with any number of pairs and any leg length" {
+    let ground = Ground { terrain: random_ground(11) }
+    for kind in 0..5 {
+        for pairs in 1..=6 {
+            for leg in [0.6f32, 1.5] {
+                let k = kind.to_u32()
+                let w = Walker.new(ground, k, v3(-0.4, 0.0, 0.0), v3(1.0, 0.0, 0.0), pairs.to_u32(), leg)
+                for _ in 0..600 { w.step(ground, v3(1.0, 0.0, 0.0).scale(species(k).walk)) }
+                assert(std.f32.is_finite(w.p.x + w.p.y + w.p.z))
+                if !(w.p.x > 2.0) { let _ = dbg("kind $kind pairs $pairs leg $leg stopped at ${w.p.x} mode ${w.mode}") }
+                assert(w.p.x > 1.0)
+            }
+        }
+    }
+}
+
 test "a pushed body steps to recover, a hard blow drops it and it gets up" {
     let ground = Ground { terrain: random_ground(3) }
     for kind in 0..5 {

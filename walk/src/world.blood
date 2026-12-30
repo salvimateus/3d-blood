@@ -350,11 +350,13 @@ fn World.collide(mut w: World) {
                 if gap >= 0.0 { continue }
                 let n = away.normal()
                 let closing = r.v.sub(w.walkers[i].v).dot(n)
+                let incoming = r.v.dot(n)
                 r.p = r.p.sub(n.scale(gap))
                 if closing < 0.0 {
                     r.v = r.v.sub(n.scale(closing * 1.4))
-                    let mass: f32 = if r.ball { 9.0 } else { r.r * r.r * r.r * 900.0 }
-                    if closing < -2.0 {
+                    let mass: f32 = if r.ball { 16.0 } else { r.r * r.r * r.r * 900.0 }
+                    // Only a thing that flies or rolls at a body is a blow; a body that walks into a rock shoves it.
+                    if closing < -2.0 && incoming < -1.5 {
                         w.walkers[i].push(n.scale(closing * mass), r.p)
                         w.emit(EVENT_HIT, clampf(-closing / 14.0, 0.1, 1.0), 0, r.p)
                     } else {
@@ -459,7 +461,8 @@ fn World.tick(mut w: World, wish: V3) {
 pub fn World.throw_ball(mut w: World, origin: V3, dir: V3) {
     // The ball starts near the walkers' distance and flies along the ray.
     let start = origin.add(dir.scale(std.f32.max(origin.sub(w.target).length() - 3.5, 0.5)))
-    let aim = dir.scale(13.0).add(v3(0.0, 1.2, 0.0))
+    // Just enough to make up for the drop on the way.
+    let aim = dir.scale(14.0).add(v3(0.0, 1.0, 0.0))
     w.add_rock(start, 0.17, aim, true)
     w.emit(EVENT_THROW, 0.6, 0, start)
 }

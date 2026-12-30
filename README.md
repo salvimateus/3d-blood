@@ -40,6 +40,8 @@ This repository holds 3D and 2D experiments in the [Blood programming language](
 | **[Slime](slime/)**: swallow things, grow and find your way through a room. | **[Jelly](jelly/)**: grab, stretch and throw elastic jellies. |
 | [![A bust with long wavy auburn hair](docs/media/hair.webp)](https://salvi-blood.vercel.app/3d/cabelo/) | [![A test dummy that kicks above its hip in a gym](docs/media/trained-character.webp)](https://salvi-blood.vercel.app/3d/boneco/) |
 | **[Hair](paper-hair/)**: a salon with strand hair that reacts to wind and motion. | **[Trained character](paper-add/)**: a dummy that walks, runs, punches and kicks with a learned policy. |
+| [![A large hairy spider that walks over rocks in a canyon](docs/media/caminhada-3d.webp)](https://salvi-blood.vercel.app/3d/caminhada/) | |
+| **[Walkers](walk/)**: a robot, a goat, a spider, a beetle and a tall wanderer choose each step in a canyon, with no training. | |
 
 ### 3D scenes
 
@@ -173,9 +175,9 @@ The script `paper-cubic-barrier/run.sh` builds, simulates, renders and encodes t
 | Minchen Li, Danny M. Kaufman, Chenfanfu Jiang. [Codimensional Incremental Potential Contact](https://arxiv.org/abs/2012.04457). SIGGRAPH, 2021. | Cloth, warrior film |
 | Helge Wrede, Anton R. Wagner, Sarker Miraz Mahfuz, Wojtek Pałubicki, Dominik L. Michels, Sören Pirk. [Fire-X: Extinguishing Fire with Stoichiometric Heat Release](https://helgewrede.github.io/firex). ACM TOG, 2025. | Fogo |
 | Sören Pirk, Michał Jarząbek, Torsten Hädrich, Dominik L. Michels, Wojtek Pałubicki. [Interactive Wood Combustion for Botanical Tree Models](https://history.siggraph.org/?p=210668). SIGGRAPH Asia, 2017. | Fogo |
-| Ahmad Abdul Karim et al. [Procedural Locomotion of Multi-Legged Characters in Dynamic Environments](https://hal.science/hal-01352977). 2012. | Caminhada |
-| Stelian Coros, Philippe Beaudoin, Michiel van de Panne. [Generalized Biped Walking Control](https://www.cs.ubc.ca/~van/papers/2010-TOG-gbwc). ACM TOG, 2010. | Caminhada |
-| Stelian Coros, Andrej Karpathy, Ben Jones, Lionel Reveret, Michiel van de Panne. [Locomotion Skills for Simulated Quadrupeds](https://www.cs.ubc.ca/~van/papers/2011-TOG-quadruped/paper.pdf). ACM TOG, 2011. | Caminhada |
+| Ahmad Abdul Karim et al. [Procedural Locomotion of Multi-Legged Characters in Dynamic Environments](https://hal.science/hal-01352977). 2012. | Walkers, Caminhada |
+| Stelian Coros, Philippe Beaudoin, Michiel van de Panne. [Generalized Biped Walking Control](https://www.cs.ubc.ca/~van/papers/2010-TOG-gbwc). ACM TOG, 2010. | Walkers, Caminhada |
+| Stelian Coros, Andrej Karpathy, Ben Jones, Lionel Reveret, Michiel van de Panne. [Locomotion Skills for Simulated Quadrupeds](https://www.cs.ubc.ca/~van/papers/2011-TOG-quadruped/paper.pdf). ACM TOG, 2011. | Walkers, Caminhada |
 | Ziyu Zhang, Sergey Bashkirov, Dun Yang, Yi Shi, Michael Taylor, Xue Bin Peng. [Physics-Based Motion Imitation with Adversarial Differential Discriminators](https://arxiv.org/abs/2505.04961). SIGGRAPH Asia, 2025. | Trained character |
 
 ## What is not in the repository
