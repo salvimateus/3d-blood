@@ -37,6 +37,10 @@ function createGpuEngine(gl, bytes, wasm, { nx, nz }, onState) {
   }
 
   function buildBed() {
+    // Blood needs the bed too: for the camera, the leaves, the boat and the aim of the rocks.
+    // Built first: building can grow the memory, which would detach a view taken before it.
+    const coarse = window_(small.nx, 0, 0, small.nx, small.nz);
+    bed.view.set(coarse);
     const count = Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 4) - 2));
     const url = URL.createObjectURL(new Blob([SIM_WORKER], { type: 'text/javascript' }));
     let left = count;

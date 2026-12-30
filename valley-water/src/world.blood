@@ -183,7 +183,7 @@ fn spray(mut w: World, x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32, size: 
 
 /// Falling water, mist at the foot, and spray where the stream breaks.
 /// Leaves ride the front, where the ground met water a moment ago.
-fn litter(mut w: World, state: [f32], extra: [f32], bed: [f32], dt: f32) {
+fn litter(mut w: World, state: [f32], extra: [f32], bed: [f32], dt: f32, rich: f32) {
     let g = w.grid
     let looks = (dt * 70000.0).to_u32()
     for n in 0..looks {
@@ -192,11 +192,11 @@ fn litter(mut w: World, state: [f32], extra: [f32], bed: [f32], dt: f32) {
         let c = cell_of(g, x, z)
         let h = state[c * 4]
         if h < 0.03 || extra[c * 2 + 1] > 0.15 { continue }
-        if rand(mut w) > 0.1 { continue }
+        if rand(mut w) > 0.1 * (1.0 + hi(0.4 - rich * 0.4, 0.0)) { continue }
         let turn = rand(mut w) * 6.2831853
-        let size = 0.07 + rand(mut w) * 0.09
+        let size = 0.08 + rand(mut w) * 0.1
         let life = 5.0 + rand(mut w) * 6.0
-        emit(mut w, Drop { x, y: bed[c] + h + 0.02, z, vx: 0.0, vy: turn, vz: 0.0, age: 0.0, life, size, kind: 3 })
+        emit(mut w, Drop { x, y: bed[c] + h + 0.09, z, vx: 0.0, vy: turn, vz: 0.0, age: 0.0, life, size, kind: 3 })
     }
 }
 
@@ -287,7 +287,7 @@ fn move_drops(mut w: World, state: [f32], bed: [f32], dt: f32) {
                 d.z += here.v * dt
                 d.vy += (here.u - here.v) * dt * 0.3
             }
-            d.y = here.bed + hi(here.h, 0.0) + 0.02
+            d.y = here.bed + hi(here.h, 0.0) + 0.09
             w.drops[k] = d
             continue
         }
@@ -547,7 +547,7 @@ pub fn animate(mut w: World, state: [f32], extra: [f32], bed: [f32], dt: f32, ri
     if dt > 0.0 {
         w.time += dt
         spawn(mut w, state, bed, dt, rich)
-        litter(mut w, state, extra, bed, dt)
+        litter(mut w, state, extra, bed, dt, rich)
         move_drops(mut w, state, bed, dt)
         let steps = (dt / 0.012).to_u32() + 1
         for n in 0..steps {

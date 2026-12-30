@@ -263,6 +263,16 @@ void main() {
       wet = max(soaked, wet * 0.25);
     }
     albedo *= mix(1.0, 0.45, wet);
+    if (uFine > 0.5) {
+      float soon = 0.0;
+      for (int k = 0; k < 8; k++) {
+        float a = float(k) * 0.785398 + 0.39;
+        vec2 at = (p.xz + vec2(cos(a), sin(a)) * 1.1) / WORLD;
+        // New water nearby: wet, and its ground still counts as young.
+        if (texture(uState, at).r > 0.02 && texture(uExtra, at).g < 0.25) soon += 0.25;
+      }
+      albedo *= mix(1.0, 0.5, clamp(soon, 0.0, 1.0));
+    }
     gloss = max(gloss, soaked * 0.3 + wet * 0.05);
     // Extremo: wet stone mirrors the sky.
     if (uFine > 0.5 && (vMaterial == 1 || vMaterial == 4)) gloss = max(gloss, soaked * 0.85);
@@ -463,11 +473,25 @@ void main() {
   // Extremo keeps the bed in sight through shallow water.
   if (uFine > 0.5) absorb *= 0.6;
   vec3 scatter = mix(vec3(0.010, 0.072, 0.078), vec3(0.055, 0.033, 0.015), mud);
+  // New water: still muddy, and dry ground within reach of it.
+  float young = uFine > 0.5 ? smoothstep(0.55, 0.95, mud) * (1.0 - smoothstep(0.2, 0.3, texture(uExtra, uv).g)) : 0.0;
+  float lead = 0.0;
+  if (young > 0.0) {
+    for (int k = 0; k < 8; k++) {
+      float a = float(k) * 0.785398;
+      vec2 o = vec2(cos(a), sin(a));
+      lead += (1.0 - smoothstep(0.004, 0.02, texture(uState, (p + o * 0.45) / WORLD).r)) * 0.25
+        + (1.0 - smoothstep(0.004, 0.02, texture(uState, (p + o * 1.0) / WORLD).r)) * 0.12;
+    }
+    lead = clamp(lead, 0.0, 1.0) * young;
+  }
+  absorb = mix(absorb, vec3(2.4, 3.2, 4.6), young);
   float deep = smoothstep(0.45, 1.4, depth) * (1.0 - mud);
   absorb *= 1.0 + deep * 1.6;
   scatter = mix(scatter, vec3(0.008, 0.05, 0.078), deep);
   vec3 through = exp(-absorb * thick);
   vec3 body = texture(uScene, bend).rgb * through + scatter * light * (1.0 - through);
+  body = mix(body, vec3(0.105, 0.056, 0.019) * light, young * 0.8);
 
   vec3 r = reflect(-view, n);
   r.y = max(r.y, 0.02);
@@ -494,6 +518,7 @@ void main() {
   }
   float fresnel = 0.025 + 0.975 * pow(1.0 - max(dot(n, view), 0.0), 5.0);
   vec3 c = mix(body, sky, fresnel);
+  c = mix(c, sky, young * 0.07);
   c += SUN_COLOR * pow(max(dot(r, uSun), 0.0), 380.0) * 3.5 * shadow * (1.0 - mud * 0.6);
 
   // Foam: a torn lace that the flow carries, denser where the water broke.
@@ -523,9 +548,15 @@ void main() {
     if (uFine > 0.5) white *= 1.12;
     c = mix(c, white, uFine > 0.5 ? cover * (0.6 + 0.4 * cover) : cover);
   }
+  if (lead > 0.0) {
+    // A broken line of foam along the edge that advances.
+    float froth = riding(p, flow, 1.3, 0.9, 0.3).a * 0.6 + riding(p, flow, 4.1, 0.7, 0.8).b * 0.4;
+    float line = smoothstep(0.2, 0.7, lead) * smoothstep(0.42, 0.66, froth + lead * 0.1);
+    c = mix(c, vec3(0.74, 0.67, 0.53) * (SUN_COLOR * (0.2 + 0.2 * shadow) + vec3(0.28, 0.34, 0.45)), line * 0.92);
+  }
   c = haze(c, vWorld);
   // The edge thins into the ground, unevenly.
-  float edge = smoothstep(0.004, 0.04 + 0.13 * texture(uNoise, p * 0.73).a, depth);
+  float edge = smoothstep(0.004, mix(0.04 + 0.13 * texture(uNoise, p * 0.73).a, 0.02, young), depth);
   c = mix(texture(uScene, screen).rgb, c, edge);
   color = vec4(c, 1.0);
 }`;
@@ -563,7 +594,7 @@ void main() {
   float white = clamp(t * 1.1 + b * 0.6 - 0.35 + (strands - 0.47) * 2.0, 0.0, 1.0);
   vec3 lit = vec3(0.34, 0.46, 0.68) + SUN_COLOR * 0.33 * (0.4 + 0.6 * sunlight(vWorld, vec3(1.0, 0.0, 0.0)));
   vec3 c = mix(vec3(0.07, 0.19, 0.21) + vec3(0.25) * pow(b, 3.0), vec3(0.74, 0.8, 0.84), white) * lit * (0.78 + 0.45 * strands);
-  color = vec4(haze(c, vWorld), alpha);
+  color = vec4(haze(c, vWorld), alpha * (uFine > 0.5 ? 0.6 : 1.0));
 }`;
 
 const DROP_VS = `${HEAD}${FRAME}
