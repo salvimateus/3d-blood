@@ -125,6 +125,140 @@ pub fn World.soft_disc(mut w: World, x: f32, y: f32, radius: f32, rings: u64, mu
     blob
 }
 
+/// Signed distance to the outline of a jelly shape of size 1: 0 box, 1 disc, 2 ring, 3 pudding, 4 bear, 5 star, 6 heart.
+pub fn outline(shape: u32, p: V2) -> f32 {
+    if shape == 0 {
+        let q = v2(std.f32.abs(p.x) - 0.78, std.f32.abs(p.y) - 0.78)
+        return v2(std.f32.max(q.x, 0.0), std.f32.max(q.y, 0.0)).length() + std.f32.min(std.f32.max(q.x, q.y), 0.0) - 0.22
+    }
+    if shape == 1 { return p.length() - 1.0 }
+    if shape == 2 { return std.f32.abs(p.length() - 0.66) - 0.36 }
+    if shape == 3 {
+        // A flan: wide below, narrow above, with a round top.
+        let half = 0.95 - 0.3 * clampf((p.y + 0.75) / 1.5, 0.0, 1.0)
+        return std.f32.max(std.f32.abs(p.x) - half, std.f32.max(-0.75 - p.y, p.y - 0.72))
+    }
+    if shape == 4 {
+        let head = p.sub(v2(0.0, 0.5)).length() - 0.42
+        let belly = v2(p.x * 1.15, p.y + 0.18).length() - 0.56
+        let ear = v2(std.f32.abs(p.x) - 0.34, p.y - 0.85).length() - 0.19
+        let arm = v2(std.f32.abs(p.x) - 0.56, p.y + 0.02).length() - 0.23
+        let leg = v2(std.f32.abs(p.x) - 0.36, p.y + 0.72).length() - 0.27
+        return std.f32.min(std.f32.min(head, belly), std.f32.min(ear, std.f32.min(arm, leg)))
+    }
+    if shape == 5 {
+        let a = std.f32.atan2(p.x, p.y)
+        let wave = std.f32.cos(a * 5.0)
+        return p.length() - (0.74 + 0.3 * wave)
+    }
+    let q = v2(std.f32.abs(p.x), p.y + 0.1)
+    let lobe = q.sub(v2(0.44, 0.34)).length() - 0.5
+    let tip = std.f32.max(q.x * 0.707 - q.y * 0.707 - 0.66, q.y - 0.4)
+    std.f32.min(lobe, tip)
+}
+
+/// A soft body of any outline: a grid of cells, with the outer vertices moved onto the outline.
+pub fn World.soft_shape(mut w: World, shape: u32, x: f32, y: f32, size: f32, cell: f32, mu: f32, density: f32, group: u32) -> Blob {
+    let blob = Blob { group, first: w.parts.len().to_u32(), tri0: w.tris.len().to_u32(), link0: w.links.len().to_u32(), mu }
+    let n = std.num.max(std.f32.round(size * 2.2 / cell).to_u64(), 3)
+    let step = size * 2.2 / n.to_u32().to_f32()
+    let index: Vec<u32> = Vec.filled((n + 1) * (n + 1), NO)
+    let inside: Vec<bool> = Vec.filled(n * n, false)
+    let area: f32 = 0.0
+    for j in 0..n {
+        for i in 0..n {
+            let c = v2(-1.1 * size + (i.to_u32().to_f32() + 0.5) * step, -1.1 * size + (j.to_u32().to_f32() + 0.5) * step)
+            if outline(shape, c.scale(1.0 / size)) * size < step * 0.18 {
+                inside[j * n + i] = true
+                area += step * step
+            }
+        }
+    }
+    // Vertices of the kept cells, those near the outline pulled onto it.
+    let used: Vec<V2> = []
+    for j in 0..=n {
+        for i in 0..=n {
+            let touches = (i < n && j < n && inside[j * n + i]) || (i > 0 && j < n && inside[j * n + i - 1]) || (i < n && j > 0 && inside[(j - 1) * n + i]) || (i > 0 && j > 0 && inside[(j - 1) * n + i - 1])
+            if !touches { continue }
+            let full = i > 0 && j > 0 && i < n && j < n && inside[j * n + i] && inside[j * n + i - 1] && inside[(j - 1) * n + i] && inside[(j - 1) * n + i - 1]
+            let p = v2(-1.1 * size + i.to_u32().to_f32() * step, -1.1 * size + j.to_u32().to_f32() * step)
+            if !full {
+                let start = p
+                for _ in 0..3 {
+                    let d = outline(shape, p.scale(1.0 / size)) * size
+                    let e = step * 0.1
+                    let gx = outline(shape, p.add(v2(e, 0.0)).scale(1.0 / size)) * size - d
+                    let gy = outline(shape, p.add(v2(0.0, e)).scale(1.0 / size)) * size - d
+                    let g = v2(gx, gy).normal()
+                    p = p.sub(g.scale(d))
+                }
+                // Never more than under half a cell, so that no triangle turns over.
+                p = start.add(p.sub(start).limit(step * 0.46))
+            }
+            index[j * (n + 1) + i] = used.len().to_u32()
+            used.push(p)
+            blob.outer.push(!full)
+        }
+    }
+    let each = area * density / std.num.max(used.len(), 1).to_u32().to_f32()
+    let radius = std.f32.min(step * 0.34, 0.09)
+    for k in 0..used.len() {
+        let id = w.particle(v2(x + used[k].x, y + used[k].y), each, radius, group)
+        w.parts[id.to_u64()].collide = blob.outer[k]
+        blob.rest.push(used[k])
+    }
+    // Triangles, and the edges that only one of them has: those are the skin.
+    let edges: Map<u64, u64> = Map.new()
+    for j in 0..n {
+        for i in 0..n {
+            if !inside[j * n + i] { continue }
+            let a = index[j * (n + 1) + i]
+            let b = index[j * (n + 1) + i + 1]
+            let c = index[(j + 1) * (n + 1) + i + 1]
+            let d = index[(j + 1) * (n + 1) + i]
+            let tris: [u32; 6] = if (i + j) % 2 == 0 { [a, b, c, a, c, d] } else { [a, b, d, b, c, d] }
+            for t in 0..2 {
+                let p = tris[t * 3]
+                let q = tris[t * 3 + 1]
+                let r = tris[t * 3 + 2]
+                w.triangle(blob.first + p, blob.first + q, blob.first + r, mu, mu * 8.0)
+                let ends: [u32; 6] = [p, q, q, r, r, p]
+                for e in 0..3 {
+                    let from = ends[e * 2].to_u64()
+                    let to = ends[e * 2 + 1].to_u64()
+                    let key = std.num.min(from, to) * 1000000 + std.num.max(from, to)
+                    if edges.contains(key) { edges.insert(key, NO.to_u64() * 1000000) } else { edges.insert(key, from * 1000000 + to) }
+                }
+            }
+        }
+    }
+    let keys: Vec<u64> = []
+    for j in 0..n {
+        for i in 0..n {
+            if !inside[j * n + i] { continue }
+            let a = index[j * (n + 1) + i].to_u64()
+            let b = index[j * (n + 1) + i + 1].to_u64()
+            let c = index[(j + 1) * (n + 1) + i + 1].to_u64()
+            let d = index[(j + 1) * (n + 1) + i].to_u64()
+            let sides: [u64; 8] = [a, b, b, c, c, d, d, a]
+            for e in 0..4 {
+                let from = sides[e * 2]
+                let to = sides[e * 2 + 1]
+                let key = std.num.min(from, to) * 1000000 + std.num.max(from, to)
+                if edges.lookup(key) is .Some(v) {
+                    // Cells run counterclockwise, so the body stays on the left of the edge.
+                    if v < NO.to_u64() * 1000000 { w.skin(blob.first + from.to_u32(), blob.first + to.to_u32(), radius * 0.35, group) }
+                }
+            }
+        }
+    }
+    let _ = keys
+    blob.last = w.parts.len().to_u32()
+    blob.tri1 = w.tris.len().to_u32()
+    blob.link1 = w.links.len().to_u32()
+    blob
+}
+
 /// The middle of a soft body now.
 pub fn World.centre(w: World, b: Blob) -> V2 {
     let sum = V2 {}

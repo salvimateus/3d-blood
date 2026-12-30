@@ -62,6 +62,9 @@ pub struct Body {
     active: bool = true
     ghost: bool = false
     still: u32 = 0
+    /// Where the body was when it last moved away.
+    anchor: V2 = V2 {}
+    anchor_a: f32 = 0.0
     touch: u32 = 0
     rested: u32 = 0
     /// Change of speed of the last step that gravity does not explain.

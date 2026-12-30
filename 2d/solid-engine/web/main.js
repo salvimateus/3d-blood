@@ -6,8 +6,13 @@ const sound = createSound();
 const hint = document.querySelector('#hint');
 const stats = document.querySelector('#stats');
 const pauseBox = document.querySelector('#pause');
+let hintTimer = 0;
+// The hint leaves after a while, and comes back when the player changes the device.
 const showHint = (d) => {
   hint.textContent = THEME.hints[d];
+  hint.classList.remove('gone');
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => hint.classList.add('gone'), 9000);
   document.body.dataset.device = ['mouse', 'pad', 'touch'][d];
 };
 

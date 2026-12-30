@@ -86,6 +86,8 @@ pub struct Joint {
     ca: f32 = 0.0
     /// Force at which it breaks; 0 never.
     strength: f32 = 0.0
+    /// The force that it carries at rest, which does not count against its strength.
+    base: V2 = V2 {}
     broken: bool = false
     tag: u32 = 0
 }
@@ -155,7 +157,6 @@ pub struct World {
     elist: Vec<u32> = []
     elements_dirty: bool = true
     events: Vec<Event> = []
-    parent: Vec<u32> = []
     h: f32 = 0.016666667
     gravity: f32 = 10.0
     iterations: u32 = 8
@@ -294,6 +295,14 @@ pub fn World.settle(mut w: World, steps: u32) {
         w.bodies[i].v = V2 {}
         w.bodies[i].w = 0.0
         w.bodies[i].pv = V2 {}
+    }
+}
+
+/// Breaks every weld of a body.
+pub fn World.unglue(mut w: World, i: u64) {
+    let id = BODY + i.to_u32()
+    for j in 0..w.joints.len() {
+        if w.joints[j].kind == WELD && (w.joints[j].a == id || w.joints[j].b == id) { w.joints[j].broken = true }
     }
 }
 

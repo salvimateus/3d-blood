@@ -115,7 +115,7 @@ fn World.speed_of(w: World, id: u32) -> f32 {
 
 fn World.disturb(mut w: World, a: u32, b: u32, c: u32) {
     let fast = std.f32.max(std.f32.max(w.speed_of(a), w.speed_of(b)), w.speed_of(c))
-    if fast < 0.4 { return }
+    if fast < 0.8 { return }
     if a != NO && a >= BODY { w.wake((a - BODY).to_u64()) }
     if b != NO && b >= BODY { w.wake((b - BODY).to_u64()) }
 }

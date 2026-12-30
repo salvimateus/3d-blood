@@ -1,0 +1,7 @@
+  .info { display: grid; gap: 0.1rem; max-width: 34rem; }
+  .info b { color: #ffd36b; }
+  .info span { font-size: 0.78rem; }
+  #card { position: fixed; inset: 0; margin: auto; width: min(24rem, 92vw); height: max-content; text-align: center; display: grid; gap: 0.6rem; padding: 1.2rem; }
+  #card[hidden] { display: none; }
+  #stars { font-size: 3rem; color: #ffd36b; letter-spacing: 0.2rem; }
+  @media (max-width: 40rem) { .info { max-width: 62vw; font-size: 0.7rem; } .info span { font-size: 0.62rem; } }

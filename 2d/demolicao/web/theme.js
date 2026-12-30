@@ -2,17 +2,25 @@
 // eslint-disable-next-line no-unused-vars
 const THEME = {
   title: 'Demolição 2D',
-  keys: { KeyQ: 'LB', KeyE: 'RB', KeyZ: 'LB', KeyX: 'RB', Space: 'X' },
+  keys: { KeyN: 'BACK', KeyQ: 'LB', KeyE: 'RB', KeyZ: 'LB', KeyX: 'RB', Space: 'X' },
   axes: { rt: [[], ['KeyL']], lt: [[], ['KeyJ']] , rx: [['KeyJ'], ['KeyL']], ry: [['ArrowDown'], ['ArrowUp']] },
   hints: [
-    'Arraste o mouse: a lança segue · A/D dirigir · W/S lança · J/L estender · ↑↓ cabo (ou roda) · Espaço soltar a bola · Q/E zoom · R recomeçar',
-    'Analógico esquerdo dirigir e lança · direito estender e cabo · A soltar a bola · LB/RB zoom · Y recomeçar · Menu pausa',
+    'Arraste o mouse: a lança segue · A/D dirigir · W/S lança · J/L estender · ↑↓ cabo (ou roda) · Espaço soltar a bola · Q/E zoom · R recomeçar · N nova cidade',
+    'Analógico esquerdo dirigir e lança · direito estender e cabo · A soltar a bola · LB/RB zoom · Y recomeçar · View nova cidade · Menu pausa',
     'Arraste na tela: a lança segue o dedo · botões para dirigir e soltar a bola',
   ],
   stats: (hud) => `${hud[0].toFixed(0)} peças · ${hud[1].toFixed(0)} em movimento`,
   frame(hud, { sound, input, events }) {
     document.querySelector('#score').textContent = `${hud[2].toFixed(0)}%`;
     document.querySelector('#bar').style.scale = `${Math.min(1, hud[2] / 100)} 1`;
+    const card = document.querySelector('#card');
+    if (card.hidden === (hud[9] > 0)) {
+      card.hidden = !(hud[9] > 0);
+      if (!card.hidden) {
+        document.querySelector('#summary').textContent = `Cidade ${hud[12]} no chão em ${Math.round(hud[10])} s, com ${hud[11]} ${hud[11] === 1 ? 'golpe' : 'golpes'}.`;
+        [392, 523, 659, 784].forEach((f, n) => setTimeout(() => sound.blip(f, 0.3, 0.35), n * 140));
+      }
+    }
     const moving = Math.abs(hud[6]) / 6;
     sound.loop('engine', { type: 'sawtooth', freq: 42 + moving * 40, volume: 0.035 + moving * 0.04 });
     sound.loop('wind', { type: 'noise', freq: 250 + hud[7] * 40, q: 1.5, volume: Math.min(0.12, hud[7] * 0.006) });

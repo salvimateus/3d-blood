@@ -1,0 +1,209 @@
+/// The picture of the slingshot game.
+namespace solid
+
+fn flat(color: f32) -> Style { Style { material: 10, color, shadow: 0.0 } }
+
+/// Eyes that look towards `look`, and a mouth, on a round creature.
+fn face(mut out: Vec<f32>, p: V2, a: f32, size: f32, look: V2, angry: bool, smug: bool) {
+    let c = std.f32.cos(a)
+    let s = std.f32.sin(a)
+    for side in [-1.0f32, 1.0] {
+        let e = p.add(v2(side * size * 0.36, size * 0.18).turn(c, s))
+        disc(mut out, e.x, e.y, size * 0.27, 0.0, flat(rgb(0xffffff)))
+        let pupil = e.add(look.scale(size * 0.11))
+        disc(mut out, pupil.x, pupil.y, size * 0.13, 0.0, flat(rgb(0x1a1020)))
+        disc(mut out, pupil.x - size * 0.04, pupil.y + size * 0.05, size * 0.045, 0.0, flat(rgb(0xffffff)))
+        let tilt: f32 = if angry { side * 0.45 } else if smug { side * -0.25 } else { 0.0 }
+        let brow = e.add(v2(0.0, size * (if smug { 0.2 } else { 0.3 })).turn(c, s))
+        quad(mut out, brow.x, brow.y, size * 0.27, size * (if smug { 0.09 } else { 0.06 }), a + tilt, Style { material: 10, color: rgb(0x2b1a2e), round: 0.04, shadow: 0.0 })
+    }
+    let mouth = p.add(v2(size * 0.06, -size * 0.38).turn(c, s))
+    if angry {
+        quad(mut out, mouth.x, mouth.y, size * 0.3, size * 0.09, a, Style { material: 10, color: rgb(0x4a1020), round: 0.08, shadow: 0.0 })
+    } else {
+        quad(mut out, mouth.x, mouth.y, size * 0.34, size * 0.055, a + 0.14, Style { material: 10, color: rgb(0x4a1020), round: 0.05, shadow: 0.0 })
+        quad(mut out, mouth.x + size * 0.12, mouth.y - size * 0.045, size * 0.07, size * 0.07, a + 0.14, Style { material: 10, color: rgb(0xfff8ea), round: 0.02, shadow: 0.0 })
+    }
+}
+
+/// One of the throwers: a fuzzy orange, an anvil, a pea pod, a fused plum, a jelly, a spark.
+fn critter(mut out: Vec<f32>, p: V2, a: f32, radius: f32, kind: u32, look: V2) {
+    let color = shot_color(kind)
+    let c = std.f32.cos(a)
+    let s = std.f32.sin(a)
+    if kind == SHOT_PLAIN {
+        for i in 0..5u32 {
+            let q = p.add(v2((i.to_f32() - 2.0) * radius * 0.24, radius * 0.98).turn(c, s))
+            quad(mut out, q.x, q.y, radius * 0.07, radius * 0.3, a - (i.to_f32() - 2.0) * 0.35, Style { material: 10, color: shade(color, 0.8), round: 0.06, shadow: 0.0 })
+        }
+    } else if kind == SHOT_BOMB {
+        let q = p.add(v2(radius * 0.2, radius * 1.1).turn(c, s))
+        quad(mut out, q.x, q.y, radius * 0.08, radius * 0.34, a - 0.4, Style { material: 2, color: rgb(0x8a6a40), shadow: 0.0 })
+        let tip = p.add(v2(radius * 0.36, radius * 1.45).turn(c, s))
+        disc(mut out, tip.x, tip.y, radius * 0.17, 0.0, Style { material: 13, color: rgb(0xffb030), glow: 1.0, shadow: 0.0 })
+    } else if kind == SHOT_SPLIT || kind == SHOT_PEA {
+        for i in 0..2u32 {
+            let q = p.add(v2(-radius * 0.5 + i.to_f32() * radius, radius * 0.95).turn(c, s))
+            quad(mut out, q.x, q.y, radius * 0.4, radius * 0.13, a + 0.5 - i.to_f32(), Style { material: 10, color: rgb(0x3f8a2a), round: 0.12, shadow: 0.0 })
+        }
+    } else if kind == SHOT_SHOCK {
+        for i in 0..8u32 {
+            let t = a + i.to_f32() * 0.7854
+            let q = p.add(v2(std.f32.cos(t), std.f32.sin(t)).scale(radius * 1.02))
+            quad(mut out, q.x, q.y, radius * 0.3, radius * 0.08, t, Style { material: 10, color: rgb(0xfff09a), round: 0.03, shadow: 0.0 })
+        }
+    }
+    disc(mut out, p.x, p.y, radius, a, Style { material: if kind == SHOT_IRON { 4u32 } else { 10u32 }, color, shadow: 0.4 })
+    if kind == SHOT_IRON {
+        quad(mut out, p.x - radius * 0.02 * s, p.y + radius * 0.02 * c, radius * 0.96, radius * 0.11, a, Style { material: 4, color: rgb(0x333a4c), shadow: 0.0 })
+    }
+    disc(mut out, p.x - radius * 0.35, p.y + radius * 0.42, radius * 0.22, 0.0, Style { material: 10, color: rgb(0xffffff), alpha: 0.3, shadow: 0.0 })
+    face(mut out, p, a, radius, look, true, false)
+}
+
+fn Game.draw_bodies(g: Game, mut f: Frame, alpha: f32) {
+    let look = v2(-1.0, 0.1)
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if !b.active { continue }
+        if b.mass <= 0.0 {
+            if b.material == MAT_GROUND { draw_body(mut f.shapes, b, alpha, Style { material: 9, color: b.color, accent: rgb(0x63a645), shadow: 0.0 }) } else { draw_body(mut f.back, b, alpha, Style { material: 5, color: b.color }) }
+            continue
+        }
+        let p = if b.asleep { b.p } else { b.p0.lerp(b.p, alpha) }
+        let a = if b.asleep { b.a } else { b.a0 + (b.a - b.a0) * alpha }
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        if b.kind == KIND_SHOT {
+            critter(mut f.front, p, a, b.radius, b.tag, b.v.normal())
+        } else if b.kind == KIND_TARGET {
+            if b.tag == 4 {
+                draw_body(mut f.shapes, b, alpha, Style { material: 4, color: b.color })
+                let head = p.add(v2(0.0, 0.2).turn(c, s))
+                quad(mut f.shapes, head.x, head.y, 0.3, 0.19, a, Style { material: 10, color: rgb(0x20263a), round: 0.08, shadow: 0.0 })
+                for side in [-1.0f32, 1.0] {
+                    let e = p.add(v2(side * 0.12, 0.2).turn(c, s))
+                    disc(mut f.shapes, e.x, e.y, 0.07, 0.0, Style { material: 13, color: rgb(0xff5040), glow: 0.7, shadow: 0.0 })
+                }
+                let top = p.add(v2(0.0, 0.62).turn(c, s))
+                disc(mut f.shapes, top.x, top.y, 0.09, 0.0, Style { material: 13, color: rgb(0x70ffb0), glow: 1.0, shadow: 0.0 })
+                let belly = p.add(v2(0.0, -0.18).turn(c, s))
+                quad(mut f.shapes, belly.x, belly.y, 0.22, 0.14, a, Style { material: 14, color: rgb(0xd9a030), round: 0.05, shadow: 0.0 })
+            } else {
+                for k in 0..3u32 {
+                    let t = a + 1.5707963 + (k.to_f32() - 1.0) * 0.55
+                    let q = p.add(v2(std.f32.cos(t), std.f32.sin(t)).scale(0.52))
+                    quad(mut f.shapes, q.x, q.y, 0.2, 0.08, t, Style { material: 10, color: rgb(0x3f8a2a), round: 0.08, shadow: 0.0 })
+                }
+                draw_body(mut f.shapes, b, alpha, Style { material: 10, color: b.color })
+                disc(mut f.shapes, p.x - 0.16, p.y + 0.2, 0.11, 0.0, Style { material: 10, color: rgb(0xffffff), alpha: 0.28, shadow: 0.0 })
+                face(mut f.shapes, p, a, 0.44, look, false, true)
+            }
+        } else if b.kind == KIND_TNT {
+            draw_body(mut f.shapes, b, alpha, Style { material: 8, color: b.color, accent: rgb(0xf4d35e), seed: b.seed })
+            disc(mut f.shapes, p.x, p.y, 0.13, a, Style { material: 10, color: rgb(0x2a1a1a), shadow: 0.0 })
+            if b.tag > 0 { disc(mut f.shapes, p.x, p.y, 0.2, 0.0, Style { material: 13, color: rgb(0xfff0a0), glow: 1.0, shadow: 0.0 }) }
+        } else if b.kind == KIND_BARREL {
+            draw_body(mut f.shapes, b, alpha, Style { material: 2, color: b.color, seed: b.seed })
+            for side in [-0.24f32, 0.24] {
+                let q = p.add(v2(0.0, side).turn(c, s))
+                quad(mut f.shapes, q.x, q.y, 0.42, 0.045, a, Style { material: 4, color: rgb(0x555a66), shadow: 0.0 })
+            }
+        } else if b.kind == KIND_WEIGHT {
+            draw_body(mut f.shapes, b, alpha, Style { material: 4, color: b.color })
+            disc(mut f.shapes, p.x - b.radius * 0.35, p.y + b.radius * 0.38, b.radius * 0.18, 0.0, Style { material: 13, color: rgb(0xaab4d0), alpha: 0.5, shadow: 0.0 })
+        } else {
+            draw_body(mut f.shapes, b, alpha, Style { material: b.material, color: b.color, accent: rgb(0xd8c9b4), seed: b.seed, round: 0.04 })
+        }
+    }
+}
+
+fn Game.draw_sling(g: Game, mut f: Frame, alpha: f32) {
+    let wood = rgb(0x8a5a32)
+    let base = v2(SLING_X, 0.0)
+    // The far arm of the fork and its band go behind the pouch.
+    line(mut f.back_lines, v2(SLING_X - 0.1, 2.7), v2(SLING_X + 0.75, 5.0), 0.26, 0.18, shade(wood, 0.8), 0.0)
+    let held = g.state == STATE_AIM && g.queue.len() > 0
+    let pull = if held && g.aiming { g.aim } else { V2 {} }
+    let pocket = if held && g.aiming { pouch_at(pull) } else { pouch() }
+    line(mut f.back_lines, v2(SLING_X + 0.75, 5.0), pocket, 0.09, 0.07, rgb(0x7a2a30), 0.0)
+    line(mut f.back_lines, base, v2(SLING_X - 0.1, 2.7), 0.42, 0.3, wood, 0.0)
+    line(mut f.back_lines, v2(SLING_X - 0.1, 2.7), v2(SLING_X - 0.85, 5.0), 0.3, 0.2, wood, 0.0)
+    for i in 0..4u32 { line(mut f.back_lines, v2(SLING_X - 0.34, 1.7 + i.to_f32() * 0.18), v2(SLING_X + 0.26, 1.82 + i.to_f32() * 0.18), 0.06, 0.06, rgb(0x5a3318), 0.0) }
+    if held {
+        let kind = g.queue[0]
+        let radius: f32 = if kind == SHOT_IRON { 0.62 } else if kind == SHOT_SPLIT { 0.46 } else if kind == SHOT_JELLY { 0.8 } else { 0.54 }
+        critter(mut f.front, pocket, 0.0, radius, kind, if g.aiming { g.aim.normal().neg() } else { v2(1.0, 0.0) })
+        line(mut f.lines, v2(SLING_X - 0.85, 5.0), pocket.sub(v2(0.0, radius * 0.75)), 0.1, 0.08, rgb(0x9a353c), 0.0)
+    } else {
+        line(mut f.lines, v2(SLING_X - 0.85, 5.0), pocket, 0.1, 0.08, rgb(0x9a353c), 0.0)
+    }
+    // Dotted path of the shot that is being aimed.
+    if held && g.aiming {
+        let v = launch_velocity(g.aim)
+        let at = pouch_at(g.aim)
+        for i in 1..24u32 {
+            let t = i.to_f32() * 0.055
+            let q = v2(at.x + v.x * t, at.y + v.y * t - 6.0 * t * t)
+            if q.y < 0.0 { break }
+            sprite(mut f.fx, q, 0.15 - i.to_f32() * 0.004, 0.0, rgb(0xffffff), 0.9 - i.to_f32() * 0.03, FX_DOT, 1.0)
+        }
+    }
+    // The queue waits on the ground, bouncing.
+    for i in 1..g.queue.len() {
+        if i > 7 { break }
+        let k = i.to_u32().to_f32()
+        let hop = std.f32.max(std.f32.sin(g.clock.time * 3.0 + k * 1.7), 0.0) * 0.14
+        critter(mut f.shapes, v2(SLING_X - 0.8 - k * 0.92, 0.42 + hop), 0.0, 0.4, g.queue[i], v2(1.0, 0.2))
+    }
+}
+
+pub fn Game.render(mut g: Game, mut f: Frame) {
+    let alpha = g.clock.alpha(STEP)
+    g.camera.write(mut f.camera, g.clock.time)
+    g.draw_sling(mut f, alpha)
+    g.draw_bodies(mut f, alpha)
+    for i in 0..g.stage.blobs.len() {
+        if g.stage.blobs[i].color == 0.0 { continue }
+        g.world.draw_blob(g.stage.blobs[i], mut f.mesh, alpha)
+    }
+    if g.jelly is .Some(k) {
+        let c = g.world.centre(g.stage.blobs[k])
+        face(mut f.front, c, 0.0, 0.8, v2(1.0, 0.0), true, false)
+    }
+    for r in 0..g.stage.ropes.len() {
+        let rope = g.stage.ropes[r]
+        for i in 0..rope.count - 1 {
+            let a = g.world.parts[(rope.first + i).to_u64()]
+            let b = g.world.parts[(rope.first + i + 1).to_u64()]
+            let taper: f32 = if rope.wind > 0.0 { 1.0 - i.to_f32() / rope.count.to_f32() } else { 1.0 }
+            let next: f32 = if rope.wind > 0.0 { 1.0 - (i + 1).to_f32() / rope.count.to_f32() } else { 1.0 }
+            line(mut f.lines, a.p0.lerp(a.p, alpha), b.p0.lerp(b.p, alpha), rope.width * taper, rope.width * next, rope.color, rope.material)
+        }
+    }
+    g.sparks.draw(mut f.fx)
+    let awake: u32 = 0
+    let pieces: u32 = 0
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.active && b.mass > 0.0 {
+            pieces += 1
+            if !b.asleep { awake += 1 }
+        }
+    }
+    f.hud[0] = g.level.to_f32()
+    f.hud[1] = g.state.to_f32()
+    f.hud[2] = if g.level == LEVEL_FREE { -1.0 } else { g.queue.len().to_u32().to_f32() }
+    f.hud[3] = if g.queue.len() > 0 { g.queue[0].to_f32() } else { -1.0 }
+    f.hud[4] = g.left.to_f32()
+    f.hud[5] = g.targets.to_f32()
+    f.hud[6] = g.score
+    f.hud[7] = g.stars.to_f32()
+    f.hud[8] = pieces.to_f32()
+    f.hud[9] = awake.to_f32()
+    f.hud[10] = g.world.parts.len().to_u32().to_f32()
+    f.hud[11] = if g.world.all_finite() { 1.0 } else { 0.0 }
+    f.hud[12] = if g.slow > 0.0 { 1.0 } else { 0.0 }
+    f.hud[13] = if g.armed && g.state == STATE_FLY { 1.0 } else { 0.0 }
+    f.hud[14] = if g.aiming { g.aim.length() } else { 0.0 }
+}

@@ -4,9 +4,9 @@ namespace solid
 
 const PARTICLE_STEP: f32 = 0.12
 const SOFT_DAMPING: f32 = 0.004
-const SLEEP_SPEED: f32 = 0.1
-const SLEEP_SPIN: f32 = 0.14
-const SLEEP_STEPS: u32 = 45
+const STILL_REACH: f32 = 0.07
+const STILL_TURN: f32 = 0.08
+const SLEEP_STEPS: u32 = 60
 
 /// Change of the constraint along the normal and the tangent since the start of the step.
 @inline
@@ -256,8 +256,10 @@ fn World.primal_particles(mut w: World) {
                 let gg = t.area * t.mu * g.dot(g)
                 let local = Sym2 { xx: gg, yy: gg }
                 local.stamp(dj, t.area * t.lambda)
-                // Damping follows the strain rate only: it resists what this vertex moved.
-                let moved = p.p.sub(p.p0)
+                // Damping follows the strain rate only: it resists what this vertex moved against the triangle,
+                // so that a body that flies keeps its speed.
+                let together = xa.p.sub(xa.p0).add(xb.p.sub(xb.p0)).add(xc.p.sub(xc.p0)).scale(1.0 / 3.0)
+                let moved = p.p.sub(p.p0).sub(together)
                 f = f.sub(v2(local.xx * moved.x + local.xy * moved.y, local.xy * moved.x + local.yy * moved.y).scale(damp))
                 h.xx += local.xx * (1.0 + damp)
                 h.xy += local.xy * (1.0 + damp)
@@ -448,7 +450,7 @@ fn World.predict(mut w: World) {
         if !p.active || p.mass <= 0.0 { continue }
         let falling = clampf(-(p.v.y - p.pv.y) / (h * w.gravity), 0.0, 1.0)
         let keep = 1.0 - std.f32.min(p.drag * h, 1.0)
-        let guess = v2(p.v.x * h * keep, p.v.y * h * keep - fall * falling).limit(PARTICLE_STEP)
+        let guess = v2(p.v.x * h * keep, p.v.y * h * keep - fall * falling).limit(w.particle_speed * h)
         w.parts[i].p = p.p.add(guess)
     }
 }
@@ -599,7 +601,7 @@ fn World.fracture(mut w: World) {
     for i in 0..w.joints.len() {
         let j = w.joints[i]
         if j.broken || j.strength <= 0.0 { continue }
-        if j.lambda.length() > j.strength || std.f32.abs(j.la) > j.strength * 0.6 {
+        if j.lambda.sub(j.base).length() > j.strength || std.f32.abs(j.la) > j.strength * 0.6 {
             w.joints[i].broken = true
             let at = w.anchor(j.a, j.ra)
             w.events.push(Event { kind: EVENT_SNAP, strength: j.strength, p: at })
@@ -618,64 +620,64 @@ fn World.fracture(mut w: World) {
     }
 }
 
-fn World.root_of(mut w: World, i: u64) -> u64 {
-    let at = i
-    while w.parent[at].to_u64() != at {
-        let up = w.parent[at].to_u64()
-        w.parent[at] = w.parent[up]
-        at = w.parent[at].to_u64()
-    }
-    at
-}
-
-fn World.unite(mut w: World, a: u32, b: u32) {
-    if a == NO || b == NO || a < BODY || b < BODY { return }
-    let x = (a - BODY).to_u64()
-    let y = (b - BODY).to_u64()
-    if w.bodies[x].mass <= 0.0 || w.bodies[y].mass <= 0.0 { return }
-    let ra = w.root_of(x)
-    let rb = w.root_of(y)
-    if ra != rb { w.parent[ra] = rb.to_u32() }
-}
-
-/// Puts whole islands of still bodies to sleep, and wakes what lost its support.
+/// Puts what stays in place to sleep, and wakes what nothing holds up any more.
 fn World.sleep(mut w: World) {
     let count = w.bodies.len()
+    // Contacts that hold a body from below.
+    let under: Vec<u32> = Vec.filled(count, 0)
     for i in 0..count { w.bodies[i].touch = 0 }
-    w.parent.clear()
-    for i in 0..count { w.parent.push(i.to_u32()) }
     for i in 0..w.contacts.len() {
         let c = w.contacts[i]
         // By distance, not by force: a sleeping pair whose features changed has no force yet.
         if c.cn > w.margin * 0.7 { continue }
-        if c.i0 >= BODY && c.i0 != NO { w.bodies[(c.i0 - BODY).to_u64()].touch += 1 }
-        if c.i1 >= BODY && c.i1 != NO { w.bodies[(c.i1 - BODY).to_u64()].touch += 1 }
-        w.unite(c.i0, c.i1)
+        if c.i0 >= BODY && c.i0 != NO {
+            let k = (c.i0 - BODY).to_u64()
+            w.bodies[k].touch += 1
+            if c.n.y > 0.25 { under[k] += 1 }
+        }
+        if c.i1 >= BODY && c.i1 != NO {
+            let k = (c.i1 - BODY).to_u64()
+            w.bodies[k].touch += 1
+            if c.n.y < -0.25 { under[k] += 1 }
+        }
     }
     for i in 0..w.joints.len() {
-        if !w.joints[i].broken { w.unite(w.joints[i].a, w.joints[i].b) }
+        let j = w.joints[i]
+        if j.broken { continue }
+        let body_a = j.a != NO && j.a >= BODY
+        let body_b = j.b != NO && j.b >= BODY
+        if body_a && body_b {
+            // A piece that moves fast takes its welded partner with it.
+            let x = (j.a - BODY).to_u64()
+            let y = (j.b - BODY).to_u64()
+            if w.bodies[x].asleep && !w.bodies[y].asleep && w.bodies[y].v.length() > 0.8 { w.wake(x) }
+            if w.bodies[y].asleep && !w.bodies[x].asleep && w.bodies[x].v.length() > 0.8 { w.wake(y) }
+            if w.bodies[x].mass <= 0.0 { under[y] += 1 }
+            if w.bodies[y].mass <= 0.0 { under[x] += 1 }
+        } else {
+            if body_a { under[(j.a - BODY).to_u64()] += 1 }
+            if body_b { under[(j.b - BODY).to_u64()] += 1 }
+        }
     }
     if !w.sleeping { return }
-    let lowest: Vec<u32> = []
-    for _ in 0..count { lowest.push(1000000) }
     for i in 0..count {
         let b = w.bodies[i]
         if !b.active || b.mass <= 0.0 { continue }
         if b.asleep {
-            // A lost support is a whole manifold; a single point comes and goes.
-            if b.rested == 0 { w.bodies[i].rested = b.touch } else if b.touch + 1 < b.rested { w.wake(i) }
+            // Nothing hangs in the air; and a lost support is a whole manifold, not a single point.
+            if under[i] == 0 { w.wake(i) } else if b.rested == 0 { w.bodies[i].rested = b.touch } else if b.touch + 1 < b.rested { w.wake(i) }
             continue
         }
-        let still: u32 = if b.v.length() < SLEEP_SPEED && std.f32.abs(b.w) < SLEEP_SPIN { b.still + 1 } else { 0 }
-        w.bodies[i].still = still
-        let root = w.root_of(i)
-        lowest[root] = std.num.min(lowest[root], still)
-    }
-    for i in 0..count {
-        let b = w.bodies[i]
-        if !b.active || b.asleep || b.mass <= 0.0 { continue }
-        let root = w.root_of(i)
-        if lowest[root] >= SLEEP_STEPS && lowest[root] < 1000000 {
+        // Stillness by place, not by speed: a pile that only trembles goes to sleep and stops creeping.
+        let near = b.p.sub(b.anchor).length() < STILL_REACH && std.f32.abs(b.a - b.anchor_a) < STILL_TURN
+        if !near {
+            w.bodies[i].anchor = b.p
+            w.bodies[i].anchor_a = b.a
+            w.bodies[i].still = 0
+            continue
+        }
+        w.bodies[i].still = b.still + 1
+        if b.still >= SLEEP_STEPS && under[i] > 0 {
             w.bodies[i].asleep = true
             w.bodies[i].rested = b.touch
             w.bodies[i].v = V2 {}

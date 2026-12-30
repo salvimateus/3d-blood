@@ -1,0 +1,452 @@
+/// The stages: two lessons, the monster castle and the free mode. Everything is stacked from the ground up.
+namespace solid
+
+pub const LEVEL_WOOD: u32 = 0
+pub const LEVEL_JELLY: u32 = 1
+pub const LEVEL_CASTLE: u32 = 2
+pub const LEVEL_FREE: u32 = 3
+
+pub const KIND_PART: u32 = 0
+pub const KIND_TARGET: u32 = 1
+pub const KIND_TNT: u32 = 2
+pub const KIND_SHOT: u32 = 3
+pub const KIND_BARREL: u32 = 4
+pub const KIND_PROP: u32 = 5
+pub const KIND_WEIGHT: u32 = 6
+
+/// A rope, chain or banner drawn over its particles.
+@derive(Copy)
+pub struct Rope {
+    first: u32 = 0
+    count: u32 = 0
+    width: f32 = 0.08
+    color: f32 = 5592405.0
+    material: f32 = 3.0
+    wind: f32 = 0.0
+}
+
+/// Everything that a stage holds beside the bodies of the world.
+pub struct Stage {
+    blobs: Vec<Blob> = []
+    /// Where each body was designed to be, before it found its rest.
+    designed: Vec<V2> = []
+    ropes: Vec<Rope> = []
+    group: u32 = 10
+    rng: Rng = Rng { state: 7777777 }
+}
+
+pub fn tone(material: u32) -> f32 {
+    if material == MAT_STONE { rgb(0x8f8a96) } else if material == MAT_BRICK { rgb(0xb4553a) } else if material == MAT_WOOD { rgb(0xc58a4a) } else if material == MAT_GLASS { rgb(0xaee3ee) } else if material == MAT_ICE { rgb(0xbfe4ff) } else if material == MAT_STEEL { rgb(0x66717f) } else if material == MAT_RUBBER { rgb(0x2a2a2e) } else if material == MAT_TNT { rgb(0xc9362b) } else { rgb(0x777777) }
+}
+
+/// A block whose bottom is at `y`; returns the height of its top.
+fn World.block(mut w: World, mut s: Stage, x: f32, y: f32, hx: f32, hy: f32, material: u32) -> f32 {
+    let masonry = material == MAT_STONE || material == MAT_BRICK
+    if masonry && hx >= 0.38 && hy >= 0.3 && hx <= 1.0 {
+        // A large stone is a small bonded wall: two below, three above.
+        w.stone(mut s, x - hx * 0.5, y, hx * 0.5, hy * 0.5, material)
+        w.stone(mut s, x + hx * 0.5, y, hx * 0.5, hy * 0.5, material)
+        w.stone(mut s, x - hx * 0.75, y + hy, hx * 0.25, hy * 0.5, material)
+        w.stone(mut s, x, y + hy, hx * 0.5, hy * 0.5, material)
+        w.stone(mut s, x + hx * 0.75, y + hy, hx * 0.25, hy * 0.5, material)
+        return y + hy * 2.0
+    }
+    w.stone(mut s, x, y, hx, hy, material)
+    y + hy * 2.0
+}
+
+fn World.stone(mut w: World, mut s: Stage, x: f32, y: f32, hx: f32, hy: f32, material: u32) {
+    let b = box_body(x, y + hy, hx - 0.002, hy, material)
+    b.color = shade(tone(material), s.rng.range(0.85, 1.14))
+    let _ = w.add(move b)
+}
+
+fn World.prop_at(mut w: World, x: f32, y: f32, hx: f32, hy: f32) -> u32 {
+    let b = box_body(x, y, hx, hy, MAT_STONE)
+    b.freeze()
+    b.kind = KIND_PROP
+    b.color = rgb(0x5b5368)
+    w.add(move b)
+}
+
+fn round_body(x: f32, y: f32, radius: f32, sides: u32, material: u32) -> Body {
+    let points: Vec<V2> = []
+    let step = 6.2831853 / sides.to_f32()
+    for i in 0..sides {
+        let a = (i.to_f32() + 0.5) * step - 1.5707963 - step * 0.5
+        points.push(v2(x + std.f32.cos(a) * radius, y + std.f32.sin(a) * radius))
+    }
+    poly_body(points, material)
+}
+
+/// A smug vegetable monster standing on `y`.
+fn World.veg(mut w: World, mut s: Stage, x: f32, y: f32) {
+    let b = round_body(x, y + 0.45 * 0.93, 0.46, 8, MAT_PAINT)
+    b.kind = KIND_TARGET
+    b.tag = (s.rng.next() % 4).to_u32()
+    b.friction = 0.9
+    b.scale_mass(0.45)
+    b.color = if b.tag == 0 { rgb(0xe0402f) } else if b.tag == 1 { rgb(0x9a4fa8) } else if b.tag == 2 { rgb(0x4f9a3a) } else { rgb(0xf0a020) }
+    let _ = w.add(move b)
+}
+
+/// A small robot guard with a box body.
+fn World.robot(mut w: World, x: f32, y: f32) {
+    let b = box_body(x, y + 0.48, 0.38, 0.48, MAT_STEEL)
+    b.kind = KIND_TARGET
+    b.tag = 4
+    b.scale_mass(0.25)
+    b.color = rgb(0x9fb4c2)
+    let _ = w.add(move b)
+}
+
+fn World.tnt(mut w: World, x: f32, y: f32) -> f32 {
+    let b = box_body(x, y + 0.42, 0.398, 0.42, MAT_TNT)
+    b.kind = KIND_TNT
+    b.color = rgb(0xc9362b)
+    let _ = w.add(move b)
+    y + 0.84
+}
+
+fn World.barrel(mut w: World, x: f32, y: f32) {
+    let b = round_body(x, y + 0.46, 0.5, 8, MAT_WOOD)
+    b.kind = KIND_BARREL
+    b.color = rgb(0x9a6a3c)
+    let _ = w.add(move b)
+}
+
+/// Two posts and a floor on top of them; returns the height of the floor.
+fn World.story(mut w: World, mut s: Stage, x: f32, y: f32, hx: f32, height: f32, posts: u32, slab: u32) -> f32 {
+    for side in [-1.0f32, 1.0] {
+        let _ = w.block(mut s, x + side * (hx - 0.2), y, 0.17, height * 0.25, posts)
+        let _ = w.block(mut s, x + side * (hx - 0.2), y + height * 0.5, 0.17, height * 0.25, posts)
+    }
+    w.block(mut s, x, y + height, hx, 0.16, slab)
+}
+
+/// Thin panes that stand inside a storey.
+fn World.panes(mut w: World, mut s: Stage, x: f32, y: f32, hx: f32, height: f32) {
+    let _ = w.block(mut s, x - hx + 0.52, y, 0.07, height * 0.49, MAT_GLASS)
+    let _ = w.block(mut s, x + hx - 0.52, y, 0.07, height * 0.49, MAT_GLASS)
+}
+
+/// A wall in running bond.
+fn World.wall(mut w: World, mut s: Stage, x: f32, y: f32, columns: u32, rows: u32, bx: f32, by: f32, material: u32) -> f32 {
+    for r in 0..rows {
+        let odd = r % 2 == 1
+        let count = if odd { columns - 1 } else { columns }
+        for c in 0..count {
+            let shift: f32 = if odd { bx } else { 0.0 }
+            let _ = w.block(mut s, x + shift + c.to_f32() * bx * 2.0, y + r.to_f32() * by * 2.0, bx, by, material)
+        }
+    }
+    y + rows.to_f32() * by * 2.0
+}
+
+/// A jelly box that stands on `y`; returns the height of its top.
+fn World.jelly(mut w: World, mut s: Stage, x: f32, y: f32, hx: f32, hy: f32, mu: f32, color: u32) -> f32 {
+    s.group += 1
+    let nx = std.num.max(std.f32.round(hx * 2.0 / 0.42).to_u64(), 2)
+    let ny = std.num.max(std.f32.round(hy * 2.0 / 0.42).to_u64(), 2)
+    let mass = std.f32.max(hx * hy * 4.0 * 0.9, 1.0)
+    // The particles keep a radius beyond the box, and the jelly starts that much above the floor.
+    let blob = w.soft_box(x, y + hy + 0.08, hx - 0.07, hy, nx, ny, mu, mass, s.group)
+    blob.color = rgb(color)
+    s.blobs.push(move blob)
+    y + hy * 2.0 + 0.16
+}
+
+/// A chain that hangs from a fixed point, with a heavy ball at its end when `radius` is not 0.
+fn World.hang(mut w: World, mut s: Stage, x: f32, top: f32, length: f32, radius: f32) {
+    s.group += 1
+    let links = std.num.max(std.f32.round(length / 0.32).to_u64(), 3)
+    let first = w.parts.len().to_u32()
+    for i in 0..=links {
+        let y = top - length * i.to_u32().to_f32() / links.to_u32().to_f32()
+        let _ = w.particle(v2(x, y), if i == 0 { 0.0 } else { 0.16 }, 0.1, s.group)
+    }
+    for i in 0..links.to_u32() {
+        let l = w.link(first + i, first + i + 1, 400000.0, true)
+        let k = l.to_u64()
+        w.links[k].tension = true
+        w.links[k].collide = true
+        w.links[k].width = 0.08
+    }
+    s.ropes.push(Rope { first, count: links.to_u32() + 1, width: 0.1, color: rgb(0x55555f) })
+    if radius > 0.0 {
+        let ball = ball_body(x, top - length - radius, radius, MAT_STEEL)
+        ball.kind = KIND_WEIGHT
+        ball.group = s.group
+        ball.color = rgb(0x454a5a)
+        let id = w.add(move ball)
+        let end = v2(x, top - length)
+        let _ = w.pin(first + links.to_u32(), BODY + id, end)
+        let _ = w.rope(first, BODY + id, v2(x, top), v2(x, top - length - radius))
+    }
+}
+
+/// A rope bridge of planks from the body `left` to the body `right`.
+fn World.bridge(mut w: World, from: V2, to: V2, left: u32, right: u32) {
+    let count = std.f32.round((to.x - from.x) / 0.7).to_u64()
+    let width = (to.x - from.x) / count.to_u32().to_f32()
+    let previous = left
+    let low = from
+    for i in 0..count {
+        let f = (i + 1).to_u32().to_f32() / count.to_u32().to_f32()
+        // A bridge that hangs: a flat one would need an endless tension.
+        let high = from.lerp(to, f).sub(v2(0.0, 1.0 * f * (1.0 - f)))
+        let mid = low.lerp(high, 0.5)
+        let d = high.sub(low)
+        let plank = box_body(mid.x, mid.y, d.length() * 0.45, 0.09, MAT_WOOD)
+        plank.a = std.f32.atan2(d.y, d.x)
+        plank.color = rgb(0xb87d42)
+        plank.group = 3
+        let id = w.add(move plank)
+        let at = low
+        let j = w.pin(if previous == NO { NO } else { BODY + previous }, BODY + id, at)
+        w.joints[j].strength = 260.0
+        previous = id
+        low = high
+    }
+    let j = w.pin(BODY + previous, BODY + right, to)
+    w.joints[j].strength = 260.0
+    let _ = width
+}
+
+/// A pennant in the wind, that nothing collides with.
+fn World.banner(mut w: World, mut s: Stage, x: f32, y: f32, color: u32) {
+    s.group += 1
+    let first = w.chain(v2(x, y), v2(x + 1.8, y), 9, 0.18, 0.04, 30.0, s.group)
+    w.parts[first.to_u64()].mass = 0.0
+    for i in 0..10u32 {
+        w.parts[(first + i).to_u64()].collide = false
+        w.parts[(first + i).to_u64()].drag = 1.4
+    }
+    for i in 0..9u64 {
+        let k = w.links.len() - 1 - i
+        w.links[k].collide = false
+    }
+    for i in 0..w.links.len() {
+        if w.links[i].group == s.group { w.links[i].collide = false }
+    }
+    s.ropes.push(Rope { first, count: 10, width: 0.3, color: rgb(color), material: 1.0, wind: 1.0 })
+}
+
+fn lesson_wood(mut w: World, mut s: Stage) {
+    let y = w.story(mut s, 5.0, 0.0, 1.7, 2.0, MAT_WOOD, MAT_WOOD)
+    w.panes(mut s, 5.0, 0.0, 1.7, 2.0)
+    w.veg(mut s, 5.0, 0.0)
+    let top = w.story(mut s, 5.0, y, 1.4, 1.7, MAT_WOOD, MAT_WOOD)
+    w.panes(mut s, 5.0, y, 1.4, 1.7)
+    w.robot(5.0, y)
+    let high = w.story(mut s, 5.0, top, 1.0, 1.2, MAT_GLASS, MAT_WOOD)
+    w.veg(mut s, 5.0, high)
+    let side = w.story(mut s, 10.0, 0.0, 1.4, 1.8, MAT_GLASS, MAT_WOOD)
+    let roof = w.story(mut s, 10.0, side, 1.1, 1.4, MAT_ICE, MAT_WOOD)
+    w.veg(mut s, 10.0, side)
+    w.veg(mut s, 10.0, roof)
+    let brick = w.wall(mut s, 13.0, 0.0, 4, 6, 0.36, 0.22, MAT_BRICK)
+    w.veg(mut s, 14.0, brick)
+    let _ = w.tnt(7.6, 0.0)
+}
+
+fn lesson_jelly(mut w: World, mut s: Stage) {
+    let pad = w.jelly(mut s, 4.0, 0.0, 1.5, 0.6, 260.0, 0xff4f7a)
+    let y = w.story(mut s, 4.0, pad, 1.5, 1.7, MAT_WOOD, MAT_WOOD)
+    w.veg(mut s, 4.0, pad)
+    let top = w.story(mut s, 4.0, y, 1.1, 1.3, MAT_WOOD, MAT_WOOD)
+    w.veg(mut s, 4.0, top)
+    let _ = w.prop_at(8.6, 9.6, 0.5, 0.25)
+    w.hang(mut s, 8.6, 9.4, 5.2, 0.9)
+    let base = w.story(mut s, 12.0, 0.0, 1.4, 1.5, MAT_WOOD, MAT_WOOD)
+    let soft = w.jelly(mut s, 12.0, base, 1.1, 0.9, 170.0, 0x46d17a)
+    w.veg(mut s, 12.0, soft)
+    w.veg(mut s, 12.0, 0.0)
+    // A tall wobbling column with a load.
+    let c1 = w.jelly(mut s, 16.0, 0.0, 0.9, 0.9, 420.0, 0x35d0c0)
+    let c2 = w.block(mut s, 16.0, c1, 1.2, 0.18, MAT_WOOD)
+    let c3 = w.jelly(mut s, 16.0, c2, 0.8, 0.7, 200.0, 0xffb428)
+    let c4 = w.block(mut s, 16.0, c3, 0.9, 0.18, MAT_STONE)
+    w.robot(16.0, c4)
+    w.banner(mut s, 8.9, 11.4, 0xffd23a)
+    let _ = w.prop_at(8.9, 10.6, 0.07, 0.8)
+}
+
+/// The monster castle. The sling is towards negative x.
+fn castle(mut w: World, mut s: Stage) {
+    // Loose blocks of ice and stone before the gate.
+    for i in 0..3u32 {
+        let at = -3.4 + i.to_f32() * 1.1
+        let y = w.block(mut s, at, 0.0, 0.34, 0.34, if i % 2 == 0 { MAT_ICE } else { MAT_STONE })
+        if i % 2 == 0 { let _ = w.block(mut s, at, y, 0.3, 0.3, MAT_WOOD) }
+    }
+    // The gate: two towers, a bridge of stone over them and a portcullis of chains below it.
+    let gate: f32 = 0.0
+    for x in [0.6f32, 5.0] {
+        let y: f32 = 0.0
+        for course in 0..8u32 {
+            let m = if course % 3 == 2 { MAT_BRICK } else { MAT_STONE }
+            let _ = w.block(mut s, x - 0.42, y, 0.42, 0.36, m)
+            y = w.block(mut s, x + 0.42, y, 0.42, 0.36, m)
+        }
+        gate = w.block(mut s, x, y, 1.0, 0.16, MAT_WOOD)
+    }
+    let holder = w.bodies.len().to_u32()
+    let lintel_top = w.block(mut s, 2.8, gate, 3.0, 0.24, MAT_WOOD)
+    for i in 0..5u32 {
+        let first = w.parts.len().to_u32()
+        let at = 1.9 + i.to_f32() * 0.45
+        w.hang(mut s, at, gate - 0.14, gate - 2.6, 0.0)
+        w.parts[first.to_u64()].mass = 0.16
+        let _ = w.pin(first, BODY + holder, v2(at, gate - 0.14))
+    }
+    w.veg(mut s, 2.8, lintel_top)
+    let merlon: f32 = 0.0
+    for i in 0..4u32 { merlon = w.block(mut s, 0.3 + i.to_f32() * 1.66, lintel_top, 0.3, 0.3, MAT_STONE) }
+    let _ = merlon
+    w.veg(mut s, 1.15, lintel_top)
+    w.veg(mut s, 4.45, lintel_top)
+    w.banner(mut s, 0.3, lintel_top + 2.2, 0x9a4fa8)
+    let _ = w.prop_at(0.3, lintel_top + 1.4, 0.07, 0.8)
+
+    // Glass pavilion on two jelly shock absorbers.
+    let pad = w.jelly(mut s, 7.6, 0.0, 0.55, 0.5, 1600.0, 0xff5a8c)
+    let _ = w.jelly(mut s, 9.4, 0.0, 0.55, 0.5, 1600.0, 0xff5a8c)
+    let y = w.block(mut s, 8.5, pad, 1.7, 0.16, MAT_WOOD)
+    for level in 0..2u32 {
+        let half = 1.5 - level.to_f32() * 0.14
+        w.panes(mut s, 8.5, y, half, 1.5)
+        if level == 1 { w.robot(8.5, y) } else { w.veg(mut s, 8.5, y) }
+        y = w.story(mut s, 8.5, y, half, 1.5, MAT_WOOD, if level == 1 { MAT_ICE } else { MAT_WOOD })
+    }
+    let _ = y
+
+    // The keep: a floor of jelly below a stone tower, with a band of jelly in the middle.
+    let floor = w.jelly(mut s, 13.4, 0.0, 2.3, 0.45, 900.0, 0xa45cff)
+    let keep = w.block(mut s, 13.4, floor, 2.5, 0.2, MAT_STONE)
+    for course in 0..3u32 {
+        let m = if course == 1 { MAT_BRICK } else { MAT_STONE }
+        for i in [0u32, 1, 3, 4] { let _ = w.block(mut s, 11.4 + i.to_f32() * 1.0, keep, 0.48, 0.36, m) }
+        keep += 0.72
+    }
+    keep = w.block(mut s, 13.4, keep, 2.5, 0.16, MAT_WOOD)
+    keep = w.jelly(mut s, 13.4, keep, 2.0, 0.36, 900.0, 0x58e06a)
+    keep = w.block(mut s, 13.4, keep, 2.3, 0.16, MAT_WOOD)
+    for course in 0..3u32 {
+        let m = if course == 0 { MAT_BRICK } else { MAT_STONE }
+        for i in [0u32, 1, 3, 4] { let _ = w.block(mut s, 11.7 + i.to_f32() * 0.85, keep, 0.4, 0.34, m) }
+        keep += 0.68
+    }
+    let terrace = w.block(mut s, 13.4, keep, 2.3, 0.18, MAT_WOOD)
+    w.robot(12.1, terrace)
+    w.veg(mut s, 14.7, terrace)
+    let high = w.story(mut s, 13.4, terrace, 0.9, 1.3, MAT_BRICK, MAT_WOOD)
+    w.veg(mut s, 13.4, terrace)
+    w.veg(mut s, 13.4, high)
+
+    // A rope bridge from the lintel down to a post before the terrace of the keep.
+    let lintel = lintel_top - 0.24
+    let post = w.prop_at(10.45, (terrace - 0.25) * 0.5, 0.14, (terrace - 0.25) * 0.5)
+    w.bridge(v2(5.82, lintel), v2(10.45, terrace - 0.25), holder, post)
+
+    // A wobbling column of jelly that carries a heavy load.
+    let column = w.jelly(mut s, 17.4, 0.0, 0.8, 1.2, 800.0, 0xff8a2a)
+    let c1 = w.block(mut s, 17.4, column, 1.1, 0.2, MAT_WOOD)
+    let c2 = w.block(mut s, 17.4, c1, 0.6, 0.5, MAT_STONE)
+    w.robot(17.4, c2)
+
+    // Barrels in a rack.
+    let _ = w.prop_at(19.2, 0.3, 0.12, 0.3)
+    let _ = w.prop_at(22.6, 0.3, 0.12, 0.3)
+    for i in 0..3u32 { w.barrel(19.86 + i.to_f32() * 1.03, 0.0) }
+    for i in 0..2u32 { w.barrel(20.37 + i.to_f32() * 1.03, 0.9) }
+    w.barrel(20.9, 1.8)
+
+    // A wrecking ball between the rack and the giant.
+    let _ = w.prop_at(21.6, 14.4, 1.4, 0.2)
+    let _ = w.prop_at(22.8, 7.2, 0.18, 7.2)
+    w.hang(mut s, 20.6, 14.2, 6.0, 1.0)
+
+    // Jelly and stone in turn, with powder.
+    let stack: f32 = 0.0
+    for i in 0..3u32 {
+        stack = w.block(mut s, 24.4, stack, 0.95, 0.22, MAT_STONE)
+        stack = w.jelly(mut s, 24.4, stack, 0.85, 0.36, 700.0 - i.to_f32() * 120.0, if i == 0 { 0xff4f4f } else if i == 1 { 0xffd23a } else { 0x3aa8ff })
+    }
+    let cap = w.block(mut s, 24.4, stack, 0.9, 0.2, MAT_STONE)
+    w.veg(mut s, 24.4, cap)
+    let _ = w.tnt(26.0, 0.0)
+    let _ = w.tnt(26.0, 0.84)
+
+    // The giant: a wide base of stone, tiers of tower and a spire.
+    let x: f32 = 31.0
+    let t = w.tnt(x, 0.0)
+    let _ = w.tnt(x, t)
+    let tier: f32 = 0.0
+    for course in 0..5u32 {
+        let m = if course == 2 { MAT_BRICK } else { MAT_STONE }
+        for i in [0u32, 1, 3, 4] { let _ = w.block(mut s, x - 2.4 + i.to_f32() * 1.2, tier, 0.58, 0.45, m) }
+        tier += 0.9
+    }
+    // The floor spans the gap over the powder.
+    tier = w.block(mut s, x, tier, 3.1, 0.22, MAT_WOOD)
+    w.veg(mut s, x - 2.6, tier)
+    w.veg(mut s, x + 2.6, tier)
+    for course in 0..4u32 {
+        let m = if course % 2 == 1 { MAT_BRICK } else { MAT_STONE }
+        for i in 0..4u32 {
+            let _ = w.block(mut s, x - 1.65 + i.to_f32() * 1.1, tier, 0.54, 0.42, m)
+        }
+        tier += 0.84
+    }
+    tier = w.block(mut s, x, tier, 2.4, 0.2, MAT_WOOD)
+    w.veg(mut s, x - 1.9, tier)
+    w.robot(x + 1.9, tier)
+    for course in 0..4u32 {
+        let m = if course == 2 { MAT_ICE } else { MAT_BRICK }
+        for i in [0u32, 2] { let _ = w.block(mut s, x - 0.95 + i.to_f32() * 0.95, tier, 0.44, 0.38, m) }
+        tier += 0.76
+    }
+    tier = w.block(mut s, x, tier, 1.7, 0.18, MAT_STONE)
+    w.veg(mut s, x - 1.2, tier)
+    w.veg(mut s, x + 1.2, tier)
+    let spire = w.story(mut s, x, tier, 0.75, 1.5, MAT_WOOD, MAT_STONE)
+    w.robot(x, tier)
+    let s1 = w.block(mut s, x, spire, 0.34, 0.4, MAT_STONE)
+    let s2 = w.block(mut s, x, s1, 0.28, 0.4, MAT_STONE)
+    w.veg(mut s, x, s2)
+    w.banner(mut s, x + 0.9, spire + 2.6, 0xd1583c)
+    let _ = w.prop_at(x + 0.9, spire + 1.8, 0.07, 0.8)
+
+    // The water tower at the far end.
+    let w1 = w.story(mut s, 37.0, 0.0, 1.4, 2.4, MAT_WOOD, MAT_WOOD)
+    let w2 = w.story(mut s, 37.0, w1, 1.3, 2.2, MAT_WOOD, MAT_STEEL)
+    let tank = w.block(mut s, 37.0, w2, 1.1, 1.1, MAT_STEEL)
+    w.bodies[w.bodies.len() - 1].scale_mass(0.35)
+    w.veg(mut s, 37.0, tank)
+
+    // Dominoes from the gate to the powder.
+    for i in 0..5u32 {
+        let _ = w.block(mut s, 34.0 + i.to_f32() * 0.36, 0.0, 0.08, 0.55, MAT_WOOD)
+    }
+}
+
+/// Builds a stage. The body 0 is the ground.
+pub fn build(level: u32, mut s: Stage) -> World {
+    let w = World.new()
+    w.gravity = 12.0
+    w.ground = 0.0
+    // A jelly critter flies as fast as the others.
+    w.particle_speed = 34.0
+    w.floor = -10.0
+    w.iterations = 10
+    let ground = box_body(20.0, -4.0, 120.0, 4.0, MAT_GROUND)
+    ground.freeze()
+    ground.color = rgb(0x6d5138)
+    ground.friction = 0.8
+    let _ = w.add(move ground)
+    if level == LEVEL_WOOD { lesson_wood(mut w, mut s) } else if level == LEVEL_JELLY { lesson_jelly(mut w, mut s) } else { castle(mut w, mut s) }
+    for i in 0..w.bodies.len() { s.designed.push(w.bodies[i].p) }
+    w.settle(150)
+    w
+}

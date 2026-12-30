@@ -1,0 +1,77 @@
+namespace solid
+
+fn play(mut g: Game, steps: u32) {
+    for _ in 0..steps {
+        g.tick()
+        g.world.events.clear()
+    }
+}
+
+fn settled(g: Game, label: str) -> f32 {
+    let worst: f32 = 0.0
+    let moved: u32 = 0
+    let awake: u32 = 0
+    for i in 1..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if !b.active || b.mass <= 0.0 { continue }
+        let d = b.p.sub(g.home[i]).length()
+        if d > 0.3 { moved += 1 }
+        if !b.asleep { awake += 1 }
+        worst = std.f32.max(worst, d)
+    }
+    let pieces = g.world.bodies.len()
+    let parts = g.world.parts.len()
+    let left = g.left
+    let targets = g.targets
+    let score = g.score
+    let _ = dbg("$label worst=$worst moved=$moved awake=$awake pieces=$pieces particles=$parts left=$left/$targets score=$score")
+    worst
+}
+
+test "every stage stands until a shot arrives" {
+    for level in [0u32, 1, 2] {
+        let g = Game.new(level)
+        // The settle must not move what was designed to stand.
+        let off: u32 = 0
+        for i in 0..g.stage.designed.len() {
+            let b = g.world.bodies[i]
+            let d = b.p.sub(g.stage.designed[i]).length()
+            if b.mass > 0.0 && b.group == 0 && d > 0.45 {
+                off += 1
+                if off < 8 {
+                    let x = g.stage.designed[i].x
+                    let y = g.stage.designed[i].y
+                    let _ = dbg("level=$level off body=$i from=($x,$y) by $d")
+                }
+            }
+        }
+        let _ = dbg("level=$level off=$off")
+        assert(off < 6)
+        play(mut g, 300)
+        let _ = settled(g, "rest")
+        assert(g.world.all_finite())
+        assert(g.left == g.targets)
+    }
+}
+
+test "a shot topples pieces and nothing passes the ground" {
+    for level in [0u32, 1, 2] {
+        let g = Game.new(level)
+        for n in 0..3u32 {
+            g.aim = v2(-0.6, -0.3 - n.to_f32() * 0.08)
+            g.launch()
+            play(mut g, 240)
+            g.state = STATE_AIM
+            let _ = settled(g, "shot")
+            assert(g.world.all_finite())
+            for i in 1..g.world.bodies.len() {
+                let b = g.world.bodies[i]
+                if b.active && b.mass > 0.0 { assert(b.p.y > -0.1) }
+            }
+            for i in 0..g.world.parts.len() {
+                let p = g.world.parts[i]
+                if p.active { assert(p.p.y > -0.1) }
+            }
+        }
+    }
+}

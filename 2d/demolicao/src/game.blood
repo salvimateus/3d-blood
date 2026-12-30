@@ -18,6 +18,7 @@ pub struct Game {
     rng: Rng = Rng {}
     /// Height of each body as built, to count what came down.
     home: Vec<f32> = []
+    homex: Vec<f32> = []
     built: u32 = 0
     fallen: u32 = 0
     broken: u32 = 0
@@ -39,6 +40,12 @@ pub struct Game {
     hook: u64 = 0
     attached: bool = true
     zoom: f32 = 1.0
+    /// Which city this is, the seconds of work and the good hits.
+    city: u32 = 0
+    time: f32 = 0.0
+    hits: u32 = 0
+    since_hit: f32 = 9.0
+    done: bool = false
 }
 
 fn Game.pivot(g: Game) -> V2 { v2(g.truck - 0.6, 3.5) }
@@ -112,18 +119,29 @@ pub fn Game.new(level: u32) -> Game {
     ground.color = rgb(0x6b5443)
     ground.friction = 0.8
     let _ = w.add(move ground)
-    let rng = Rng { state: 88172645463325252 }
-    w.building(mut rng, 14.0, 10, 5, 3.6, 0)
-    w.building(mut rng, 46.0, 11, 4, 3.6, 1)
-    w.building(mut rng, 76.0, 11, 6, 3.6, 2)
+    let rng = Rng { state: 88172645463325252 ^ (level.to_u64() * 2654435761) }
+    // Each city has its own heights, widths and order of styles; the first one is fixed.
+    let turn = level % 3
+    let extra: u32 = if level == 0 { 0 } else { (rng.next() % 2).to_u32() }
+    w.building(mut rng, 14.0, 10 - extra, 5, 3.6, turn)
+    w.building(mut rng, 46.0, 11 + extra, 4, 3.6, (turn + 1) % 3)
+    w.building(mut rng, 76.0, 11 - extra, 6, 3.6, (turn + 2) % 3)
     w.settle(150)
+    // The welds break by what comes on top of the load that they already carry.
+    for i in 0..w.joints.len() {
+        w.joints[i].base = w.joints[i].lambda
+        w.joints[i].strength = 320.0
+    }
     w.floor_masses(0.25)
-    let g = Game { world: w, rng }
+    let g = Game { world: w, rng, city: level }
     for i in 0..g.world.bodies.len() {
         if g.world.bodies[i].mass > 0.0 { g.built += 1 }
     }
     g.build_rig()
-    for i in 0..g.world.bodies.len() { g.home.push(g.world.bodies[i].p.y) }
+    for i in 0..g.world.bodies.len() {
+        g.home.push(g.world.bodies[i].p.y)
+        g.homex.push(g.world.bodies[i].p.x)
+    }
     g.camera = Camera { x: 8.0, y: 12.0, half: 17.0 }
     g
 }
@@ -136,9 +154,18 @@ fn World.drive(mut w: World, i: u32, to: V2) {
 
 fn Game.controls(mut g: Game, input: Input) {
     let drive = clampf(input.lx + input.dx * 0.0, -1.0, 1.0)
-    let target = drive * 6.0
+    // Rubble slows the truck down.
+    let target = drive * 6.0 / (1.0 + g.ploughing() * 0.12)
     g.speed += clampf(target - g.speed, -9.0 * STEP, 9.0 * STEP)
+    let before_truck = g.truck
+    let before_boom = g.boom
+    let before_reach = g.reach
     g.truck = clampf(g.truck + g.speed * STEP, -40.0, 120.0)
+    // The mast and the boom travel with the truck, so they stop it too.
+    if g.speed != 0.0 && (g.blocked() || g.arm_blocked(g.boom, g.reach)) {
+        g.truck = before_truck
+        g.speed = 0.0
+    }
     // The outriggers go up to drive and come down when the truck stops.
     let want: f32 = if std.f32.abs(g.speed) > 0.3 || drive != 0.0 { 0.0 } else { 1.0 }
     g.legs += clampf(want - g.legs, -3.0 * STEP, 2.0 * STEP)
@@ -160,8 +187,61 @@ fn Game.controls(mut g: Game, input: Input) {
     g.reach = clampf(g.reach, 9.0, 34.0)
     g.cable = clampf(g.cable, 3.0, 24.0)
     g.zoom = clampf(g.zoom * (1.0 + (if input.has(BTN_RB) { 0.9f32 } else { 0.0 } - if input.has(BTN_LB) { 0.9f32 } else { 0.0 }) * STEP), 0.6, 2.4)
+    if (g.boom != before_boom || g.reach != before_reach) && g.arm_blocked(g.boom, g.reach) && !g.arm_blocked(before_boom, before_reach) {
+        g.boom = before_boom
+        g.reach = before_reach
+    }
 
     if input.tapped(BTN_X) || input.tapped(BTN_A) { g.toggle_ball() }
+}
+
+/// A piece that still stands where it was built is structure; one that left its place is rubble.
+fn Game.stands(g: Game, i: u64) -> bool {
+    if i >= g.home.len() { return false }
+    let b = g.world.bodies[i]
+    std.f32.abs(b.p.x - g.homex[i]) < 0.7 && std.f32.abs(b.p.y - g.home[i]) < 0.7
+}
+
+/// Is there something in front of the bumper that the truck must not push away?
+fn Game.blocked(g: Game) -> bool {
+    let way: f32 = if g.speed > 0.0 { 1.0 } else { -1.0 }
+    let front = g.truck + way * 4.75
+    let weight: f32 = 0.0
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if !b.active || b.mass <= 0.0 || b.kind == KIND_BALL { continue }
+        let reach = std.f32.min(b.radius, 1.9)
+        if std.f32.abs(b.p.x - front) > reach + 0.25 || b.p.y - reach > 4.0 || b.p.y + reach < 0.5 { continue }
+        if std.f32.abs(b.p.x - front) > b.half.x + 0.35 { continue }
+        // A wall is a wall; rubble gives way.
+        if g.stands(i) && b.p.y > 1.1 { return true }
+        weight += b.mass
+    }
+    weight > 60.0
+}
+
+/// The mass of loose pieces that the truck is ploughing into.
+fn Game.ploughing(g: Game) -> f32 {
+    let weight: f32 = 0.0
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if !b.active || b.mass <= 0.0 || b.kind == KIND_BALL { continue }
+        if std.f32.abs(b.p.x - g.truck) < 5.6 && b.p.y < 3.0 { weight += b.mass }
+    }
+    weight
+}
+
+/// Would the boom at this angle and length be inside something that stands?
+fn Game.arm_blocked(g: Game, angle: f32, reach: f32) -> bool {
+    let pivot = g.pivot()
+    let dir = v2(std.f32.cos(angle), std.f32.sin(angle))
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if !b.active || b.mass <= 0.0 || !g.stands(i) { continue }
+        let t = clampf(b.p.sub(pivot).dot(dir), 0.0, reach)
+        if b.p.sub(pivot.add(dir.scale(t))).length() < 0.45 + std.f32.min(b.half.x, b.half.y) { return true }
+    }
+    false
 }
 
 /// Lets the ball fly, or catches it again with the hook.
@@ -229,12 +309,16 @@ fn Game.damage(mut g: Game) {
     let breaks: u32 = 0
     let count = g.world.bodies.len()
     let ball = g.world.bodies[g.ball.to_u64()]
-    let impact = ball.v.length()
+    let impact = std.f32.max(ball.v.length(), ball.pv.length())
     // What the ball reaches takes its speed. The structure around it wakes, so that it can give way.
     if impact > 3.0 && g.touching_city(ball.p) {
         for i in 0..count {
             let b = g.world.bodies[i]
-            if b.asleep && b.active && b.p.sub(ball.p).length() < 4.0 + impact * 0.4 { g.world.wake(i) }
+            if b.asleep && b.active && b.p.sub(ball.p).length() < 2.2 + impact * 0.22 { g.world.wake(i) }
+        }
+        if g.since_hit > 1.2 && impact > 6.0 {
+            g.hits += 1
+            g.since_hit = 0.0
         }
         for i in 0..count {
             let b = g.world.bodies[i]
@@ -243,6 +327,7 @@ fn Game.damage(mut g: Game) {
             let reach = BALL_RADIUS + std.f32.min(b.half.x, b.half.y) + 0.35
             if d.dot(d) < reach * reach {
                 g.world.wake(i)
+                if impact > 6.0 { g.world.unglue(i) }
                 g.world.bodies[i].hit = std.f32.max(b.hit, impact * 1.1)
             }
         }
@@ -271,6 +356,7 @@ fn Game.damage(mut g: Game) {
                 let other = g.world.split(i, b.p.add(n.scale(g.rng.range(-0.1, 0.1))), n)
                 if other != NO {
                     g.home.push(g.home[i])
+                    g.homex.push(g.homex[i])
                     g.broken += 1
                     breaks += 1
                     g.dust(b.p, b.color, 3)
@@ -301,12 +387,15 @@ fn Game.shatter(mut g: Game, i: u64) {
     let other = if b.half.y > 0.25 { g.world.split(i, b.p, v2(g.rng.range(-0.5, 0.5), 1.0).normal()) } else { NO }
     if other != NO {
         g.home.push(g.home[i])
+        g.homex.push(g.homex[i])
     } else {
         g.world.remove(i)
     }
 }
 
 fn Game.tick(mut g: Game, input: Input) {
+    if !g.done { g.time += STEP }
+    g.since_hit += STEP
     g.controls(input)
     g.move_rig()
     g.world.step()
@@ -336,10 +425,13 @@ fn Game.follow(mut g: Game, input: Input) {
 }
 
 pub fn Game.frame(mut g: Game, input: Input, mut f: Frame) {
-    if input.tapped(BTN_Y) {
+    let another = input.tapped(BTN_BACK) || (g.done && input.tapped(BTN_A))
+    if input.tapped(BTN_Y) || another {
         let camera = g.camera
-        g = Game.new(0)
+        let city = if another { g.city + 1 } else { g.city }
+        g = Game.new(city)
         g.camera = camera
+        return
     }
     let steps = g.clock.steps(input.dt, STEP, 3)
     let once = input
@@ -377,12 +469,15 @@ fn Game.render(mut g: Game, mut f: Frame) {
         }
         pieces += 1
         if !b.asleep { awake += 1 }
-        if i < g.home.len() && g.home[i] - b.p.y > 1.4 { fallen += 1 }
+        // Down, or thrown out of its place.
+        if i < g.home.len() && (g.home[i] - b.p.y > 1.0 || std.f32.abs(b.p.x - g.homex[i]) > 1.5) { fallen += 1 }
         if b.kind == KIND_BALL { continue }
         let material = if b.kind == KIND_TNT { 8 } else if b.material == MAT_CONCRETE { 0u32 } else { b.material }
         draw_body(mut f.shapes, b, alpha, Style { material, color: b.color, accent: if b.material == MAT_BRICK { rgb(0xd8c9b4) } else { rgb(0xf4d35e) }, seed: b.seed, round: 0.03 })
     }
     g.fallen = fallen
+    // What lay on the ground floor from the start cannot fall: nine in ten down ends the job.
+    if fallen * 100 >= g.built * 90 { g.done = true }
     g.draw_rig(mut f, alpha)
     g.sparks.draw(mut f.fx)
     f.hud[0] = pieces.to_f32()
@@ -394,6 +489,10 @@ fn Game.render(mut g: Game, mut f: Frame) {
     f.hud[6] = g.speed
     f.hud[7] = g.world.bodies[g.ball.to_u64()].v.length()
     f.hud[8] = g.built.to_f32()
+    f.hud[9] = if g.done { 1.0 } else { 0.0 }
+    f.hud[10] = g.time
+    f.hud[11] = g.hits.to_f32()
+    f.hud[12] = g.city.to_f32() + 1.0
 }
 
 fn beam(mut out: Vec<f32>, a: V2, b: V2, width: f32, color: f32) {
