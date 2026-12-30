@@ -8,4 +8,13 @@
   #editor b { grid-column: 2; font-variant-numeric: tabular-nums; }
   #won { position: fixed; left: 50%; top: 30%; translate: -50% 0; font-size: 1.3rem; }
   #won[hidden] { display: none; }
-  @media (max-width: 40rem) { #who { top: 6.6rem; } #editor { top: auto; bottom: 7.6rem; right: 0.4rem; } #editor input { width: 8rem; } }
+  @media (max-width: 40rem) {
+    #who { top: 6.6rem; gap: 0.25rem; }
+    #editor { top: 13rem; right: 0.4rem; padding: 0.2rem 0.3rem; }
+    #editor input { width: 8rem; }
+    .touch { bottom: 4rem; gap: 0.25rem; }
+    .touch button { min-width: 2.6rem; min-height: 2.8rem; }
+    .touch.left { display: none; grid-template-columns: repeat(2, auto); }
+    body[data-device="touch"] .touch.left { display: grid; }
+    .touch.right { max-width: 8.5rem; }
+  }

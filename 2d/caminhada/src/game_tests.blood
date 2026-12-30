@@ -129,11 +129,23 @@ test "a push is taken by steps, a hard blow by a fall, and the body gets up by i
             let c = walker(mut w, kind, v2(0.0, 1.0))
             for _ in 0..40u32 { c.step(mut w, Command {}, DT) }
             c.kick(v2(-push, 0.0))
+            let long: f32 = 0.0
             for _ in 0..480u32 {
                 c.step(mut w, Command {}, DT)
                 w.step()
+                c.tie(mut w)
                 assert(c.p.finite())
+                // No bone of the fallen body grows.
+                if c.mode == FALLEN {
+                    for j in 0..c.links {
+                        let l = w.links[(c.first_link + j).to_u64()]
+                        if l.hard && w.parts[l.a.to_u64()].active {
+                            long = std.f32.max(long, w.parts[l.a.to_u64()].p.sub(w.parts[l.b.to_u64()].p).length() - l.rest)
+                        }
+                    }
+                }
             }
+            assert(long < 0.03)
             // On its feet again in every case.
             assert(c.mode == GROUNDED)
             assert(c.p.y > c.s.height * 0.75)

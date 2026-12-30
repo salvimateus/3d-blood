@@ -483,7 +483,8 @@ pub fn Creature.fall(mut c: Creature, mut w: World) {
         let id = (c.first_link + k).to_u64()
         let l = w.links[id]
         let used = w.parts[l.a.to_u64()].active && w.parts[l.b.to_u64()].active
-        w.links[id].broken = !used
+        w.links[id].broken = true
+        let _ = used
         w.links[id].rest = w.parts[l.a.to_u64()].p.sub(w.parts[l.b.to_u64()].p).length()
         w.links[id].lambda = 0.0
         w.links[id].k = 20.0
@@ -495,6 +496,35 @@ pub fn Creature.fall(mut c: Creature, mut w: World) {
     c.falls += 1
     c.shock = 0.0
     for i in 0..c.n { c.legs[i].planted = false }
+}
+
+/// Keeps every bone of the fallen body at its length, after the solver has moved the particles.
+pub fn Creature.tie(c: Creature, mut w: World) {
+    if c.mode != FALLEN { return }
+    let dt: f32 = 0.016666667
+    for _ in 0..12u32 {
+        for k in 0..c.links {
+            let l = w.links[(c.first_link + k).to_u64()]
+            let a = l.a.to_u64()
+            let b = l.b.to_u64()
+            if !w.parts[a].active || !w.parts[b].active { continue }
+            let d = w.parts[b].p.sub(w.parts[a].p)
+            let len = d.length()
+            if len < 1.0e-5 { continue }
+            // Bones are stiff; the braces only hold the shape loosely.
+            let stiff: f32 = if l.hard { 1.0 } else { 0.03 }
+            let share = w.parts[b].mass / (w.parts[a].mass + w.parts[b].mass)
+            let fix = d.scale((len - l.rest) / len * stiff)
+            w.parts[a].p = w.parts[a].p.add(fix.scale(share))
+            w.parts[b].p = w.parts[b].p.sub(fix.scale(1.0 - share))
+            // The speed apart along the bone goes too.
+            let way = d.scale(1.0 / len)
+            let apart = w.parts[b].v.sub(w.parts[a].v).dot(way) * stiff
+            w.parts[a].v = w.parts[a].v.add(way.scale(apart * share))
+            w.parts[b].v = w.parts[b].v.sub(way.scale(apart * (1.0 - share)))
+        }
+    }
+    let _ = dt
 }
 
 fn Creature.lie(mut c: Creature, mut w: World, dt: f32) {

@@ -73,8 +73,8 @@ This repository holds 3D and 2D experiments in the [Blood programming language](
 | **[Estilingue](2d/estilingue/)**: throw monsters at a castle of 600 blocks. | **[Gosma](2d/slime/)**: crawl on walls, take three keys and escape by the drain. |
 | [![Jellies with faces in a kitchen](docs/media/gelatina-2d.webp)](https://salvi-blood.vercel.app/2d/gelatina/) | [![Colored ribbons and clotheslines cut at night](docs/media/tecido-2d.webp)](https://salvi-blood.vercel.app/2d/tecido/) |
 | **[Gelatina](2d/gelatina/)**: grab, stretch and throw jellies of different stiffness. | **[Tecido](2d/tecido/)**: pull, cut and blow ribbons, curtains and clotheslines. |
-| [![A woman with long wavy brown hair in front of a mirror](docs/media/cabelo-2d.webp)](https://salvi-blood.vercel.app/2d/cabelo/) | |
-| **[Cabelo](2d/cabelo/)**: comb, cut and dry 17,000 hairs for three clients. | |
+| [![A woman with long wavy brown hair in front of a mirror](docs/media/cabelo-2d.webp)](https://salvi-blood.vercel.app/2d/cabelo/) | [![A traveler with a red cloak on a rope bridge at dawn](docs/media/caminhada-2d.webp)](https://salvi-blood.vercel.app/2d/caminhada/) |
+| **[Cabelo](2d/cabelo/)**: comb, cut and dry 17,000 hairs for three clients. | **[Caminhada](2d/caminhada/)**: a traveler, a wolf, a spider and a beetle choose each step on rough ground, with no recorded animation. |
 
 ## In motion
 
@@ -89,7 +89,7 @@ The water of the 2D Vale game.
 ## Status
 
 - The 3D valley is ready.
-- Some 2D games are in progress. Vale, Aquário, Demolição, Areia, Estilingue, Gosma, Gelatina, Tecido and Cabelo are ready.
+- Some 2D games are in progress. Vale, Aquário, Demolição, Areia, Estilingue, Gosma, Gelatina, Tecido, Cabelo and Caminhada are ready.
 - The new skills of the trained character are in progress. The run is in test, and the character sometimes falls.
 
 ## How to play
@@ -169,6 +169,9 @@ The script `paper-cubic-barrier/run.sh` builds, simulates, renders and encodes t
 | Ryoichi Ando. [A Cubic Barrier with Elasticity-Inclusive Dynamic Stiffness](https://doi.org/10.1145/3687908). ACM TOG, 2024. | Cloth, hair, warrior film |
 | Robert Bridson, Sebastian Marino, Ronald Fedkiw. [Simulation of Clothing with Folds and Wrinkles](https://www.cs.ubc.ca/~rbridson/docs/cloth2003.pdf). SCA, 2003. | Cloth, warrior film |
 | Minchen Li, Danny M. Kaufman, Chenfanfu Jiang. [Codimensional Incremental Potential Contact](https://arxiv.org/abs/2012.04457). SIGGRAPH, 2021. | Cloth, warrior film |
+| Ahmad Abdul Karim et al. [Procedural Locomotion of Multi-Legged Characters in Dynamic Environments](https://hal.science/hal-01352977). 2012. | Caminhada |
+| Stelian Coros, Philippe Beaudoin, Michiel van de Panne. [Generalized Biped Walking Control](https://www.cs.ubc.ca/~van/papers/2010-TOG-gbwc). ACM TOG, 2010. | Caminhada |
+| Stelian Coros, Andrej Karpathy, Ben Jones, Lionel Reveret, Michiel van de Panne. [Locomotion Skills for Simulated Quadrupeds](https://www.cs.ubc.ca/~van/papers/2011-TOG-quadruped/paper.pdf). ACM TOG, 2011. | Caminhada |
 | Ziyu Zhang, Sergey Bashkirov, Dun Yang, Yi Shi, Michael Taylor, Xue Bin Peng. [Physics-Based Motion Imitation with Adversarial Differential Discriminators](https://arxiv.org/abs/2505.04961). SIGGRAPH Asia, 2025. | Trained character |
 
 ## What is not in the repository

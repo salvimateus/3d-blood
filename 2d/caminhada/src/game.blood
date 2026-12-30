@@ -69,7 +69,7 @@ fn World.journey(mut w: World, mut rng: Rng, mut blobs: Vec<Blob>) {
     blobs.push(move other)
     w.ground_run(47.0, 0.0, 66.0, 0.0, rock)
     // The cave: a roof to walk under or over, a column, a ledge with a wall to climb.
-    let _ = w.slab(v2(50.0, 3.3), v2(62.0, 3.1), v2(62.0, 6.5), v2(50.0, 6.5), MAT_STONE, shade(rock, 0.72))
+    let _ = w.slab(v2(50.0, 3.3), v2(62.0, 3.1), v2(64.0, 9.0), v2(47.8, 9.0), MAT_STONE, shade(rock, 0.72))
     let _ = w.slab(v2(52.4, 0.0), v2(53.6, 0.0), v2(53.4, 0.62), v2(52.6, 0.62), MAT_STONE, rock)
     let _ = w.slab(v2(55.6, 0.0), v2(57.0, 0.0), v2(57.0, 1.0), v2(55.6, 1.0), MAT_STONE, shade(rock, 1.1))
     let _ = w.slab(v2(57.0, 0.0), v2(58.4, 0.0), v2(58.0, 0.45), v2(57.0, 0.45), MAT_STONE, shade(rock, 0.95))
@@ -417,6 +417,7 @@ fn Game.tick(mut g: Game, input: Input) {
     g.c.step(mut g.w, cmd, STEP)
     g.wear()
     g.w.step()
+    g.c.tie(mut g.w)
     g.w.separate(g.blobs, 2, 0.04)
     for i in 0..g.w.events.len() { if g.w.events[i].kind == EVENT_HIT && g.w.events[i].strength > 3.0 { g.sparks.burst(g.w.events[i].p, 3, 1.2, 0.09, rgb(0xcbb79a), FX_SMOKE, 0.6) } }
     g.sparks.tick(STEP, 10.0, -3.0)

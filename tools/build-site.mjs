@@ -23,8 +23,10 @@ const routes = {
   'sword-realistic/dist/': '3d/espada-medieval/',
   'sword-cartoon/dist/': '3d/espada-encantada/',
   'trainer/dist/': '3d/personal-trainer/',
+  'walk/dist/': '3d/caminhada/',
+  'fire/dist/': '3d/fogo/',
 };
-for (const game of ['vale', 'aquario', 'demolicao', 'areia', 'estilingue', 'slime', 'gelatina', 'tecido', 'cabelo', 'boneco', 'bicho']) {
+for (const game of ['vale', 'aquario', 'demolicao', 'areia', 'estilingue', 'slime', 'gelatina', 'tecido', 'cabelo', 'boneco', 'bicho', 'caminhada', 'fogo']) {
   routes[`2d/${game}/dist/`] = `2d/${game}/`;
 }
 const files = {
