@@ -1,0 +1,98 @@
+namespace solid
+
+/// Points and segment middles inside the face or the chest.
+fn inside(g: Game) -> (u32, f32) {
+    let m = g.pose_now()
+    let n = g.hair.n
+    let count: u32 = 0
+    let stretch: f32 = 0.0
+    for k in 0..g.hair.count {
+        let seg = g.hair.seg[k]
+        for i in 1..g.hair.alive[k].to_u64() {
+            let p = g.hair.x[k * n + i]
+            let q = g.hair.x[k * n + i - 1]
+            let (d, _) = g.bust.sample(m.into(p))
+            let (mid, _) = g.bust.sample(m.into(p.lerp(q, 0.5)))
+            if d < -0.005 || mid < -0.02 { count += 1 }
+            stretch = std.f32.max(stretch, std.f32.abs(p.sub(q).length() / seg - 1.0))
+        }
+    }
+    (count, stretch)
+}
+
+/// Mean distance of the hair from its style.
+fn away(g: Game) -> f32 {
+    let m = g.pose_now()
+    let n = g.hair.n
+    let sum: f32 = 0.0
+    let count: f32 = 0.0
+    for k in 0..g.hair.count {
+        for i in 1..g.hair.alive[k].to_u64() {
+            sum += g.hair.x[k * n + i].sub(m.out(g.hair.rest[k * n + i])).length()
+            count += 1.0
+        }
+    }
+    sum / count
+}
+
+fn report(g: Game, label: str) {
+    let (count, stretch) = inside(g)
+    let _ = dbg("$label inside=$count worst stretch=$stretch")
+    assert(count == 0)
+    // A hair never stretches: a wild segment would be drawn across the face.
+    assert(stretch < 0.2)
+}
+
+test "no hair goes into the face, and it falls back into its style" {
+    let g = Game.new(0)
+    report(g, "style")
+    for _ in 0..180u32 { g.tick(Input {}) }
+    let settled = away(g)
+    // The dryer straight at the face and then at the back.
+    for spot in [v2(-3.4, 6.0), v2(3.6, 7.5)] {
+        g.cursor = spot
+        for _ in 0..90u32 {
+            g.tool = TOOL_DRYER
+            g.tick(Input { down: true, device: 1 })
+        }
+        report(g, "dryer")
+    }
+    g.tool = TOOL_COMB
+    for s in 0..120u32 {
+        g.cursor = v2(3.0 - (s % 40).to_f32() * 0.13, 7.4 - (s % 40).to_f32() * 0.03)
+        g.tick(Input { held: BTN_A, device: 1 })
+    }
+    report(g, "comb")
+    for s in 0..180u32 {
+        if s % 60 == 0 { g.shaking = 1.4 }
+        g.tick(Input { rx: if s > 90 { 1.0f32 } else { -1.0 }, device: 1 })
+    }
+    report(g, "shake")
+    for _ in 0..180u32 { g.tick(Input {}) }
+    let left = away(g)
+    let _ = dbg("distance from the style: settled $settled, after all of it $left")
+    assert(left < settled + 0.2)
+}
+
+test "the client is happy when the hair is short and combed" {
+    let g = Game.new(0)
+    g.tool = TOOL_SCISSORS
+    for s in 0..60u32 {
+        g.cursor = v2(-0.5 + s.to_f32() * 0.11, 3.7)
+        g.tick(Input { held: BTN_A, device: 1 })
+    }
+    report(g, "after cut")
+    for _ in 0..40u32 { g.tick(Input {}) }
+    assert(g.stars == 0)
+    g.tool = TOOL_COMB
+    for s in 0..360u32 {
+        let x = 0.4 + (s / 30 % 4).to_f32() * 0.7
+        g.cursor = v2(x + (s % 30).to_f32() * 0.03, 8.8 - (s % 30).to_f32() * 0.17)
+        g.tick(Input { held: BTN_A, device: 1 })
+    }
+    for _ in 0..30u32 { g.tick(Input {}) }
+    let stars = g.stars
+    let smooth = g.smooth()
+    let _ = dbg("stars $stars combed share $smooth")
+    assert(stars == 1)
+}

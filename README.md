@@ -73,6 +73,8 @@ This repository holds 3D and 2D experiments in the [Blood programming language](
 | **[Estilingue](2d/estilingue/)**: throw monsters at a castle of 600 blocks. | **[Gosma](2d/slime/)**: crawl on walls, take three keys and escape by the drain. |
 | [![Jellies with faces in a kitchen](docs/media/gelatina-2d.webp)](https://salvimateus.github.io/3d-blood/2d/gelatina/dist/) | [![Colored ribbons and clotheslines cut at night](docs/media/tecido-2d.webp)](https://salvimateus.github.io/3d-blood/2d/tecido/dist/) |
 | **[Gelatina](2d/gelatina/)**: grab, stretch and throw jellies of different stiffness. | **[Tecido](2d/tecido/)**: pull, cut and blow ribbons, curtains and clotheslines. |
+| [![A woman with long wavy brown hair in front of a mirror](docs/media/cabelo-2d.webp)](https://salvimateus.github.io/3d-blood/2d/cabelo/dist/) | |
+| **[Cabelo](2d/cabelo/)**: comb, cut and dry 17,000 hairs for three clients. | |
 
 ## In motion
 
@@ -87,7 +89,7 @@ The water of the 2D Vale game.
 ## Status
 
 - The 3D valley is ready.
-- Some 2D games are in progress. Vale, Aquário, Demolição, Areia, Estilingue, Gosma, Gelatina and Tecido are ready.
+- Some 2D games are in progress. Vale, Aquário, Demolição, Areia, Estilingue, Gosma, Gelatina, Tecido and Cabelo are ready.
 - The new skills of the trained character are in progress. The run is in test, and the character sometimes falls.
 
 ## How to play

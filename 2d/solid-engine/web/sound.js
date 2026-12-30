@@ -10,6 +10,8 @@ function createSound() {
   let voices = 0;
 
   function start() {
+    // A gamepad press is not a gesture: the browser would refuse and warn on each try.
+    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
     if (ctx) { ctx.resume(); return; }
     ctx = new AudioContext();
     master = ctx.createGain();

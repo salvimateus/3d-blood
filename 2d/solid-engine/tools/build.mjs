@@ -40,7 +40,7 @@ const worker = `const WASM = ${JSON.stringify(wasm)};\n${shared('host.js')}`;
 const script = [
   `const WASM = ${JSON.stringify(wasm)};`,
   `const WORKER = ${JSON.stringify(worker)};`,
-  theme, shared('host.js'), shared('gfx.js'), shared('input.js'), shared('sound.js'), shared('main.js'),
+  own('art.js'), theme, shared('host.js'), shared('gfx.js'), shared('input.js'), shared('sound.js'), shared('main.js'),
 ].join('\n').replaceAll('</script', '<\\/script');
 
 const title = /title:\s*'([^']*)'/.exec(theme)?.[1] ?? basename(game);

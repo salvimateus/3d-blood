@@ -74,6 +74,8 @@ pub struct Frame {
     lines: Vec<f32> = []
     front: Vec<f32> = []
     fx: Vec<f32> = []
+    /// Points of the strands: x, y, points alive, colour.
+    hair: Vec<f32> = []
     events: Vec<f32> = []
     hud: Vec<f32> = []
     camera: Vec<f32> = []
@@ -89,6 +91,7 @@ pub fn Frame.clear(mut f: Frame) {
     f.lines.clear()
     f.front.clear()
     f.fx.clear()
+    f.hair.clear()
     f.events.clear()
     f.hud.clear()
     for _ in 0..HUD { f.hud.push(0.0) }

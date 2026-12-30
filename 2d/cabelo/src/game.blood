@@ -1,0 +1,607 @@
+/// The salon: a character in profile with thousands of hairs to comb, cut, dry and shake.
+namespace solid
+
+const STEP: f32 = 0.016666667
+const HEAD: f32 = 1.55
+const STRANDS: u64 = 2860
+/// The last ones: short fine hairs on the hairline, and one lock that falls in front of the ear.
+const LONG: u64 = 900
+const TEMPLE: u64 = 1070
+/// The lock in front of the ear is drawn last.
+const LOCK: u64 = 2770
+/// The first strands fall behind the head and the body.
+const BEHIND: u64 = 900
+const SEGMENTS: u64 = 16
+
+pub const TOOL_COMB: u32 = 0
+pub const TOOL_SCISSORS: u32 = 1
+pub const TOOL_DRYER: u32 = 2
+const TOOLS: u32 = 3
+
+/// A piece of hair that was cut off and falls.
+@derive(Copy)
+pub struct Clip {
+    a: V2 = V2 {}
+    b: V2 = V2 {}
+    v: V2 = V2 {}
+    spin: f32 = 0.0
+    color: f32 = 0.0
+    life: f32 = 3.5
+}
+
+pub struct Game {
+    hair: Strands
+    /// The face, the neck and the chest: hair never enters them.
+    bust: Field
+    /// Client requests: which one, how far, how many are done.
+    request: u32 = 0
+    progress: f32 = 0.0
+    stars: u32 = 0
+    done: f32 = 0.0
+    measured: u32 = 0
+    length0: f32 = 1.0
+    wave0: f32 = 1.0
+    volume0: f32 = 1.0
+    /// Strands that the comb has passed through.
+    combed: Vec<u8> = []
+    /// Where the bust is now, around the base of the neck.
+    lean: f32 = 0.0
+    spin: f32 = 0.0
+    shift: V2 = V2 {}
+    camera: Camera = Camera {}
+    clock: Clock = Clock {}
+    rng: Rng = Rng {}
+    clips: Vec<Clip> = []
+    tool: u32 = 0
+    cursor: V2 = V2 {}
+    mouse: V2 = V2 {}
+    was: V2 = V2 {}
+    using: bool = false
+    shaking: f32 = 0.0
+    dye: u32 = 0
+    cuts: u32 = 0
+    time: f32 = 0.0
+}
+
+/// The face, the neck and the chest, facing left, in head radii: the same line as the painted character.
+fn face_only() -> Vec<V2> {
+    let points: [f32; 70] = [-0.75, 0.82, -0.92, 0.5, -0.98, 0.25, -0.95, 0.09, -0.91, -0.08, -1.02, -0.3, -1.14, -0.47, -1.04, -0.56, -0.955, -0.62, -0.995, -0.725, -0.94, -0.79, -0.975, -0.86, -0.885, -0.975, -0.935, -1.14, -0.83, -1.3, -0.55, -1.3, -0.28, -1.36, -0.2, -1.6, -0.2, -1.8, -0.44, -2.14, -0.72, -2.55, -0.92, -3.0, -0.8, -3.42, -0.56, -3.75, -0.7, -4.6, -0.1, -4.6, -0.05, -3.0, 0.05, -2.2, 0.0, -1.5, -0.2, -1.15, -0.28, -0.6, -0.3, -0.1, -0.38, 0.2, -0.5, 0.45, -0.65, 0.66]
+    let out: Vec<V2> = []
+    for i in 0..34 { out.push(v2(points[i * 2], points[i * 2 + 1]).scale(HEAD)) }
+    out
+}
+
+/// The three courses that the hair follows, from the hairline to the tips: outer, middle and inner.
+fn course(which: u64, t: f32) -> V2 {
+    let paths: [f32; 54] = [-0.56, 0.93, -0.24, 1.3, 0.42, 1.36, 1.02, 1.02, 1.34, 0.32, 1.32, -0.55, 1.5, -1.45, 1.8, -2.45, 1.62, -3.45, -0.65, 0.86, -0.22, 1.1, 0.36, 1.0, 0.78, 0.55, 0.86, -0.15, 0.78, -0.95, 0.98, -1.8, 1.1, -2.75, 0.86, -3.65, -0.7, 0.8, -0.44, 0.62, -0.12, 0.46, 0.24, 0.32, 0.5, -0.18, 0.46, -1.05, 0.52, -1.95, 0.34, -2.75, 0.08, -3.45]
+    let s = clampf(t, 0.0, 0.999) * 8.0
+    let i = std.f32.floor(s).to_u64()
+    let f = s - i.to_u32().to_f32()
+    let base = which * 18
+    let ia = base + 2 * (if i > 0 { i - 1 } else { 0u64 })
+    let ib = base + 2 * i
+    let id = base + 2 * std.num.min(i + 2, 8u64)
+    let a = v2(paths[ia], paths[ia + 1])
+    let b = v2(paths[ib], paths[ib + 1])
+    let c = v2(paths[ib + 2], paths[ib + 3])
+    let d = v2(paths[id], paths[id + 1])
+    let f2 = f * f
+    let p = b.scale(2.0).add(c.sub(a).scale(f)).add(a.scale(2.0).sub(b.scale(5.0)).add(c.scale(4.0)).sub(d).scale(f2)).add(b.scale(3.0).sub(a).sub(c.scale(3.0)).add(d).scale(f2 * f))
+    p.scale(0.5)
+}
+
+/// A point of the style: `u` goes from the outer to the inner course, `t` from the hairline to the tips.
+fn style_point(u: f32, t: f32) -> V2 {
+    if u < 0.5 { course(0, t).lerp(course(1, t), u * 2.0) } else { course(1, t).lerp(course(2, t), u * 2.0 - 1.0) }
+}
+
+fn dye_color(dye: u32, k: f32) -> f32 {
+    let base = if dye == 0 { rgb(0x6b3a22) } else if dye == 1 { rgb(0x1f1a22) } else if dye == 2 { rgb(0xd9a441) } else if dye == 3 { rgb(0xb5332b) } else if dye == 4 { rgb(0x7a3fb0) } else { rgb(0x1f8f96) }
+    shade(base, k)
+}
+
+fn Game.pose_now(g: Game) -> Pose {
+    // The bust turns about the base of its neck.
+    let pivot = v2(0.15, -1.7).scale(HEAD)
+    let centre = v2(0.0, 6.1).add(g.shift)
+    let turned = pivot.sub(pivot.rotate(g.lean))
+    pose(centre.add(turned), g.lean)
+}
+
+/// A course through eight points.
+fn lock_course(t: f32) -> V2 {
+    let paths: [f32; 16] = [-0.55, 0.74, -0.3, 0.52, -0.12, 0.22, -0.07, -0.2, 0.02, -0.6, -0.08, -1.0, -0.04, -1.4, 0.14, -1.8]
+    let s = clampf(t, 0.0, 0.999) * 7.0
+    let i = std.f32.floor(s).to_u64()
+    let f = s - i.to_u32().to_f32()
+    let ia = 2 * (if i > 0 { i - 1 } else { 0u64 })
+    let id = 2 * std.num.min(i + 2, 7u64)
+    let a = v2(paths[ia], paths[ia + 1])
+    let b = v2(paths[2 * i], paths[2 * i + 1])
+    let c = v2(paths[2 * i + 2], paths[2 * i + 3])
+    let d = v2(paths[id], paths[id + 1])
+    let f2 = f * f
+    let p = b.scale(2.0).add(c.sub(a).scale(f)).add(a.scale(2.0).sub(b.scale(5.0)).add(c.scale(4.0)).sub(d).scale(f2)).add(b.scale(3.0).sub(a).sub(c.scale(3.0)).add(d).scale(f2 * f))
+    p.scale(0.5)
+}
+
+/// The hairline from the forehead down to the sideburn.
+fn hairline(s: f32) -> V2 {
+    if s < 0.34 {
+        v2(-0.66, 0.83).lerp(v2(-0.41, 0.57), s / 0.34)
+    } else if s < 0.67 {
+        v2(-0.46, 0.55).lerp(v2(-0.28, 0.25), (s - 0.34) / 0.33)
+    } else {
+        v2(-0.28, 0.25).lerp(v2(-0.14, -0.04), (s - 0.67) / 0.33)
+    }
+}
+
+/// Long hair in soft waves: every strand follows the courses, and strands of one lock wave together.
+fn Game.grow_hair(mut g: Game) {
+    g.hair = Strands { n: SEGMENTS }
+    let m = g.pose_now()
+    let rng = Rng { state: 4242424242 }
+    let n = SEGMENTS
+    for k in 0..STRANDS {
+        let behind = k < BEHIND
+        let u = rng.unit()
+        // The outer strands start at the hairline, so that the top has a smooth edge.
+        let from = rng.unit() * rng.unit() * 0.4 * clampf(u * 4.0 - 0.3, 0.0, 1.0) + rng.unit() * 0.035
+        let to = rng.range(0.93, 1.0)
+        let fine = k >= LONG && k < TEMPLE
+        let lone = k >= LOCK
+        let spot = rng.unit()
+        let reach = rng.unit()
+        let lock = std.f32.floor(u * 9.0)
+        let phase = lock * 2.4 + (if behind { 1.3f32 } else { 0.0 })
+        let side = rng.range(-0.035, 0.035)
+        let path: [V2; 48] = [V2 {}; 48]
+        let long: f32 = 0.0
+        for j in 0..48u32 {
+            let t = from + (to - from) * j.to_f32() / 47.0
+            let p = style_point(u, t)
+            let way = style_point(u, t + 0.01).sub(style_point(u, t - 0.01)).normal()
+            let ease = clampf((t - 0.3) * 2.6, 0.0, 1.0)
+            let wave = std.f32.sin(t * 21.0 + phase * 0.55) * 0.15 * ease
+            // Locks gather a little toward their tips.
+            let gather = (lock / 9.0 + 0.055 - u) * ease * ease * 0.9
+            let shift = way.perp().scale(wave + side + gather)
+            let local = p.add(shift).add(if behind { v2(0.12 * ease, 0.05 - 0.16 * ease) } else { V2 {} })
+            let w = j.to_f32() / 47.0
+            if fine {
+                let start = hairline(spot).add(v2(side, side * 0.6))
+                let back = v2(0.3 + 0.3 * reach, 0.05 - 0.3 * spot)
+                local = start.add(back.scale(w)).add(v2(0.0, 0.09 * std.f32.sin(3.14159 * w)))
+            }
+            if lone {
+                let t2 = w * (0.72 + 0.28 * reach)
+                local = lock_course(t2).add(v2(side * (1.6 - w), side * 0.5)).add(v2(std.f32.sin(t2 * 17.0) * 0.06 * w, 0.0))
+            }
+            let q = local.scale(HEAD)
+            let (d, away) = g.bust.sample(q)
+            if d < 0.05 { q = q.add(away.scale(0.05 - d)) }
+            path[j.to_u64()] = q
+            if j > 0 { long += q.sub(path[j.to_u64() - 1]).length() }
+        }
+        let seg = long / (n - 1).to_u32().to_f32()
+        let tone = 0.74 + 0.48 * std.f32.abs(std.f32.sin(lock * 12.7 + 1.0)) + rng.range(-0.06, 0.06)
+        g.hair.add(path[0], path[1].sub(path[0]).normal(), seg, dye_color(g.dye, tone), m)
+        let base = k * n
+        if g.combed.len() <= k { g.combed.push(0u8) }
+        g.combed[k] = 0u8
+        let j: u64 = 0
+        let walked: f32 = 0.0
+        for i in 0..n {
+            let want = seg * i.to_u32().to_f32()
+            while j < 46 && walked + path[j + 1].sub(path[j]).length() < want {
+                walked += path[j + 1].sub(path[j]).length()
+                j += 1
+            }
+            let part = path[j + 1].sub(path[j]).length()
+            let p = m.out(path[j].lerp(path[j + 1], clampf((want - walked) / std.f32.max(part, 1.0e-5), 0.0, 1.0)))
+            g.hair.x[base + i] = p
+            g.hair.start[base + i] = p
+        }
+    }
+    g.hair.groom(m)
+    g.hair.step(g.bust, m, STEP, 9.0, 1.5, 0.9)
+    g.length0 = g.length()
+    g.wave0 = std.f32.max(g.wave(), 0.01)
+    g.volume0 = std.f32.max(g.volume(), 1.0)
+    g.progress = 0.0
+    g.cuts = 0
+}
+
+/// Length of all the hair that is left.
+fn Game.length(g: Game) -> f32 {
+    let sum: f32 = 0.0
+    for k in 0..g.hair.count { sum += g.hair.seg[k] * (g.hair.alive[k] - 1).to_f32() }
+    sum
+}
+
+/// Mean bend of the style, small for straight hair.
+fn Game.wave(g: Game) -> f32 {
+    let n = g.hair.n
+    let sum: f32 = 0.0
+    let count: f32 = 0.0
+    for k in 0..g.hair.count {
+        for i in 2..g.hair.alive[k].to_u64() {
+            let a = g.hair.rest[k * n + i - 1].sub(g.hair.rest[k * n + i - 2]).normal()
+            let b = g.hair.rest[k * n + i].sub(g.hair.rest[k * n + i - 1]).normal()
+            sum += 1.0 - a.dot(b)
+            count += 1.0
+        }
+    }
+    sum / std.f32.max(count, 1.0)
+}
+
+/// Share of the strands that the comb has passed through.
+fn Game.smooth(g: Game) -> f32 {
+    let n: u32 = 0
+    for k in 0..g.combed.len() {
+        if g.combed[k] > 0 { n += 1 }
+    }
+    n.to_f32() / STRANDS.to_u32().to_f32()
+}
+
+/// Room that the hair takes, in cells of a quarter of a metre.
+fn Game.volume(g: Game) -> f32 {
+    let seen: Vec<u8> = Vec.filled(96 * 64, 0u8)
+    let cells: u32 = 0
+    for k in 0..g.hair.count {
+        for i in 0..g.hair.alive[k].to_u64() {
+            let p = g.hair.x[k * g.hair.n + i]
+            let u = p.x * 4.0 + 40.0
+            let v = p.y * 4.0
+            if !(u >= 0.0 && v >= 0.0 && u < 96.0 && v < 64.0) { continue }
+            let c = v.to_u64() * 96 + u.to_u64()
+            seen[c] = std.num.min(seen[c] + 1, 6u8)
+            // A cell counts when it holds a tuft, not a stray hair.
+            if seen[c] == 5 {
+                cells += 1
+                seen[c] = 6
+            }
+        }
+    }
+    cells.to_f32()
+}
+
+/// The request of the client in the chair: short and straight, full, or coloured and layered.
+fn Game.judge(mut g: Game) {
+    if g.done > 0.0 {
+        g.done -= STEP
+        if g.done <= 0.0 {
+            g.request += 1
+            g.dye = 0
+            g.grow_hair()
+        }
+        return
+    }
+    g.measured += 1
+    if g.request >= 3 || g.measured % 20 != 0 { return }
+    let shorter = 1.0 - g.length() / g.length0
+    let score = if g.request == 0 {
+        std.f32.min(shorter / 0.3, g.smooth() / 0.55)
+    } else if g.request == 1 {
+        (g.volume() / g.volume0 - 1.0) / 0.18
+    } else if g.dye >= 2 {
+        shorter / 0.12
+    } else {
+        0.0
+    }
+    g.progress = clampf(score, 0.0, 1.0)
+    if g.progress >= 1.0 {
+        g.stars += 1
+        g.done = 3.0
+    }
+}
+
+pub fn Game.new(level: u32) -> Game {
+    let face = face_only()
+    let bust = Field.from_polygon(face.view_of(), 0.03, 0.4)
+    let g = Game { hair: Strands {}, bust, camera: Camera { x: 0.6, y: 5.0, half: 5.6 } }
+    g.dye = level % 6
+    g.cursor = v2(4.3, 7.4)
+    g.grow_hair()
+    g
+}
+
+fn crosses_blade(a: V2, b: V2, c: V2, d: V2) -> bool {
+    let r = b.sub(a)
+    let s = d.sub(c)
+    let den = r.cross(s)
+    if std.f32.abs(den) < 1.0e-8 { return false }
+    let t = c.sub(a).cross(s) / den
+    let u = c.sub(a).cross(r) / den
+    t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0
+}
+
+fn Game.snip(mut g: Game, a: V2, b: V2) {
+    let n = g.hair.n
+    let cut: u32 = 0
+    for k in 0..g.hair.count {
+        let count = g.hair.alive[k].to_u64()
+        for i in 1..count {
+            if !crosses_blade(a, b, g.hair.x[k * n + i - 1], g.hair.x[k * n + i]) { continue }
+            // What is below the cut falls, in pieces of two segments.
+            let j = i
+            while j + 1 < count {
+                if g.clips.len() < 1400 && (j + k) % 2 == 0 {
+                    g.clips.push(Clip { a: g.hair.x[k * n + j], b: g.hair.x[k * n + j + 1], v: g.hair.v[k * n + j], spin: g.rng.range(-4.0, 4.0), color: g.hair.tint[k] })
+                }
+                j += 1
+            }
+            g.hair.alive[k] = std.num.max(i, 2).to_u32()
+            cut += 1
+            break
+        }
+    }
+    g.cuts += cut
+}
+
+/// The comb carries what its teeth meet, and the dryer blows a cone toward the head.
+fn Game.work(mut g: Game, m: Pose) {
+    if !g.using { return }
+    let n = g.hair.n
+    let move_v = g.cursor.sub(g.was).scale(1.0 / STEP).limit(14.0)
+    if g.tool == TOOL_COMB {
+        let speed = move_v.length()
+        let along = if speed > 0.2 { move_v.scale(1.0 / speed) } else { v2(0.0, -1.0) }
+        let across = along.perp()
+        for k in 0..g.hair.count {
+            if k >= LONG && k < TEMPLE { continue }
+            for i in 1..g.hair.alive[k].to_u64() {
+                let q = k * n + i
+                let d = g.hair.x[q].sub(g.cursor)
+                if std.f32.abs(d.x) > 0.6 || std.f32.abs(d.y) > 0.6 { continue }
+                let side = d.dot(across)
+                let ahead = d.dot(along)
+                if std.f32.abs(side) > 0.46 || std.f32.abs(ahead) > 0.2 { continue }
+                // Between two teeth a hair lines up with the motion.
+                g.combed[k] = 1u8
+                g.hair.v[q] = g.hair.v[q].lerp(move_v, 0.42 * (1.0 - std.f32.abs(ahead) * 5.0))
+                // The style learns: the comb lays the hair and takes the wave out.
+                g.hair.rest[q] = g.hair.rest[q].lerp(m.into(g.hair.x[q]), 0.09)
+                if i + 1 < g.hair.alive[k].to_u64() {
+                    g.hair.rest[q] = g.hair.rest[q].lerp(g.hair.rest[q - 1].lerp(g.hair.rest[q + 1], 0.5), 0.2)
+                }
+            }
+        }
+    } else if g.tool == TOOL_DRYER {
+        let aim = v2(0.0, 6.3).add(g.shift).sub(g.cursor).normal()
+        for k in 0..g.hair.count {
+            if k >= LONG && k < TEMPLE { continue }
+            let phase = (k % 61).to_u32().to_f32()
+            for i in 1..g.hair.alive[k].to_u64() {
+                let q = k * n + i
+                let d = g.hair.x[q].sub(g.cursor)
+                let far = d.length()
+                if far > 6.0 || far < 0.05 { continue }
+                let cone = d.dot(aim) / far
+                if cone < 0.84 { continue }
+                let power = (1.0 - far / 6.0) * (cone - 0.84) * 6.25 * 150.0
+                let flutter = std.f32.sin(g.time * 31.0 + phase + far * 7.0)
+                g.hair.v[q] = g.hair.v[q].add(aim.scale(power * STEP)).add(aim.perp().scale(flutter * power * 0.45 * STEP))
+                // A blow-dry gives body: the style puffs up and back, away from the face, up to a limit.
+                let home = g.hair.rest[q]
+                let out = if home.x > 0.25 * HEAD { v2(1.0, 0.3) } else { v2(0.25, 0.9) }
+                if home.x < 2.0 * HEAD && home.y < 1.75 * HEAD {
+                    g.hair.rest[q] = home.add(out.scale(0.011 * i.to_u32().to_f32() / SEGMENTS.to_u32().to_f32()))
+                }
+            }
+        }
+    }
+}
+
+fn Game.fall_clips(mut g: Game, m: Pose) {
+    let kept: u64 = 0
+    for i in 0..g.clips.len() {
+        let c = g.clips[i]
+        c.life -= STEP
+        if c.life <= 0.0 { continue }
+        let mid = c.a.add(c.b).scale(0.5)
+        let half = c.b.sub(c.a).scale(0.5).rotate(c.spin * STEP)
+        c.v = v2(c.v.x * 0.98, c.v.y * 0.98 - 9.0 * STEP)
+        let next = mid.add(c.v.scale(STEP))
+        let (d, out) = g.bust.sample(m.into(next))
+        if d < 0.03 {
+            let way = out.turn(m.c, m.s)
+            next = next.add(way.scale(0.03 - d))
+            c.v = c.v.sub(way.scale(std.f32.min(c.v.dot(way), 0.0))).scale(0.7)
+        }
+        if next.y < 0.06 {
+            next.y = 0.06
+            c.v = V2 {}
+            c.spin = 0.0
+        }
+        c.a = next.sub(half)
+        c.b = next.add(half)
+        g.clips[kept] = c
+        kept += 1
+    }
+    g.clips.truncate(kept)
+}
+
+fn Game.controls(mut g: Game, input: Input) {
+    let pointer = g.camera.unproject(input.mx, input.my)
+    let screen = v2(input.mx, input.my)
+    if input.device != 1 && (screen.sub(g.mouse).length() > 0.001 || input.down || input.alt) { g.cursor = pointer }
+    g.mouse = screen
+    let move_in = v2(input.lx, input.ly)
+    if move_in.length() > 0.05 { g.cursor = g.cursor.add(move_in.scale(6.0 * input.dt)) }
+    g.cursor = v2(clampf(g.cursor.x, -8.0, 9.0), clampf(g.cursor.y, 0.2, 11.0))
+    if input.tapped(BTN_X) || input.tapped(BTN_RB) {
+        g.tool = (g.tool + 1) % TOOLS
+    }
+    if input.tapped(BTN_LB) { g.tool = (g.tool + TOOLS - 1) % TOOLS }
+    if input.tapped(BTN_UP) { g.tool = TOOL_COMB }
+    if input.tapped(BTN_RIGHT) { g.tool = TOOL_SCISSORS }
+    if input.tapped(BTN_DOWN) { g.tool = TOOL_DRYER }
+    if input.tapped(BTN_LEFT) {
+        g.dye = (g.dye + 1) % 6
+        for k in 0..g.hair.count {
+            let lock = std.f32.floor(g.hair.root[k].y * 3.0)
+            g.hair.tint[k] = dye_color(g.dye, 0.74 + 0.48 * std.f32.abs(std.f32.sin(lock * 12.7 + 1.0)) + ((k * 37) % 13).to_u32().to_f32() * 0.01 - 0.06)
+        }
+    }
+    if input.tapped(BTN_B) { g.shaking = 1.4 }
+    g.using = input.down || input.has(BTN_A) || input.rt > 0.2 || input.alt
+    if input.alt { g.tool = TOOL_SCISSORS }
+    if input.rt > 0.2 { g.tool = TOOL_DRYER }
+}
+
+fn Game.tick(mut g: Game, input: Input) {
+    g.controls(input)
+    g.time += STEP
+    // The head follows the right stick, or nods and shakes on command.
+    let want: f32 = -input.rx * 0.45
+    if g.shaking > 0.0 {
+        g.shaking -= STEP
+        want += std.f32.sin(g.shaking * 17.0) * 0.34 * std.f32.min(g.shaking, 1.0)
+    }
+    let before = g.lean
+    g.lean += clampf(want - g.lean, -2.6 * STEP, 2.6 * STEP)
+    g.spin = (g.lean - before) / STEP
+    g.shift = g.shift.lerp(v2(input.rx * 0.7, input.ry * 0.35), 0.08)
+    g.work(g.pose_now())
+    if g.using && g.tool == TOOL_SCISSORS {
+        let from = g.was
+        let to = g.cursor
+        g.snip(from, to)
+    }
+    let m = g.pose_now()
+    g.hair.step(g.bust, m, STEP, 9.0, 1.5, 0.07)
+    // The fine hairs of the hairline are too short to swing: they stay on the skin as the head moves.
+    for k in LONG..TEMPLE {
+        for i in 1..g.hair.n {
+            let q = k * g.hair.n + i
+            g.hair.x[q] = m.out(g.hair.rest[q])
+            g.hair.v[q] = V2 {}
+        }
+    }
+    g.fall_clips(m)
+    g.judge()
+    g.was = g.cursor
+}
+
+pub fn Game.frame(mut g: Game, input: Input, mut f: Frame) {
+    if input.tapped(BTN_Y) || input.tapped(BTN_BACK) {
+        let camera = g.camera
+        let tool = g.tool
+        // A restart during the celebration goes on to the next client: a request pays only once.
+        let next = if g.done > 0.0 { g.request + 1 } else { g.request }
+        let request = if input.tapped(BTN_BACK) { 0u32 } else { next }
+        let stars = if input.tapped(BTN_BACK) { 0u32 } else { g.stars }
+        g = Game.new(0)
+        g.camera = camera
+        g.tool = tool
+        g.request = request
+        g.stars = stars
+        return
+    }
+    let steps = g.clock.steps(input.dt, STEP, 2)
+    let once = input
+    for n in 0..steps {
+        if n > 0 {
+            once.hit = 0
+            once.pressed = false
+        }
+        g.tick(once)
+    }
+    if steps == 0 && input.hit != 0 { g.tick(input) }
+    let aspect = clampf(input.aspect, 0.45, 3.0)
+    let half = std.f32.max(4.6 / aspect, 5.3)
+    g.camera.aspect = aspect
+    // On a tall screen the view sits lower, so that the buttons do not cover the face.
+    let lift: f32 = if aspect < 1.0 { 1.9 } else { 0.1 }
+    g.camera.follow(0.7, half - lift, half, input.dt, 3.0)
+    g.render(mut f)
+}
+
+fn Game.render(mut g: Game, mut f: Frame) {
+    g.camera.write(mut f.camera, g.clock.time)
+    let m = g.pose_now()
+    quad(mut f.back, 0.3, -0.6, 14.0, 0.62, 0.0, Style { material: 2, color: rgb(0x6d4a3a) })
+    let n = g.hair.n
+    let drawn: u32 = 0
+    for k in 0..g.hair.count {
+        let count = g.hair.alive[k]
+        let color = g.hair.tint[k]
+        for i in 0..n {
+            let p = g.hair.x[k * n + std.num.min(i, count.to_u64() - 1)]
+            f.hair.push(p.x)
+            f.hair.push(p.y)
+            f.hair.push(count.to_f32() + (if k >= LONG && k < TEMPLE { 100.0f32 } else { 0.0 }))
+            f.hair.push(color)
+        }
+        drawn += count - 1
+    }
+    for i in 0..g.clips.len() {
+        let c = g.clips[i]
+        let fade = clampf(c.life, 0.0, 1.0)
+        line(mut f.lines, c.a, c.b, 0.011 * fade, 0.008 * fade, c.color, 4.0)
+    }
+    g.draw_tool(mut f)
+    f.hud[0] = g.hair.count.to_u32().to_f32()
+    f.hud[1] = drawn.to_f32()
+    f.hud[2] = g.tool.to_f32()
+    f.hud[3] = if g.using { 1.0 } else { 0.0 }
+    f.hud[4] = g.cuts.to_f32()
+    f.hud[5] = m.at.x
+    f.hud[6] = m.at.y
+    f.hud[7] = m.angle
+    f.hud[8] = g.shift.x
+    f.hud[9] = 6.1 + g.shift.y
+    f.hud[10] = BEHIND.to_u32().to_f32()
+    f.hud[11] = if std.f32.sin(g.time * 1.3) > 0.985 { 1.0 } else { 0.0 }
+    f.hud[12] = g.request.to_f32()
+    f.hud[13] = g.progress
+    f.hud[14] = g.stars.to_f32()
+    f.hud[15] = if g.done > 0.0 { 1.0 } else { 0.0 }
+    f.hud[16] = g.dye.to_f32()
+    f.hud[17] = g.cursor.x
+    f.hud[18] = g.cursor.y
+}
+
+fn Game.draw_tool(g: Game, mut f: Frame) {
+    let p = g.cursor
+    if g.tool == TOOL_COMB {
+        let move_v = p.sub(g.was)
+        let along = if move_v.length() > 0.01 { move_v.normal() } else { v2(-0.6, -0.8) }
+        let across = along.perp()
+        let spine = p.sub(along.scale(0.3))
+        line(mut f.lines, spine.add(across.scale(0.5)), spine.sub(across.scale(0.5)), 0.075, 0.075, rgb(0xe9b44c), 0.0)
+        for i in 0..11u32 {
+            let t = (i.to_f32() - 5.0) * 0.09
+            let root = spine.add(across.scale(t))
+            line(mut f.lines, root, root.add(along.scale(0.34)), 0.024, 0.01, rgb(0xf4cd7a), 0.0)
+        }
+    } else if g.tool == TOOL_SCISSORS {
+        let open: f32 = if g.using { 0.12 } else { 0.42 }
+        for side in [-1.0f32, 1.0] {
+            let dir = v2(-1.0, 0.0).rotate(open * side + 0.5)
+            line(mut f.lines, p.sub(dir.scale(0.05)), p.add(dir.scale(0.55)), 0.05, 0.008, rgb(0xd9dde6), 0.0)
+            let handle = p.sub(dir.scale(0.42))
+            line(mut f.lines, p, handle, 0.035, 0.035, rgb(0x6a7080), 0.0)
+            disc(mut f.front, handle.x, handle.y, 0.14, 0.0, Style { material: 4, color: rgb(0xc4485c) })
+        }
+        disc(mut f.front, p.x, p.y, 0.05, 0.0, Style { material: 4, color: rgb(0x555a66) })
+    } else {
+        let aim = v2(0.0, 6.3).add(g.shift).sub(p).normal()
+        let a = std.f32.atan2(aim.y, aim.x)
+        let body = p.sub(aim.scale(0.45))
+        quad(mut f.front, body.x, body.y, 0.5, 0.28, a, Style { material: 14, color: rgb(0xe0567a), round: 0.26 })
+        let nose = p.add(aim.scale(0.1))
+        quad(mut f.front, nose.x, nose.y, 0.17, 0.19, a, Style { material: 4, color: rgb(0x9aa2b2), round: 0.05 })
+        let grip = body.sub(v2(0.0, 0.42))
+        quad(mut f.front, grip.x, grip.y, 0.11, 0.33, 0.25, Style { material: 14, color: rgb(0xc43f64), round: 0.1 })
+        if g.using {
+            for i in 0..14u32 {
+                let t = std.f32.floor(g.time * 40.0 + i.to_f32() * 7.3)
+                let far = ((i.to_f32() * 0.29 + g.time * 4.0) - std.f32.floor(i.to_f32() * 0.29 + g.time * 4.0)) * 2.6 + 0.4
+                let off = std.f32.sin(t + i.to_f32() * 2.1) * far * 0.22
+                sprite(mut f.fx, p.add(aim.scale(far)).add(aim.perp().scale(off)), 0.1, std.f32.atan2(aim.y, aim.x), rgb(0xfff2dc), 0.22 * (1.0 - far / 3.0), FX_SPARK, 4.0)
+            }
+        }
+    }
+}

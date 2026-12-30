@@ -228,6 +228,68 @@ void main() {
   else { float g = exp(-pow((r - 0.85) * 12.0, 2.0)) * a; frag = vec4(color * g, g * 0.5); }
 }`;
 
+// Strands: smooth curves through the simulated points, several fine hairs around each one.
+const HAIR_CHILDREN = 6, HAIR_POINTS = 16, HAIR_PIECES = 4;
+const HAIR_VS = `${COMMON}
+uniform sampler2D uHair; uniform float uBase; uniform float uPixel; uniform vec3 uHead; uniform float uDim;
+out vec4 vColor; out float vSide;
+vec4 at(int i, int k) { return texelFetch(uHair, ivec2(i, k), 0); }
+void main() {
+  int strand = int(uBase) + gl_InstanceID / ${HAIR_CHILDREN};
+  int child = gl_InstanceID % ${HAIR_CHILDREN};
+  float id = float(strand * ${HAIR_CHILDREN} + child);
+  float h1 = hash(vec2(id, 1.3)), h2 = hash(vec2(id, 7.9)), h3 = hash(vec2(id, 4.1));
+  vec4 first = at(0, strand);
+  int alive = int(first.z + 0.5) % 100;
+  float fine = first.z > 99.5 ? 1.0 : 0.0;
+  float last = float(alive - 1) * (0.9 + 0.1 * h2);
+  float s = float(gl_VertexID >> 1) / ${HAIR_PIECES}.0;
+  float side = float(gl_VertexID & 1) * 2.0 - 1.0;
+  float c = min(s, last);
+  int i = min(int(c), alive - 2);
+  float f = c - float(i);
+  vec2 p0 = at(max(i - 1, 0), strand).xy, p1 = at(i, strand).xy, p2 = at(i + 1, strand).xy, p3 = at(min(i + 2, alive - 1), strand).xy;
+  vec2 a = -p0 + p2, b = 2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3, d = -p0 + 3.0 * p1 - 3.0 * p2 + p3;
+  vec2 p = 0.5 * (2.0 * p1 + a * f + b * f * f + d * f * f * f);
+  vec2 tangent = normalize(a + 2.0 * b * f + 3.0 * d * f * f + vec2(1e-5));
+  vec2 normal = vec2(-tangent.y, tangent.x);
+  float u = c / float(${HAIR_POINTS - 1});
+  float lock = (h1 - 0.5) * 0.17 * (0.2 + sin(3.14159 * min(u, 1.0))) * (1.0 - 0.6 * fine);
+  p += normal * (lock + 0.012 * sin(s * 2.3 + h3 * 6.3) * (1.0 - fine));
+  float along = clamp(c / max(last, 1.0), 0.0, 1.0);
+  float tip = 1.0 - 0.45 * smoothstep(0.5, 1.0, along);
+  float width = uPixel * 1.05 * tip * (s > last ? 0.0 : 1.0) * (1.0 - 0.4 * fine) * (0.3 + 0.7 * smoothstep(0.0, 1.2, c));
+  vec3 base = rgb(first.w);
+  float tone = (0.66 + 0.55 * h3) * mix(0.72, 1.12, smoothstep(0.0, 0.55, u)) * uDim;
+  vec3 H = normalize(vec3(-0.42, 0.72, 0.55));
+  float th = dot(tangent, H.xy) + (h2 - 0.5) * 0.18;
+  float spec = pow(sqrt(max(0.0, 1.0 - th * th)), 90.0);
+  vec2 local = p - uHead.xy;
+  float ring = exp(-pow((length(local) - 1.86 + (h2 - 0.5) * 0.2) / 0.17, 2.0)) * smoothstep(0.1, 0.9, dot(normalize(local), vec2(-0.1, 1.0)));
+  float fall = exp(-pow((local.y + 2.5 + 0.16 * sin(local.x * 4.0) + (h2 - 0.5) * 0.3) / 0.3, 2.0));
+  vec3 shine = mix(base * 2.2, vec3(1.0, 0.86, 0.66), 0.4);
+  vec3 color = base * tone + shine * (spec * 0.1 + ring * 0.34 + fall * 0.17) * uDim * (0.4 + 0.9 * h1);
+  vColor = vec4(color, 0.94 * smoothstep(0.0, 0.9, c + 0.15) * (1.0 - 0.72 * smoothstep(0.65, 1.0, along)) * (1.0 - 0.4 * fine));
+  vSide = side;
+  gl_Position = view(p + normal * side * width);
+}`;
+const HAIR_FS = `${COMMON}
+in vec4 vColor; in float vSide; out vec4 frag;
+void main() { float a = vColor.a * (1.0 - smoothstep(0.35, 1.0, abs(vSide))); frag = vec4(vColor.rgb * a, a); }`;
+
+const PAINT_VS = `${COMMON}
+uniform vec4 uBox; uniform vec3 uPose; out vec2 vUv;
+void main() {
+  vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+  vec2 local = mix(uBox.xy, uBox.zw, q);
+  float c = cos(uPose.z), s = sin(uPose.z);
+  vUv = q;
+  gl_Position = view(uPose.xy + mat2(c, s, -s, c) * local);
+}`;
+const PAINT_FS = `${COMMON}
+uniform sampler2D uImage; in vec2 vUv; out vec4 frag;
+void main() { frag = texture(uImage, vec2(vUv.x, 1.0 - vUv.y)); }`;
+
 // eslint-disable-next-line no-unused-vars
 function createRenderer(canvas) {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
@@ -284,6 +346,51 @@ function createRenderer(canvas) {
     mesh: stream([2, 2, 1, 1, 1], 0), fx: stream([4, 4], 1),
   };
   const empty = gl.createVertexArray();
+  // Painted layers of a game (a character), and its strands.
+  const scene = THEME.scene?.();
+  let hair = null;
+  let paint = null;
+  if (scene) {
+    paint = { pr: program(PAINT_VS, PAINT_FS), layers: {} };
+    paint.box = gl.getUniformLocation(paint.pr.p, 'uBox');
+    paint.pose = gl.getUniformLocation(paint.pr.p, 'uPose');
+    for (const [name, layer] of Object.entries(scene.layers)) {
+      const texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, layer.canvas);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      paint.layers[name] = { texture, box: layer.box };
+    }
+    const pr = program(HAIR_VS, HAIR_FS);
+    hair = { pr, texture: gl.createTexture(), strands: 0 };
+    for (const name of ['uHair', 'uBase', 'uPixel', 'uHead', 'uDim']) hair[name] = gl.getUniformLocation(pr.p, name);
+    gl.bindTexture(gl.TEXTURE_2D, hair.texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  }
+  function painted(name, pose) {
+    const layer = paint.layers[name];
+    use(paint.pr);
+    gl.bindTexture(gl.TEXTURE_2D, layer.texture);
+    gl.uniform4f(paint.box, ...layer.box);
+    gl.uniform3f(paint.pose, ...pose);
+    gl.bindVertexArray(empty);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+  function strands(from, to, head, dim) {
+    if (to <= from) return;
+    use(hair.pr);
+    gl.bindTexture(gl.TEXTURE_2D, hair.texture);
+    gl.uniform1f(hair.uBase, from);
+    gl.uniform1f(hair.uPixel, (2 * cam[2]) / canvas.height);
+    gl.uniform3f(hair.uHead, ...head);
+    gl.uniform1f(hair.uDim, dim);
+    gl.bindVertexArray(empty);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, ((HAIR_POINTS - 1) * HAIR_PIECES + 1) * 2, (to - from) * HAIR_CHILDREN);
+  }
   let cam = [0, 5, 10, 16 / 9];
   let time = 0;
 
@@ -310,6 +417,12 @@ function createRenderer(canvas) {
     },
     render(frame, fresh) {
       if (fresh) for (const name of Object.keys(streams)) upload(streams[name], frame[name]);
+      if (fresh && hair && frame.hair.length) {
+        hair.strands = frame.hair.length / (HAIR_POINTS * 4);
+        gl.bindTexture(gl.TEXTURE_2D, hair.texture);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, HAIR_POINTS, hair.strands, 0, gl.RGBA, gl.FLOAT, frame.hair);
+      }
       const c = frame.camera;
       cam = [c[0], c[1], c[2], c[3]];
       time = c[4];
@@ -322,6 +435,13 @@ function createRenderer(canvas) {
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       draw(programs.shape, streams.back);
       draw(programs.line, streams.backLines);
+      if (scene) {
+        const s = scene.pose(frame.hud);
+        strands(0, s.back, s.head, 0.62);
+        for (const name of s.faces) painted(name, s.head);
+        painted('body', s.body);
+        strands(s.back, hair.strands, s.head, 1.0);
+      }
       draw(programs.shape, streams.shapes, 1);
       draw(programs.mesh, streams.mesh, 1);
       draw(programs.line, streams.lines, 1);
