@@ -13,7 +13,9 @@ import numpy as np
 import addsim
 
 # The order of the clips in every skill training and in the game.
-ORDER = ["idle", "walk", "run", "skill_jump", "skill_crouch", "skill_punch", "skill_kick"]
+GETUPS = ["skill_getup_faceup", "skill_getup_facedown", "skill_getup_left", "skill_getup_right"]
+ORDER = ["idle", "walk", "run", "skill_jump", "skill_crouch", "skill_punch", "skill_kick"] + GETUPS
+FALLEN = os.path.join(addsim.ROOT, "output/fallen.npz")
 S_CLIP, S_HOLD = 79, 94
 A_SKILL = 16
 POOL = os.path.join(addsim.ROOT, "output/pool.npz")
@@ -22,23 +24,31 @@ POOL = os.path.join(addsim.ROOT, "output/pool.npz")
 def clips_of(skill=None):
     """Clip list for addsim.Motions. Only the clip of the trained skill has a weight."""
     flags = {"idle": "a", "walk": "at", "run": "at"}
-    return [(name, 1.0 if skill and name == f"skill_{skill}" else 0.0, flags.get(name, "")) for name in ORDER]
+    flags.update({name: "cg" for name in GETUPS})
+    chosen = GETUPS if skill == "getup" else [f"skill_{skill}"]
+    return [(name, 1.0 if skill and name in chosen else 0.0, flags.get(name, "")) for name in ORDER]
 
 
 class SkillEnvs(addsim.Envs):
     def __init__(self, motions, count, skill, handover=0.6, seed=1, threads=12, push=0.0):
         super().__init__(motions, count, threads=threads, seed=seed, push=push, augment=A_SKILL)
         self.skill, self.handover = skill, handover
-        self.clip = ORDER.index(f"skill_{skill}")
+        self.clip = None if skill == "getup" else ORDER.index(f"skill_{skill}")
         self.draw = np.random.default_rng(seed + 100)
-        pool = np.load(POOL)
+        pool = np.load(FALLEN if skill == "getup" else POOL)
         # The jump also starts from a run; the other skills start from a stand or a walk.
-        self.starts = np.concatenate([pool["walk"], pool["run"][: len(pool["walk"]) // 4]]) if skill == "jump" else pool["walk"]
+        self.starts = pool["states"] if skill == "getup" else np.concatenate([pool["walk"], pool["run"][: len(pool["walk"]) // 4]]) if skill == "jump" else pool["walk"]
 
     def reset(self, mask=None):
         mask = np.ones(self.count, np.uint32) if mask is None else np.ascontiguousarray(mask, np.uint32)
         super().reset(mask)
         ids = np.flatnonzero(mask)
+        if self.skill == "getup":
+            self._rise(ids)
+            return
+        if self.skill == "jump" and self.handover < 1.0:
+            self._phases(ids)
+            return
         press = ids[self.draw.random(len(ids)) < self.handover]
         self.state[press] = self.starts[self.draw.integers(len(self.starts), size=len(press))]
         if self.skill == "crouch":
@@ -50,6 +60,46 @@ class SkillEnvs(addsim.Envs):
             if chosen[s].any():
                 addsim.call("add_press", m.table, m.clips, self.state[s].reshape(-1), chosen[s], self.clip,
                             self.obs[s].reshape(-1), self.disc[s].reshape(-1), self.demo[s].reshape(-1))
+
+
+def _phases(self, ids):
+    """The starts of the jump: 30% at the button from the walk policy, 20% from the stand of the clip with the feet
+    side by side, 50% inside the push-off, the flight and the landing (0.45 to 1.6 s of the clip)."""
+    draw = self.draw.random(len(ids))
+    press, stand, phase = ids[draw < 0.3], ids[(draw >= 0.3) & (draw < 0.5)], ids[draw >= 0.5]
+    times = np.full(self.count, -1.0, np.float32)
+    times[stand] = 0.0
+    times[phase] = self.draw.uniform(0.45, 1.6, len(phase))
+    self.state[press] = self.starts[self.draw.integers(len(self.starts), size=len(press))]
+    chosen = np.zeros(self.count, np.uint32)
+    chosen[press] = 1
+    m = self.motions
+    for s in self.slices:
+        if chosen[s].any():
+            addsim.call("add_press", m.table, m.clips, self.state[s].reshape(-1), chosen[s], self.clip,
+                        self.obs[s].reshape(-1), self.disc[s].reshape(-1), self.demo[s].reshape(-1))
+        if (times[s] >= 0).any():
+            addsim.call("add_start", m.table, m.clips, self.state[s].reshape(-1), times[s], self.clip,
+                        self.obs[s].reshape(-1), self.disc[s].reshape(-1), self.demo[s].reshape(-1))
+
+
+SkillEnvs._phases = _phases
+
+
+def _rise(self, ids):
+    """60% of the get-ups start from a body that fell, at rest; the others inside the clips."""
+    fallen = ids[self.draw.random(len(ids)) < self.handover]
+    self.state[fallen] = self.starts[self.draw.integers(len(self.starts), size=len(fallen))]
+    chosen = np.zeros(self.count, np.uint32)
+    chosen[fallen] = 1
+    m = self.motions
+    for s in self.slices:
+        if chosen[s].any():
+            addsim.call("add_rise", m.table, m.clips, self.state[s].reshape(-1), chosen[s],
+                        self.obs[s].reshape(-1), self.disc[s].reshape(-1), self.demo[s].reshape(-1))
+
+
+SkillEnvs._rise = _rise
 
 
 def collect(move_path, run_path, bodies=256, steps=900):

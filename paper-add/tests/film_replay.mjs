@@ -33,7 +33,7 @@ const roles = alloc(Uint32Array.from(meta.roles), Uint32Array);
 const handle = wasm.add_game_new(...table.args, ...clips.args, ...weights.args, ...roles.args, 1);
 if (meta.runner) wasm.add_game_runner(handle, ...alloc(floats('game/policy_run.bin')).args);
 for (const name of meta.skills ?? []) {
-  wasm.add_game_skill(handle, ['jump', 'crouch', 'punch', 'kick'].indexOf(name), ...alloc(floats(`game/policy_${name}.bin`)).args);
+  wasm.add_game_skill(handle, ['jump', 'crouch', 'punch', 'kick', 'getup'].indexOf(name), ...alloc(floats(`game/policy_${name}.bin`)).args);
 }
 const input = alloc(15);
 const events = alloc(6);

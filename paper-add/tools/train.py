@@ -176,6 +176,10 @@ class Trainer:
         low = torch.tensor(addsim.ACTION_LOW, device=self.device)
         high = torch.tensor(addsim.ACTION_HIGH, device=self.device)
         self.a_mean, self.a_std = 0.5 * (high + low), 0.5 * (high - low)
+        # Exploration noise for each action, in normalized units. The jump explores twice as much at hips and knees.
+        self.noise = torch.full((addsim.NU,), ACTION_STD, device=self.device)
+        if args.skill == "jump":
+            self.noise[[14, 15, 16, 17, 21, 22, 23, 24]] = 2.0 * ACTION_STD
 
         n, size = args.envs, STEPS * args.envs
         blank = lambda *shape: torch.zeros(shape, device=self.device)
@@ -192,8 +196,8 @@ class Trainer:
         self.iteration, self.samples, self.seconds = 0, 0, 0.0
 
     def logp_of(self, mean, action):
-        z = (action - mean) / ACTION_STD
-        return -0.5 * (z * z).sum(-1) - addsim.NU * (0.5 * math.log(2.0 * math.pi) + math.log(ACTION_STD))
+        z = (action - mean) / self.noise
+        return -0.5 * (z * z).sum(-1) - self.noise.log().sum() - addsim.NU * 0.5 * math.log(2.0 * math.pi)
 
     def to_env(self, normalized):
         return (normalized * self.a_std + self.a_mean).cpu().numpy()
@@ -209,7 +213,7 @@ class Trainer:
             if learn:
                 self.obs_norm.record(obs)
             mean = self.net.actor(self.obs_norm(obs))
-            action = mean + ACTION_STD * torch.randn_like(mean)
+            action = mean + self.noise * torch.randn_like(mean)
             self.actions[t] = action
             self.logp[t] = self.logp_of(mean, action)
             done = envs.step(self.to_env(action))
@@ -352,6 +356,14 @@ class Trainer:
 
     def load(self, path, weights_only_start=False):
         state = torch.load(path, map_location=self.device, weights_only=True)
+        if weights_only_start and self.args.skill:
+            # A skill has another reward than the policy that it starts from: a critic and a discriminator of that
+            # reward make the first updates diverge. Only the way to move the body carries over.
+            actor = {k.removeprefix("actor."): v for k, v in state["net"].items() if k.startswith("actor.")}
+            self.net.actor.load_state_dict(actor)
+            self.obs_norm.load(state["obs_norm"])
+            self.obs_norm.count = min(self.obs_norm.count, 3_000_000)
+            return
         self.net.load_state_dict(state["net"])
         self.obs_norm.load(state["obs_norm"])
         self.diff_norm.load(state["diff_norm"])
@@ -412,6 +424,8 @@ def main():
         trainer.iteration += 1
         trainer.samples += STEPS * args.envs
         trainer.seconds += time.time() - start
+        if not all(bool(torch.isfinite(p).all()) for p in trainer.net.parameters()):
+            raise SystemExit(f"Traceback: a weight is not finite at iteration {trainer.iteration}; the last checkpoint is kept")
         row.update(iteration=trainer.iteration, samples=trainer.samples, hours=trainer.seconds / 3600,
                    rollout_s=rolled - start, learn_s=time.time() - rolled)
         if trainer.iteration % 50 == 0 or trainer.iteration == 1:

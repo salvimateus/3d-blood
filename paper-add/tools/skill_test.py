@@ -34,7 +34,7 @@ import film
 TAKES = 200
 RATE = 240
 STAND = 0.882
-ANKLE = STAND - 0.085 - 0.4215 - 0.4099
+ANKLE = STAND - 0.4215 - 0.4099
 ARM = 0.2748 + 0.2589
 # Bodies of the model: pelvis, shoulders, fists, hips and feet of the two sides.
 SHOULDERS, FISTS, HIPS, FEET = (3, 6), (5, 8), (9, 12), (11, 14)

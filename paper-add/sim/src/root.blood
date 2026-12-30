@@ -26,6 +26,8 @@ pub fn root(connect: u32) -> u32 {
         add_step(a, b, mut c, mut u, g, 0.0, 0, mut d, mut e, mut f, mut m, mut h)
         add_error(a, b, c, mut d)
         add_press(a, b, mut c, m, 0, mut d, mut e, mut f)
+        add_rise(a, b, mut c, m, mut d, mut e, mut f)
+        add_start(a, b, mut c, d, 0, mut e, mut f, mut g)
         add_physics(mut a, mut b, c, 1.0, 1, mut d, mut h)
         add_policy(a, b, mut c)
         add_game_sizes(mut u)

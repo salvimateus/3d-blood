@@ -15,7 +15,7 @@ import addsim
 from train import Networks, Normalizer, parse_clips
 
 ROLES = ["idle", "walk", "run", "jump", "crouch", "punch", "kick"]
-SKILLS = ROLES[3:]
+SKILLS = ROLES[3:] + ["getup"]
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--model", required=True)

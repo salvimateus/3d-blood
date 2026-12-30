@@ -37,7 +37,7 @@ pub fn add_game_runner(handle: u64, weights: [f32]) {
     std.hot.box_put(handle, move g)
 }
 
-/// Gives the game the policy of a skill: 0 jump, 1 crouch, 2 punch, 3 kick.
+/// Gives the game the policy of a skill: 0 jump, 1 crouch, 2 punch, 3 kick, 4 get-up.
 @export("add_game_skill")
 pub fn add_game_skill(handle: u64, skill: u32, weights: [f32]) {
     let g = std.hot.box_take<Game>(handle)

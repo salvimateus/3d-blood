@@ -207,8 +207,31 @@ def report(name, frames):
           f"centre of mass outside the feet at most {100 * max(off, default=0):.0f} cm")
 
 
+def getups():
+    """The two MimicKit get-ups with a stand at their end, and two made from the face-down one: from each side the
+    body first rolls to its front."""
+    out = {}
+    for name in ("faceup", "facedown"):
+        source, fps, _ = addsim.load_clip("getup_" + name)
+        source = source.astype(float)
+        data = timed([(n / fps, frame) for n, frame in enumerate(source)])
+        end = facing(data[-1], data[-1][0], data[-1][1])
+        out["getup_" + name] = np.concatenate([data, timed([(0.0, data[-1]), (0.4, end), (1.2, end)])[1:]])
+    down = out["getup_facedown"]
+    for side, sign in (("left", 1.0), ("right", -1.0)):
+        lying = down[0].copy()
+        # A quarter turn about the spine, and the pelvis as high as a body on its side.
+        lying[ROOT_R] = rotvec(mul(quat(down[0][ROOT_R]), quat(np.array([0.0, 0.0, sign * np.pi / 2]))))
+        lying[2] = 0.17
+        out["getup_" + side] = np.concatenate([timed([(0.0, lying), (0.2, lying), (0.8, down[0])])[:-1], down])
+    return out
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
+    for name, frames in getups().items():
+        write(name, frames)
+        print(f"{name:15s} {(len(frames) - 1) / FPS:.2f} s  pelvis {frames[0, 2]:.2f} to {frames[-1, 2]:.2f} m")
     s = stand()
     deep, angles = deepest_balanced(0.46)
     mid = squat(angles[0] * 0.6, angles[1] * 0.55, angles[2] * 0.55, 0.9)

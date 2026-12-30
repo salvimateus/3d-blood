@@ -35,7 +35,7 @@ NAMES = ["Hips", "Chest", "Head", "RightUpperArm", "RightLowerArm", "RightHand",
 PARENT = [-1, 0, 1, 1, 3, 4, 1, 6, 7, 0, 9, 10, 0, 12, 13]
 ENDS = [2, 5, 8, 11, 14]
 ONE_SHOTS = {"jump": 4, "crouch": 5, "punch": 6, "limp": 7, "kick": 15}
-SKILLS = ["jump", "crouch", "punch", "kick"]
+SKILLS = ["jump", "crouch", "punch", "kick", "getup"]
 
 
 def rows_of(events):

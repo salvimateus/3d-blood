@@ -11,8 +11,11 @@ pub const R_JUMP: u64 = 3
 pub const R_CROUCH: u64 = 4
 pub const R_PUNCH: u64 = 5
 pub const R_KICK: u64 = 6
-/// Skills with a policy of their own: jump, crouch, punch, kick.
-pub const SKILLS: u64 = 4
+/// Policies of their own: jump, crouch, punch, kick, and the get-up, which no button calls.
+pub const SKILLS: u64 = 5
+const S_RISE: u64 = 4
+/// Get-ups that may fail one after the other before the body is put on its feet.
+const RISE_TRIES: u32 = 3
 
 /// Controller input: stick x, stick y, run, jump, crouch, punch, limp, ball (1 random, 2 along the ray), ray, kick.
 pub const INPUTS: u64 = 15
@@ -49,6 +52,7 @@ pub struct Game {
     /// The weights of the skill policies one after the other, and which of them are there.
     skills: Vec<f32>
     has_skill: Vec<u32>
+    failed_rises: u32
     roles: Vec<u32>
     pub mode: u32
     limp_time: f32
@@ -80,7 +84,7 @@ pub fn Game.new(table: [f32], clips: [f32], weights: [f32], roles: [u32], seed: 
         work: Work.new(), brain: Brain.new(), reference: Reference.new(), state: Vec.filled(STATE, 0.0),
         action: Vec.filled(NU, 0.0), target: Vec.filled(NU, 0.0), obs: Vec.filled(OBS, 0.0),
         table: table.to_vec(), clips: clips.to_vec(), weights: weights.to_vec(), runner: Vec.new(), sprinting: false,
-        skills: Vec.new(), has_skill: Vec.filled(SKILLS, 0),
+        skills: Vec.new(), has_skill: Vec.filled(SKILLS, 0), failed_rises: 0,
         roles: roles.to_vec(),
         mode: M_ACTIVE, limp_time: 0.0, fallen_time: 0.0, balls: move balls, next_ball: 0, rng: Vec.filled(1, seed | 1),
         previous: Vec.filled(SHOWN * 8, 0.0), current: Vec.filled(SHOWN * 8, 0.0), feet: [true, true],
@@ -108,6 +112,7 @@ pub fn Game.restart(mut g: Game, seed: u32, variation: f32) {
     for i in 0..NQ { g.state[S_Q + i] = g.reference.q[i] }
     for i in 0..NV { g.state[S_V + i] = g.reference.v[i] }
     g.mode = M_ACTIVE
+    g.failed_rises = 0
     g.sprinting = false
     g.limp_time = 0.0
     g.fallen_time = 0.0
@@ -137,19 +142,22 @@ fn Game.go_limp(mut g: Game, time: f32) {
     g.events[3] = 1.0
 }
 
-/// Starts the get-up that matches how the body lies, or stands it up again if the policy knows none.
+/// Gets up with the get-up policy. With no such policy, or after it failed three times in a row, the body is put
+/// on its feet, so that the player is never stuck.
 fn Game.rise(mut g: Game) {
-    let clip = getup_for(g.table, g.clips, g.state[S_Q..S_Q + NQ])
     g.mode = M_ACTIVE
     g.fallen_time = 0.0
     g.events[5] = 1.0
+    g.sprinting = false
+    if g.has_skill[S_RISE] != 0 && g.failed_rises < RISE_TRIES && clip_flags(g.clips, getup_for(g.table, g.clips, g.state[S_Q..S_Q + NQ])) & F_GETUP != 0 {
+        rise_into(mut g.reference, g.table, g.clips, mut g.state)
+        return
+    }
+    g.failed_rises = 0
     let heading = heading_of(load_q(g.state, S_Q + 3))
-    let x = g.state[S_Q]
-    let y = g.state[S_Q + 1]
-    let getup = clip_flags(g.clips, clip) & F_GETUP != 0
-    let next = if getup { clip } else { g.locomotion(R_IDLE) }
+    let next = g.locomotion(R_IDLE)
     motion_sample(g.table, g.clips, next, 0.0, mut g.reference.q, mut g.reference.v)
-    let place = place_onto(g.reference.q, x, y, heading)
+    let place = place_onto(g.reference.q, g.state[S_Q], g.state[S_Q + 1], heading)
     g.state[S_CLIP] = next.to_f32()
     g.state[S_START] = 0.0
     g.state[S_STEPS] = 0.0
@@ -157,16 +165,13 @@ fn Game.rise(mut g: Game) {
     g.state[S_TURN] = 0.0
     g.state[S_BRAKE] = 0.0
     g.state[S_SHIFT] = 0.0
-    g.sprinting = false
     g.state[S_PX] = place.x
     g.state[S_PY] = place.y
     g.state[S_PYAW] = place.yaw
-    if !getup {
-        reference_at(g.state, g.table, g.clips, 0.0, mut g.reference.q, mut g.reference.v)
-        for i in 0..NQ { g.state[S_Q + i] = g.reference.q[i] }
-        for i in 0..NV { g.state[S_V + i] = 0.0 }
-        for i in 0..WARM { g.state[S_WARM + i] = 0.0 }
-    }
+    reference_at(g.state, g.table, g.clips, 0.0, mut g.reference.q, mut g.reference.v)
+    for i in 0..NQ { g.state[S_Q + i] = g.reference.q[i] }
+    for i in 0..NV { g.state[S_V + i] = 0.0 }
+    for i in 0..WARM { g.state[S_WARM + i] = 0.0 }
 }
 
 fn Game.throw_ball(mut g: Game, from: V3, at: V3) {
@@ -326,7 +331,9 @@ pub fn Game.step(mut g: Game, cmd: [f32]) {
         g.limp_time += CONTROL_DT
         strength = 0.0
         let speed = load3(g.state, S_V).length()
-        if g.limp_time > 1.4 && (speed < 0.35 || g.limp_time > 4.0) { g.rise() }
+        // Half a second at rest, and then up. A command does not hurry it.
+        g.fallen_time = if speed < 0.35 { g.fallen_time + CONTROL_DT } else { 0.0 }
+        if g.limp_time > 0.6 && (g.fallen_time >= 0.5 || g.limp_time > 4.0) { g.rise() }
     } else if cmd[C_LIMP] > 0.5 {
         g.go_limp(0.0)
         strength = 0.0
@@ -345,7 +352,19 @@ pub fn Game.step(mut g: Game, cmd: [f32]) {
             let (s, c) = sin_cos(heading)
             if leads_out(g.state[S_Q] + c * RUN_BRAKING, g.state[S_Q + 1] + s * RUN_BRAKING, heading) { safe[C_RUN] = 0.0 }
         }
+        let rising = clip_flags(g.clips, g.clip()) & F_GETUP != 0
         steer(mut g.reference, g.table, g.clips, mut g.state, roles, safe)
+        // A get-up that ends on the floor has failed: the body goes limp and tries again.
+        if rising && clip_flags(g.clips, g.clip()) & F_GETUP == 0 {
+            if g.state[S_Q + 2] < 0.7 {
+                g.failed_rises += 1
+                g.go_limp(0.0)
+                g.fallen_time = 0.0
+                g.snapshot()
+                return
+            }
+            g.failed_rises = 0
+        }
         leash(mut g.reference, g.table, g.clips, mut g.state)
         let q = g.state[S_Q..S_Q + NQ]
         let v = g.state[S_V..S_V + NV]
@@ -363,8 +382,9 @@ pub fn Game.step(mut g: Game, cmd: [f32]) {
         let skill: u64 = SKILLS
         for k in 0..SKILLS {
             let clip = g.role(R_JUMP + k)
-            if clip != NONE && g.has_skill[k] != 0 && g.clip() == clip.to_u64() { skill = k }
+            if k != S_RISE && clip != NONE && g.has_skill[k] != 0 && g.clip() == clip.to_u64() { skill = k }
         }
+        if g.has_skill[S_RISE] != 0 && clip_flags(g.clips, g.clip()) & F_GETUP != 0 { skill = S_RISE }
         if skill < SKILLS {
             g.brain.act(g.skills[skill * WEIGHTS..(skill + 1) * WEIGHTS], g.obs, mut g.action)
         } else if g.sprinting && g.runner.len() >= WEIGHTS {

@@ -56,7 +56,7 @@ function loadGame() {
   roles.view().set(META.roles);
   const handle = wasm.add_game_new(...table.args, ...clips.args, ...weights.args, ...roles.args, 1);
   if (RUN_WEIGHTS) wasm.add_game_runner(handle, ...load(RUN_WEIGHTS).args);
-  ['jump', 'crouch', 'punch', 'kick'].forEach((name, k) => {
+  ['jump', 'crouch', 'punch', 'kick', 'getup'].forEach((name, k) => {
     if (SKILL_WEIGHTS[name]) wasm.add_game_skill(handle, k, ...load(SKILL_WEIGHTS[name]).args);
   });
 
@@ -274,7 +274,7 @@ function start() {
   });
   showDevice(input.device());
   // With a policy for the run, the notice is about the run: it shows for a while after the first one.
-  let toWarn = Boolean(META.runner && META.notice);
+  let toWarn = Boolean(META.notice.startsWith('Ao correr'));
   const warn = (command) => {
     if (!toWarn || command[0] < 1 || command[0] > 2 || command[3] <= 0.5) return;
     toWarn = false;
@@ -283,7 +283,7 @@ function start() {
   };
   if (META.notice) {
     $('notice').textContent = META.notice;
-    $('notice').hidden = Boolean(META.runner);
+    $('notice').hidden = toWarn;
   }
   if (META.progress) {
     $('progress').textContent = META.progress;

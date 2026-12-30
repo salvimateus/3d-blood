@@ -89,6 +89,35 @@ pub fn add_press(table: [f32], clips: [f32], mut state: [f32], mask: [u32], clip
     }
 }
 
+/// Starts the bodies with a time of at least 0 at that time of the clip `clip`.
+@export("add_start")
+pub fn add_start(table: [f32], clips: [f32], mut state: [f32], times: [f32], clip: u32, mut obs: [f32], mut disc: [f32], mut demo: [f32]) {
+    let n = times.len()
+    if state.len() < n * STATE || obs.len() < n * OBS || disc.len() < n * DISC || demo.len() < n * DISC { return }
+    let w = Work.new()
+    let r = Reference.new()
+    for i in 0..n {
+        if times[i] < 0.0 { continue }
+        env_start(mut w, mut r, table, clips, mut state[i * STATE..(i + 1) * STATE], clip.to_u64(), times[i],
+            mut obs[i * OBS..(i + 1) * OBS], mut disc[i * DISC..(i + 1) * DISC], mut demo[i * DISC..(i + 1) * DISC])
+    }
+}
+
+/// Starts the matching get-up for the fallen bodies with a mask.
+@export("add_rise")
+pub fn add_rise(table: [f32], clips: [f32], mut state: [f32], mask: [u32], mut obs: [f32], mut disc: [f32], mut demo: [f32]) {
+    let n = mask.len()
+    if state.len() < n * STATE || obs.len() < n * OBS || disc.len() < n * DISC || demo.len() < n * DISC { return }
+    let w = Work.new()
+    let r = Reference.new()
+    for i in 0..n {
+        if mask[i] == 0 { continue }
+        rise_into(mut r, table, clips, mut state[i * STATE..(i + 1) * STATE])
+        env_observe(mut w, mut r, table, clips, state[i * STATE..(i + 1) * STATE], mut obs[i * OBS..(i + 1) * OBS],
+            mut disc[i * DISC..(i + 1) * DISC], mut demo[i * DISC..(i + 1) * DISC])
+    }
+}
+
 /// Body position error of each environment against its reference.
 @export("add_error")
 pub fn add_error(table: [f32], clips: [f32], state: [f32], mut out: [f32]) {
