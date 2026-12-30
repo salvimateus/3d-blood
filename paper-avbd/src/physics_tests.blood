@@ -1,0 +1,151 @@
+namespace crane
+
+fn scene(method: u32) -> World {
+    let w = World.new()
+    w.method = method
+    w.add_static(v3(0.0, -1.0, 0.0), v3(40.0, 1.0, 40.0), rgb(0x808080), MAT_STONE)
+    w
+}
+
+fn run(mut w: World, steps: u64) {
+    for _ in 0..steps { w.step() }
+}
+
+/// Largest distance that a body moved from its position after it settled, over one more minute.
+fn creep(mut w: World) -> f32 {
+    run(mut w, 600)
+    let settled: Vec<V3> = []
+    for i in 0..w.bodies.len() { settled.push(w.bodies[i].p) }
+    run(mut w, 3600)
+    let worst: f32 = 0.0
+    for i in 0..w.bodies.len() { worst = std.f32.max(worst, w.bodies[i].p.sub(settled[i]).length()) }
+    worst
+}
+
+fn lean(w: World) -> f32 {
+    let worst: f32 = 0.0
+    for i in 1..w.bodies.len() {
+        let b = w.bodies[i]
+        worst = std.f32.max(worst, std.f32.abs(b.p.x - b.home.x) + std.f32.abs(b.p.z - b.home.z))
+    }
+    worst
+}
+
+/// Sum of the joint gaps of a hanging or swinging chain, as a fraction of its length.
+fn stretch(w: World, length: f32) -> f32 {
+    let total: f32 = 0.0
+    for j in 0..w.joints.len() { total += w.joint_gap(j) }
+    total / length
+}
+
+test "a column of 30 blocks stands still for one minute" {
+    let w = scene(0)
+    w.add_column(V3 {}, 0.6, 30)
+    let moved = creep(mut w)
+    let side = lean(w)
+    let top = w.bodies[30].p.y
+    dbg("column creep=$moved lean=$side top=$top")
+    assert(moved < 0.02)
+    assert(side < 0.05)
+    assert(top > 17.0)
+}
+
+test "a tower of 36 bars stands still for one minute" {
+    let w = scene(0)
+    w.add_tower(V3 {}, 12)
+    let moved = creep(mut w)
+    let top = w.bodies[36].p.y
+    dbg("tower creep=$moved top=$top")
+    assert(moved < 0.01)
+    assert(top > 5.6)
+}
+
+test "a hanging chain with a mass ratio of 1000 stretches less than two percent" {
+    let w = scene(0)
+    let length: f32 = 3.0
+    w.add_chain(v3(0.0, 8.0, 0.0), v3(0.0, -1.0, 0.0), 10, length, 600.0, 1000.0, 1)
+    run(mut w, 600)
+    let worst = stretch(w, length)
+    dbg("hanging stretch=${worst * 100.0}%")
+    assert(worst < 0.02)
+}
+
+test "the common solver holds a chain of equal masses, so the comparison is fair" {
+    let w = scene(1)
+    let length: f32 = 3.0
+    // Ten links and an end body of the same mass as one link.
+    w.add_chain(v3(0.0, 8.0, 0.0), v3(0.0, -1.0, 0.0), 10, length, 2.0, 1.0, 1)
+    run(mut w, 600)
+    let worst = stretch(w, length)
+    dbg("common solver, equal masses, stretch=${worst * 100.0}%")
+    assert(worst < 0.02)
+}
+
+test "a swinging chain with a mass ratio of 1000 keeps its links together" {
+    let w = scene(0)
+    let length: f32 = 3.0
+    w.add_chain(v3(0.0, 8.0, 0.0), v3(1.0, 0.0, 0.0), 10, length, 600.0, 1000.0, 1)
+    let worst: f32 = 0.0
+    for _ in 0..600 {
+        w.step()
+        worst = std.f32.max(worst, stretch(w, length))
+    }
+    dbg("swinging stretch=${worst * 100.0}%")
+    assert(worst < 0.08)
+}
+
+test "friction holds a block on a slope below the friction angle and not above it" {
+    for (angle, holds) in [(0.35f32, true), (0.75f32, false)] {
+        let w = scene(0)
+        let turn = quat_axis(v3(0.0, 0.0, 1.0), angle)
+        let slope = w.add_static(v3(0.0, 6.0, 0.0), v3(8.0, 0.2, 2.0), rgb(0x808080), MAT_STONE)
+        w.bodies[slope.to_u64()].q = turn
+        let start = v3(0.0, 6.0, 0.0).add(turn.rotate(v3(0.0, 0.501, 0.0)))
+        let id = w.add_block(start, v3(0.3, 0.3, 0.3), 300.0, rgb(0x808080), MAT_WOOD)
+        w.bodies[id.to_u64()].q = turn
+        // The friction of the pair is 0.69, so the friction angle is 0.6 radians.
+        run(mut w, 120)
+        let moved = w.bodies[id.to_u64()].p.sub(start).length()
+        dbg("slope $angle moved=$moved")
+        assert((moved < 0.1) == holds)
+    }
+}
+
+test "a weld keeps a light load and breaks under a heavy one" {
+    for (mass, breaks) in [(20.0f32, false), (400.0f32, true)] {
+        let w = scene(0)
+        let support = w.add_static(v3(0.0, 4.0, 0.0), v3(0.3, 0.3, 0.3), rgb(0x808080), MAT_STONE)
+        let load = box_body(v3(0.0, 3.4, 0.0), v3(0.3, 0.3, 0.3), mass)
+        let id = w.add(load)
+        w.weld(support, id, 1500.0)
+        run(mut w, 180)
+        assert(w.joints[0].broken == breaks)
+    }
+}
+
+test "a swinging chain and a pile do not gain energy" {
+    let w = scene(0)
+    w.add_chain(v3(0.0, 9.0, 0.0), v3(1.0, 0.0, 0.0), 8, 3.0, 300.0, 1000.0, 1)
+    w.add_column(v3(-2.0, 0.0, 0.0), 0.6, 8)
+    let start = w.energy()
+    let highest: f32 = 0.0
+    for _ in 0..900 {
+        w.step()
+        highest = std.f32.max(highest, w.energy())
+    }
+    dbg("energy start=$start highest=$highest end=${w.energy()}")
+    assert(highest <= start * 1.02)
+    assert(w.energy() < start)
+}
+
+test "the same input gives the same result bit for bit" {
+    let prints: [u64; 2] = [0; 2]
+    for run_index in 0..2 {
+        let w = scene(0)
+        w.add_tower(V3 {}, 6)
+        w.add_chain(v3(-3.0, 4.0, 0.0), v3(1.0, 0.0, 0.0), 8, 2.5, 600.0, 1000.0, 1)
+        run(mut w, 240)
+        prints[run_index] = w.fingerprint()
+    }
+    assert(prints[0] == prints[1])
+}

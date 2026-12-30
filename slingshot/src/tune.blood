@@ -1,0 +1,54 @@
+/// Every parameter of the physics, the materials and the game feel. One mass unit is a tonne, one length unit a metre.
+namespace sling
+
+pub const STEP: f32 = 0.016666667
+pub const GRAVITY: f32 = 12.0
+pub const ITERATIONS: u64 = 8
+
+// AVBD, Eq. 12, 16, 18 and 19.
+pub const ALPHA: f32 = 0.95
+pub const GAMMA: f32 = 0.99
+pub const BETA_LIN: f32 = 100000.0
+pub const BETA_ANG: f32 = 500.0
+pub const K_MIN: f32 = 20.0
+pub const K_MAX: f32 = 2000000.0
+/// Stiffness that the comparison solver (VBD with penalties only) uses for every hard constraint.
+pub const VBD_STIFFNESS: f32 = 4000.0
+
+pub const MARGIN: f32 = 0.004
+/// Tangential error below which a contact keeps its anchors (static friction).
+pub const STICK: f32 = 0.0008
+pub const MAX_SPEED: f32 = 36.0
+pub const MAX_SPIN: f32 = 24.0
+
+// Soft bodies.
+pub const SOFT_MARGIN: f32 = 0.02
+pub const SOFT_REACH: f32 = 0.05
+pub const SOFT_BETA: f32 = 20000.0
+pub const SOFT_K_START: f32 = 40.0
+pub const SOFT_K_MAX: f32 = 20000.0
+/// Bound of a soft contact multiplier, as a multiple of the weight of the heavier side.
+pub const LAMBDA_WEIGHTS: f32 = 30.0
+pub const SOFT_DAMPING: f32 = 0.004
+pub const SOFT_MAX_STEP: f32 = 0.11
+
+// Sleep.
+pub const SLEEP_SPEED: f32 = 0.12
+pub const SLEEP_SPIN: f32 = 0.2
+pub const SLEEP_STEPS: u32 = 45
+/// Speed of a body that wakes the bodies that it touches.
+pub const WAKE_SPEED: f32 = 0.35
+
+pub const MAX_BODIES: u64 = 1100
+pub const SETTLE_STEPS: u32 = 200
+
+// The slingshot.
+pub const SLING_X: f32 = -14.0
+pub const CAMERA_YAW: f32 = -0.3
+pub const CAMERA_PITCH: f32 = 0.17
+/// Seconds of the first look at the castle.
+pub const INTRO: f32 = 4.0
+pub const SLING_Y: f32 = 5.2
+pub const MAX_PULL: f32 = 3.2
+pub const MAX_LAUNCH: f32 = 33.0
+pub const MIN_LAUNCH: f32 = 9.0

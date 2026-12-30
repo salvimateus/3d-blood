@@ -1,0 +1,136 @@
+/// Fixed experiments that compare AVBD with XPBD at the same number of substeps and iterations.
+namespace jelly
+
+fn bench_world(method: u32, iterations: u32) -> World {
+    let w = World.new(0.25, 0.12)
+    w.method = method
+    w.iterations = iterations.to_u64()
+    w
+}
+
+/// Converged error: RMS distance to the solution of one implicit Euler step of a squashed sphere in free space.
+/// The reference is Newton by vertex with 1500 iterations.
+fn convergence(method: u32, iterations: u32, stiffness: f32, mut out: [f32]) {
+    let reference = squashed(0, 1500, stiffness)
+    reference.substep(FRAME * 0.5)
+    let start = squashed(method, 0, stiffness)
+    start.substep(FRAME * 0.5)
+    let run = squashed(method, iterations, stiffness)
+    run.substep(FRAME * 0.5)
+    let error: f32 = 0.0
+    let initial: f32 = 0.0
+    for i in 0..run.mass.len() {
+        let target = load3(reference.x, i)
+        let a = load3(run.x, i).sub(target)
+        let b = load3(start.x, i).sub(target)
+        error += a.dot(a)
+        initial += b.dot(b)
+    }
+    out[0] = std.f32.sqrt(error / run.mass.len().to_f32())
+    out[1] = std.f32.sqrt(error / initial)
+}
+
+fn squashed(method: u32, iterations: u32, stiffness: f32) -> World {
+    let w = bench_world(method, iterations)
+    w.iterations = iterations.to_u64()
+    let _ = w.add(SHAPE_SPHERE, v3(0.0, 2.0, 0.0), 0.0, 55.0, 260.0)
+    w.stiffness = stiffness
+    w.gravity = 0.0
+    w.damping = 0.0
+    w.drag_factor = 1.0
+    for i in 0..w.mass.len() {
+        let p = load3(w.x, i)
+        store3(mut w.x, i, v3(p.x * 1.15, 2.0 + (p.y - 2.0) * 0.82, p.z * 1.05))
+    }
+    w
+}
+
+/// Deepest point of a jelly vertex inside the block.
+fn penetration(w: World) -> f32 {
+    let back = w.block.q.conj()
+    let half = w.block.half
+    let worst: f32 = 0.0
+    for i in 0..w.mass.len() {
+        let p = back.rotate(load3(w.x, i).sub(w.block.p))
+        let depth = std.f32.min(std.f32.min(half.x - std.f32.abs(p.x), half.y - std.f32.abs(p.y)), half.z - std.f32.abs(p.z))
+        worst = std.f32.max(worst, depth)
+    }
+    worst
+}
+
+/// A block of a given mass set down on the big soft cube. `out`: bottom of the block, penetration, smallest
+/// relative element volume, finite, block mass over body mass.
+fn heavy_block(method: u32, iterations: u32, mass: f32, stiffness: f32, frames: u32, mut out: [f32]) {
+    let w = bench_world(method, iterations)
+    let _ = w.add(SHAPE_CUBE, v3(0.0, 0.03, 0.0), 0.0, 32.0, 170.0)
+    w.stiffness = stiffness
+    let half = v3(0.34, 0.26, 0.34)
+    w.add_block(v3(0.0, 1.42, 0.0), half, mass / (8.0 * half.x * half.y * half.z))
+    let bottom: f32 = 0.0
+    let deepest: f32 = 0.0
+    let worst: f32 = 1.0
+    let samples: f32 = 0.0
+    for f in 0..frames {
+        w.frame()
+        if f * 3 >= frames * 2 {
+            bottom += w.block.p.y - w.block.q.rotate(v3(0.0, half.y, 0.0)).y
+            deepest = std.f32.max(deepest, penetration(w))
+            worst = std.f32.min(worst, w.worst_volume())
+            samples += 1.0
+        }
+    }
+    out[0] = bottom / samples
+    out[1] = deepest
+    out[2] = worst
+    out[3] = if w.all_finite() { 1.0 } else { 0.0 }
+    out[4] = mass / w.bodies[0].mass
+}
+
+/// The almost rigid cube on the very soft one, `ratio` times stiffer. `out`: height of the top cube, how much it
+/// sank into the lower one, smallest relative volume, finite.
+fn stacked(method: u32, iterations: u32, ratio: f32, frames: u32, ramp: bool, mut out: [f32]) {
+    let w = bench_world(method, iterations)
+    w.ramp = ramp
+    let _ = w.add(SHAPE_CUBE, v3(0.0, 0.03, 0.0), 0.0, 32.0, 170.0)
+    let _ = w.add(SHAPE_SMALL_CUBE, v3(0.0, 1.16, 0.0), 0.0, 32.0 * ratio, 90.0 * ratio)
+    let height: f32 = 0.0
+    let shape: f32 = 1.0
+    let samples: f32 = 0.0
+    for f in 0..frames {
+        w.frame()
+        if f * 3 >= frames * 2 {
+            height += w.center(1).y
+            samples += 1.0
+        }
+    }
+    // Stretch of the upper cube: its height over its rest height.
+    let body = w.bodies[1]
+    w.body_bounds()
+    shape = (w.bodies[1].high.y - w.bodies[1].low.y) / 0.68
+    out[0] = height / samples
+    out[1] = shape
+    out[2] = w.worst_volume()
+    out[3] = if w.all_finite() && body.mass > 0.0 { 1.0 } else { 0.0 }
+}
+
+/// One frame batch of the opening scene, for timing.
+fn timing(method: u32, iterations: u32, cell: f32, frames: u32, mut out: [f32]) {
+    let w = World.new(cell, 0.12)
+    w.set_table()
+    w.method = method
+    w.iterations = iterations.to_u64()
+    for _f in 0..frames { w.frame() }
+    out[0] = w.tet_count().to_f32()
+    out[1] = w.vertex_count().to_f32()
+    out[2] = if w.all_finite() { 1.0 } else { 0.0 }
+    out[3] = w.worst_volume()
+}
+
+@export("jelly_bench")
+pub fn jelly_bench(kind: u32, method: u32, iterations: u32, value: f32, stiffness: f32, frames: u32, mut out: [f32]) {
+    if out.len() < 8 { return }
+    if kind == 0 { convergence(method, iterations, stiffness, mut out) }
+    if kind == 1 { heavy_block(method, iterations, value, stiffness, frames, mut out) }
+    if kind == 2 { stacked(method, iterations, value, frames, stiffness > 0.5, mut out) }
+    if kind == 3 { timing(method, iterations, value, frames, mut out) }
+}

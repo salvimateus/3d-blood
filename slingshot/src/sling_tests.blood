@@ -1,0 +1,126 @@
+namespace sling
+
+fn run(mut w: World, steps: u32) {
+    for _ in 0..steps { w.step() }
+}
+
+/// Largest distance that a body or a jelly vertex moved from a saved state.
+fn drift(w: World, x: [f32]) -> f32 {
+    let worst: f32 = 0.0
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.active && b.mass > 0.0 { worst = std.f32.max(worst, b.p.sub(b.home).length()) }
+    }
+    for i in 0..x.len() / 3 { worst = std.f32.max(worst, load3(w.x, i).sub(load3(x, i)).length()) }
+    worst
+}
+
+fn shoot(mut g: Game, px: f32, py: f32, ability_at: u32, steps: u32) {
+    g.launch(Controls { px, py, launch: true })
+    for n in 0..steps {
+        if ability_at > 0 && n == ability_at { g.use_ability() }
+        g.tick()
+        g.events.clear()
+    }
+}
+
+/// A free box far above the floor, with a speed and a spin.
+fn flying(material: u32) -> World {
+    let w = World.new()
+    let body = box_body(v3(0.0, 40.0, 0.0), v3(0.2, 1.2, 0.8), material)
+    body.v = v3(7.0, -2.0, 3.0)
+    body.w = v3(1.0, 2.0, -3.0)
+    body.q = quat_axis(v3(0.6, 0.0, 0.8), 0.7)
+    let _ = w.add(move body)
+    w
+}
+
+test "a split keeps the mass and the momentum" {
+    for material in [MAT_GLASS, MAT_WOOD, MAT_ICE, MAT_STONE] {
+        let w = flying(material)
+        let before = w.momentum()
+        let mass = w.bodies[0].mass
+        assert(w.split(0))
+        let total: f32 = 0.0
+        for i in 0..w.bodies.len() {
+            if w.bodies[i].active { total += w.bodies[i].mass }
+        }
+        assert(std.f32.abs(total - mass) < mass * 0.001)
+        assert(w.momentum().sub(before).length() < before.length() * 0.001)
+    }
+}
+
+test "a broken weld adds no momentum" {
+    let w = World.new()
+    let a = w.add(box_body(v3(0.0, 40.0, 0.0), v3(0.5, 0.5, 0.5), MAT_METAL))
+    let b = w.add(box_body(v3(1.0, 40.0, 0.0), v3(0.5, 0.5, 0.5), MAT_METAL))
+    let _ = w.join(JOINT_WELD, a, b, v3(0.5, 40.0, 0.0), 0.5)
+    w.sleeping = false
+    w.bodies[0].v = v3(-9.0, 0.0, 0.0)
+    w.bodies[1].v = v3(9.0, 0.0, 0.0)
+    run(mut w, 30)
+    assert(w.joints[0].broken)
+    // The solver sweeps one body after the other, so a hard weld keeps the momentum only nearly.
+    let p = w.momentum()
+    let each = w.bodies[0].mass * 9.0
+    assert(std.f32.abs(p.x) < each * 0.05)
+    assert(std.f32.abs(p.z) < each * 0.05)
+}
+
+test "no critter goes through a wall at full speed" {
+    for thickness in [0.07f32, 0.11, 0.3] {
+        let w = World.new()
+        let _ = w.add(static_box(v3(0.0, -1.0, 0.0), v3(50.0, 1.0, 50.0)))
+        let _ = w.add(static_box(v3(6.0, 3.0, 0.0), v3(thickness, 3.0, 3.0)))
+        let shot = ball_body(v3(-6.0, 3.0, 0.0), 0.46, MAT_CRITTER, 2.6)
+        shot.kind = KIND_SHOT
+        shot.v = v3(MAX_SPEED, 0.0, 0.0)
+        shot.pv = shot.v
+        let id = w.add(move shot)
+        for _ in 0..90 {
+            w.step()
+            assert(w.bodies[id.to_u64()].p.x < 6.0)
+        }
+    }
+}
+
+test "a heavy block rests on jelly" {
+    let w = World.new()
+    let _ = w.add(static_box(v3(0.0, -1.0, 0.0), v3(50.0, 1.0, 50.0)))
+    let _ = w.add_jelly(v3(0.0, 0.6, 0.0), v3(1.2, 0.6, 1.2), 3, 2, 3, 0.2, 120.0, v3(1.0, 0.0, 0.0))
+    let block = w.add(box_body(v3(0.0, 1.9, 0.0), v3(0.7, 0.6, 0.7), MAT_STONE))
+    run(mut w, 600)
+    let y = w.bodies[block.to_u64()].p.y
+    assert(w.all_finite())
+    assert(y > 1.2)
+    assert(y < 1.85)
+    assert(w.bodies[block.to_u64()].v.length() < 0.05)
+}
+
+test "the castle rests for sixty seconds" {
+    let w = build(LEVEL_FORTRESS)
+    w.settle()
+    let x = w.x.clone()
+    run(mut w, 3600)
+    assert(w.all_finite())
+    assert(drift(w, x.view_of()) < 0.01)
+}
+
+test "the same shot gives the same result" {
+    let g = Game.new(LEVEL_JELLY, 0)
+    shoot(mut g, -0.8, -0.05, 40, 240)
+    let first = g.world.fingerprint()
+    g.restart()
+    shoot(mut g, -0.8, -0.05, 40, 240)
+    assert(g.world.fingerprint() == first)
+}
+
+test "twenty wild shots leave no broken number" {
+    let g = Game.new(LEVEL_FREE, 0)
+    for n in 0..20 {
+        let turn = n.to_u32().to_f32()
+        g.queue = [(n % 6).to_u32()]
+        shoot(mut g, -0.55 - 0.45 * std.f32.abs(std.f32.sin(turn * 1.7)), -0.6 * std.f32.abs(std.f32.sin(turn * 2.9)) + 0.05, 20 + (n % 5).to_u32() * 9, 100)
+        assert(g.world.all_finite())
+    }
+}

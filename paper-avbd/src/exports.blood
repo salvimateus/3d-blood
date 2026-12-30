@@ -1,0 +1,175 @@
+/// The boundary with the browser and with the measurement script.
+namespace crane
+
+// Input of one frame.
+const I_DT: u64 = 0
+const I_STEER: u64 = 1
+const I_THROTTLE: u64 = 2
+const I_BRAKE: u64 = 3
+const I_ARM_X: u64 = 4
+const I_ARM_Y: u64 = 5
+const I_MOUSE_X: u64 = 6
+const I_MOUSE_Y: u64 = 7
+const I_REEL: u64 = 8
+const I_WHEEL: u64 = 9
+const I_MAGNET: u64 = 10
+const I_TOOL: u64 = 11
+const I_RESTART: u64 = 12
+/// Stage to load plus one; zero keeps the current one.
+const I_LEVEL: u64 = 13
+const I_METHOD: u64 = 14
+const I_SPAWN: u64 = 15
+const I_ORBIT: u64 = 16
+const I_ASPECT: u64 = 17
+/// Iterations of the laboratory; the stages of the game keep ITERATIONS.
+const I_ITERATIONS: u64 = 19
+
+/// Plain VBD exists only in the laboratory.
+fn solver(level: u32, method: f32) -> u32 {
+    let m = method.to_u64().to_u32()
+    if m == 2 && level < SCENE_PENDULUM { 0 } else { m }
+}
+
+fn Game.frame(mut g: Game, input: [f32]) -> f32 {
+    if input[I_MAGNET] > 0.5 { g.use_magnet() }
+    if input[I_TOOL] > 0.5 { g.switch_tool() }
+    if input[I_SPAWN] > 0.5 { g.spawn(input[I_SPAWN].to_u64().to_u32()) }
+    g.orbit += input[I_ORBIT]
+    let scale: f32 = 1.0
+    if g.slow > 0.0 {
+        g.slow -= std.f32.clamp(input[I_DT], 0.0, 0.1)
+        scale = 0.3
+    }
+    g.pending += std.f32.clamp(input[I_DT], 0.0, 0.1) * scale
+    let steps: u64 = 0
+    // The mouse and the wheel are distances: they apply to the first step only.
+    let mouse_x = input[I_MOUSE_X]
+    let mouse_y = input[I_MOUSE_Y]
+    let wheel = input[I_WHEEL]
+    while g.pending >= STEP && steps < 3 {
+        g.tick(Controls {
+            steer: input[I_STEER],
+            throttle: input[I_THROTTLE],
+            brake: input[I_BRAKE] > 0.5,
+            yaw: input[I_ARM_X] * 1.7 * STEP + mouse_x,
+            pitch: input[I_ARM_Y] * 0.9 * STEP + mouse_y,
+            reel: input[I_REEL] * 1.8 * STEP + wheel
+        })
+        mouse_x = 0.0
+        mouse_y = 0.0
+        wheel = 0.0
+        g.pending -= STEP
+        steps += 1
+    }
+    // A slow machine drops time and does not spiral.
+    if g.pending >= STEP { g.pending = 0.0 }
+    g.aim(std.f32.clamp(input[I_DT], 0.0, 0.1))
+    g.pending / STEP
+}
+
+@export("crane_new")
+pub fn crane_new(level: u32, method: u32) -> u64 {
+    match std.hot.try_box_new(new_game(level, method)) {
+        .Ok(handle) => handle,
+        .Err(_) => 0
+    }
+}
+
+/// `out` holds the instances of the four meshes, one quarter each.
+/// `events`: kind, strength, material and pan of each. `hud`: see the names in main.js.
+@export("crane_frame")
+pub fn crane_frame(handle: u64, input: [f32], mut out: [f32], mut particles: [f32], mut u: [f32], mut counts: [u32], mut events: [f32], mut hud: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0 }
+    if input[I_RESTART] > 0.5 || input[I_LEVEL] > 0.5 {
+        let level: u32 = if input[I_LEVEL] > 0.5 { input[I_LEVEL].to_u64().to_u32() - 1 } else { g.level }
+        let orbit = g.orbit
+        g = new_game(level, solver(level, input[I_METHOD]))
+        g.orbit = orbit
+    } else if solver(g.level, input[I_METHOD]) != g.world.method {
+        // A change of solver restarts the stage, so both start from the same state.
+        g = new_game(g.level, solver(g.level, input[I_METHOD]))
+    }
+    if g.lab() && input[I_ITERATIONS] > 0.5 { g.world.iterations = input[I_ITERATIONS].to_u64() }
+    let alpha = g.frame(input)
+    g.draw(alpha, input[I_ASPECT], mut out, mut particles, mut u, mut counts)
+
+    let count: u64 = 0
+    for i in 0..g.events.len() {
+        if (count + 1) * 4 > events.len() { break }
+        let e = g.events[i]
+        events[count * 4] = e.kind.to_f32()
+        events[count * 4 + 1] = e.strength
+        events[count * 4 + 2] = e.material.to_f32()
+        events[count * 4 + 3] = e.pan
+        count += 1
+    }
+    g.events.clear()
+    counts[5] = count.to_u32()
+
+    hud[0] = g.level.to_f32()
+    hud[9] = g.world.bodies.len().to_u32().to_f32()
+    hud[10] = g.world.stats.contacts.to_u32().to_f32()
+    hud[12] = g.world.method.to_f32()
+    hud[14] = g.time
+    if g.lab() {
+        let (a, b) = g.world.judge(g.level)
+        hud[22] = a
+        hud[23] = b
+        let _ = std.hot.try_box_put<Game>(handle, g)
+        return 1
+    }
+
+    let chassis = g.world.bodies[g.truck.chassis.to_u64()]
+    hud[1] = g.hits.to_f32()
+    hud[2] = g.fallen.to_f32()
+    hud[3] = g.targets.to_f32()
+    hud[4] = g.stars.to_f32()
+    hud[5] = g.truck.tool.to_f32()
+    let attached: bool = if g.truck.tool == TOOL_CLAW { g.truck.grab != NONE } else { g.world.joints[g.truck.ball_joint.to_u64()].active }
+    hud[6] = if attached { 1.0 } else { 0.0 }
+    hud[7] = g.truck.length
+    hud[8] = chassis.v.length() * 3.6
+    hud[11] = g.stretch * 100.0
+    hud[13] = if g.flipped > 2.0 { 1.0 } else { 0.0 }
+    hud[15] = chassis.p.x
+    hud[16] = chassis.p.y
+    hud[17] = chassis.p.z
+    let ball = g.world.bodies[g.truck.ball.to_u64()]
+    hud[18] = ball.p.x
+    hud[19] = ball.p.y
+    hud[20] = ball.p.z
+    hud[21] = g.broken.to_u32().to_f32()
+    // The fields of a laboratory scene hold the outriggers and the tilt in a stage.
+    hud[22] = g.truck.deploy
+    hud[23] = std.f32.acos(std.f32.clamp(chassis.q.rotate(v3(0.0, 1.0, 0.0)).y, -1.0, 1.0)) * 57.29578
+    let _ = std.hot.try_box_put<Game>(handle, g)
+    1
+}
+
+/// Unit meshes; returns the number of floats written to `vertices`.
+@export("crane_meshes")
+pub fn crane_meshes(mut vertices: [f32], mut indices: [u32], mut ranges: [u32]) -> u32 {
+    build_meshes(mut vertices, mut indices, mut ranges)
+}
+
+@export("crane_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let input: [f32; 20] = [0.0; 20]
+        let out: [f32; 56] = [0.0; 56]
+        let small: [f32; 48] = [0.0; 48]
+        let counts: [u32; 8] = [0; 8]
+        let events: [f32; 4] = [0.0; 4]
+        let handle = crane_new(connect, connect)
+        let indices: [u32; 8] = [0; 8]
+        let ranges: [u32; 8] = [0; 8]
+        let particles: [f32; 48] = [0.0; 48]
+        let camera: [f32; 40] = [0.0; 40]
+        let hud: [f32; 24] = [0.0; 24]
+        let done = crane_frame(handle, input, mut out, mut particles, mut camera, mut counts, mut events, mut hud)
+        let lab = lab_new(connect, connect, connect, connect)
+        lab_run(lab, connect, connect, mut small)
+        return done + crane_meshes(mut small, mut indices, mut ranges)
+    }
+    0
+}

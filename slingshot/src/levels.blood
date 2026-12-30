@@ -1,0 +1,482 @@
+/// The stages: two lessons, the monster castle and the free mode. Everything is stacked from the floor up.
+namespace sling
+
+pub const LEVEL_WOOD: u32 = 0
+pub const LEVEL_JELLY: u32 = 1
+pub const LEVEL_FORTRESS: u32 = 2
+pub const LEVEL_FREE: u32 = 3
+
+pub const MESH_BOX: u32 = 0
+pub const MESH_SPHERE: u32 = 1
+pub const MESH_BARREL: u32 = 2
+pub const MESH_TIRE: u32 = 3
+pub const MESH_TANK: u32 = 4
+
+/// Groups whose own bodies do not collide with each other.
+const GROUP_CHAIN: u32 = 1
+const GROUP_BRIDGE: u32 = 3
+
+pub fn rgb(hex: u32) -> V3 {
+    v3(((hex >> 16) & 255).to_f32() / 255.0, ((hex >> 8) & 255).to_f32() / 255.0, (hex & 255).to_f32() / 255.0)
+}
+
+/// A colour of the material, varied a little from one block to the next.
+@overflow(wrap)
+fn tint(material: u32, seed: u64) -> V3 {
+    let base = if material == MAT_STONE { rgb(0x9a9188) } else if material == MAT_BRICK { rgb(0xb4553a) } else if material == MAT_WOOD { rgb(0xc58a4a) } else if material == MAT_GLASS { rgb(0x9fd8e8) } else if material == MAT_ICE { rgb(0xcfeaff) } else if material == MAT_METAL { rgb(0x66717f) } else if material == MAT_RUBBER { rgb(0x2a2a2e) } else if material == MAT_CRATE { rgb(0xc9362b) } else if material == MAT_ROPE { rgb(0x5b554d) } else { rgb(0x777777) }
+    let h = (seed * 2654435761 + 977) % 1000
+    base.scale(0.84 + h.to_u32().to_f32() * 0.00032)
+}
+
+fn World.block(mut w: World, x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32, material: u32) -> u32 {
+    let body = box_body(v3(x, y, z), v3(hx, hy, hz), material)
+    body.color = tint(material, w.bodies.len())
+    w.add(move body)
+}
+
+/// A light block of a large building: stone that is hollow, so that a critter can move it.
+fn World.ashlar(mut w: World, x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32, material: u32) -> u32 {
+    let id = w.block(x, y, z, hx, hy, hz, material)
+    let i = id.to_u64()
+    let body = w.bodies[i]
+    let lighter = box_with_mass(body.p, body.half, material, body.mass * 0.55)
+    lighter.color = body.color
+    lighter.home = body.home
+    lighter.p0 = body.p0
+    w.bodies[i] = lighter
+    id
+}
+
+fn World.prop(mut w: World, x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32) -> u32 {
+    let body = static_box(v3(x, y, z), v3(hx, hy, hz))
+    body.color = rgb(0x6d5138)
+    w.add(move body)
+}
+
+/// A smug vegetable: tomato, onion, broccoli or pepper.
+fn World.veg(mut w: World, x: f32, y: f32, z: f32) {
+    let variant = (w.bodies.len() % 4).to_u32()
+    let body = ball_body(v3(x, y + 0.45, z), 0.45, MAT_VEG, 0.28)
+    body.kind = KIND_TARGET
+    body.variant = variant
+    body.friction = 0.9
+    body.color = if variant == 0 { rgb(0xe0402f) } else if variant == 1 { rgb(0x9a4fa8) } else if variant == 2 { rgb(0x4f9a3a) } else { rgb(0xf0a020) }
+    let _ = w.add(move body)
+}
+
+/// A small robot with a box body.
+fn World.robot(mut w: World, x: f32, y: f32, z: f32) {
+    let body = box_body(v3(x, y + 0.45, z), v3(0.36, 0.45, 0.36), MAT_ROBOT)
+    body.kind = KIND_TARGET
+    body.variant = 4
+    body.color = rgb(0x9fb4c2)
+    let _ = w.add(move body)
+}
+
+fn World.crate(mut w: World, x: f32, y: f32, z: f32) {
+    let _ = w.block(x, y + 0.4, z, 0.4, 0.4, 0.4, MAT_CRATE)
+}
+
+fn World.barrel(mut w: World, x: f32, y: f32, z: f32) {
+    let body = barrel_body(v3(x, y, z), 0.45, 0.62, MAT_WOOD)
+    body.color = tint(MAT_WOOD, w.bodies.len()).scale(0.85)
+    let _ = w.add(move body)
+}
+
+/// A wall of bricks in running bond, along z.
+fn World.wall(mut w: World, x: f32, y: f32, z: f32, columns: u64, rows: u64, material: u32) {
+    let half = v3(0.3, 0.25, 0.5)
+    for r in 0..rows {
+        let shift: f32 = if r % 2 == 1 { 0.2 } else { -0.2 }
+        for c in 0..columns {
+            let offset = shift + c.to_u32().to_f32() * 1.004 - (columns - 1).to_u32().to_f32() * 0.502
+            let _ = w.block(x, y + half.y + r.to_u32().to_f32() * 0.502, z + offset, half.x, half.y, half.z, material)
+        }
+    }
+}
+
+/// Four posts and a floor on top; returns the height of the floor.
+fn World.story(mut w: World, x: f32, y: f32, z: f32, hx: f32, hz: f32, height: f32, posts: u32, slab: u32) -> f32 {
+    for sx in [-1.0f32, 1.0] {
+        for sz in [-1.0f32, 1.0] {
+            let _ = w.block(x + sx * (hx - 0.22), y + height * 0.5, z + sz * (hz - 0.22), 0.18, height * 0.5, 0.18, posts)
+        }
+    }
+    let _ = w.block(x, y + height + 0.152, z, hx, 0.15, hz, slab)
+    y + height + 0.304
+}
+
+/// Panes of glass that stand between the posts, on the faces along x.
+fn World.panes(mut w: World, x: f32, y: f32, z: f32, hx: f32, hz: f32, height: f32) {
+    let _ = w.block(x - hx + 0.24, y + height * 0.49, z, 0.11, height * 0.49, hz - 0.46, MAT_GLASS)
+    let _ = w.block(x + hx - 0.24, y + height * 0.49, z, 0.11, height * 0.49, hz - 0.46, MAT_GLASS)
+}
+
+/// One course of a square tower: the blocks on the edge of an n by n grid. `door` leaves the face to the sling open.
+fn World.ring(mut w: World, x: f32, y: f32, z: f32, n: u64, s: f32, h: f32, material: u32, door: bool) -> f32 {
+    let start = -(n - 1).to_u32().to_f32() * s * 0.5
+    for i in 0..n {
+        for k in 0..n {
+            if i > 0 && i < n - 1 && k > 0 && k < n - 1 { continue }
+            if door && i == 0 && k == n / 2 { continue }
+            let _ = w.ashlar(x + start + i.to_u32().to_f32() * s, y + h * 0.5 + 0.001, z + start + k.to_u32().to_f32() * s, s * 0.5 - 0.004, h * 0.5, s * 0.5 - 0.004, material)
+        }
+    }
+    y + h + 0.001
+}
+
+/// A floor of `parts` beams along x over a square of side `side`.
+fn World.floor(mut w: World, x: f32, y: f32, z: f32, side: f32, parts: u64, material: u32) -> f32 {
+    let width = side / parts.to_u32().to_f32()
+    for i in 0..parts {
+        let at = x - side * 0.5 + (i.to_u32().to_f32() + 0.5) * width
+        let _ = w.ashlar(at, y + 0.181, z, width * 0.5 - 0.004, 0.18, side * 0.5, material)
+    }
+    y + 0.362
+}
+
+/// Teeth on the corners of a terrace of side `side`.
+fn World.merlons(mut w: World, x: f32, y: f32, z: f32, side: f32, material: u32) {
+    for sx in [-1.0f32, 1.0] {
+        for sz in [-1.0f32, 1.0] {
+            let _ = w.ashlar(x + sx * (side * 0.5 - 0.24), y + 0.301, z + sz * (side * 0.5 - 0.24), 0.23, 0.3, 0.23, material)
+        }
+    }
+}
+
+fn cells(h: f32) -> u64 { std.num.max(std.f32.round(h * 2.0 / 0.8).to_u64(), 2) }
+
+/// A jelly box that stands on `y`; returns the height of its top.
+fn World.jelly(mut w: World, x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32, mu: f32, color: u32) -> f32 {
+    let _ = w.add_jelly(v3(x, y + hy, z), v3(hx, hy, hz), cells(hx), cells(hy), cells(hz), 0.2, mu, rgb(color))
+    y + hy * 2.0 + 0.002
+}
+
+/// A hanging chain from a fixed point, with an optional heavy ball at its end.
+fn World.chain(mut w: World, x: f32, top: f32, z: f32, links: u64, ball: f32) -> u32 {
+    let above = NONE
+    let at = top
+    for i in 0..links {
+        let link = ball_body(v3(x, at - 0.22, z), 0.17, MAT_ROPE, 0.08)
+        link.color = rgb(0x4c4f55)
+        link.group = GROUP_CHAIN
+        let id = w.add(move link)
+        let joint = w.join(JOINT_BALL, above, id, v3(x, at, z), 0.0)
+        w.joints[joint.to_u64()].seen = true
+        above = id
+        at -= 0.44
+    }
+    if ball > 0.0 {
+        let radius: f32 = 0.9
+        let head = ball_body(v3(x, at - radius, z), radius, MAT_METAL, ball)
+        head.color = rgb(0x39404c)
+        let id = w.add(move head)
+        let joint = w.join(JOINT_BALL, above, id, v3(x, at, z), 0.0)
+        w.joints[joint.to_u64()].seen = true
+        above = id
+    }
+    above
+}
+
+/// Chain mail that hangs from a body, or from the air when it is NONE.
+fn World.curtain(mut w: World, holder: u32, x: f32, top: f32, z: f32, columns: u64, rows: u64) {
+    let step: f32 = 0.5
+    let ids: Vec<u32> = []
+    for r in 0..rows {
+        for c in 0..columns {
+            let cz = z + (c.to_u32().to_f32() - (columns - 1).to_u32().to_f32() * 0.5) * step
+            let y = top - r.to_u32().to_f32() * step - 0.25
+            let link = ball_body(v3(x, y, cz), 0.21, MAT_METAL, 0.025)
+            link.color = rgb(0x8c96a3)
+            link.group = GROUP_CHAIN
+            let id = w.add(move link)
+            ids.push(id)
+            if r == 0 {
+                let joint = w.join(JOINT_BALL, holder, id, v3(x, y + 0.25, cz), 0.0)
+                w.joints[joint.to_u64()].seen = true
+            } else {
+                let joint = w.join(JOINT_BALL, ids[(r - 1) * columns + c], id, v3(x, y + step * 0.5, cz), 40.0)
+                w.joints[joint.to_u64()].seen = true
+            }
+        }
+    }
+}
+
+/// A rope bridge of planks along x, from the body `left` to the body `right`, which may sit at different heights.
+fn World.bridge(mut w: World, from: f32, y0: f32, to: f32, y1: f32, z: f32, left: u32, right: u32) {
+    let count = std.f32.round((to - from) / 0.62).to_u64()
+    let width = (to - from) / count.to_u32().to_f32()
+    let previous = left
+    let low = y0
+    for i in 0..count {
+        let edge = from + i.to_u32().to_f32() * width
+        // A rope that hangs: a flat one would need an endless tension.
+        let f = (i + 1).to_u32().to_f32() / count.to_u32().to_f32()
+        let high = y0 + (y1 - y0) * f - 1.6 * f * (1.0 - f)
+        let plank = box_body(v3(edge + width * 0.5, (low + high) * 0.5, z), v3(width * 0.45, 0.08, 0.7), MAT_WOOD)
+        plank.color = tint(MAT_WOOD, w.bodies.len())
+        plank.group = GROUP_BRIDGE
+        let id = w.add(move plank)
+        for side in [-0.6f32, 0.6] {
+            let joint = w.join(JOINT_BALL, previous, id, v3(edge, low, z + side), 140.0)
+            w.joints[joint.to_u64()].seen = true
+        }
+        previous = id
+        low = high
+    }
+    for side in [-0.6f32, 0.6] {
+        let joint = w.join(JOINT_BALL, previous, right, v3(to, y1, z + side), 140.0)
+        w.joints[joint.to_u64()].seen = true
+    }
+}
+
+fn World.dominoes(mut w: World, x: f32, y: f32, z: f32, count: u64) {
+    for i in 0..count {
+        let id = w.block(x + i.to_u32().to_f32() * 0.66, y + 0.6, z, 0.11, 0.6, 0.36, MAT_WOOD)
+        w.bodies[id.to_u64()].color = if i % 2 == 0 { rgb(0xf2ead8) } else { rgb(0x33323a) }
+    }
+}
+
+fn World.tires(mut w: World, x: f32, y: f32, z: f32, count: u64) {
+    for i in 0..count {
+        let id = w.block(x, y + 0.22 + i.to_u32().to_f32() * 0.442, z, 0.55, 0.22, 0.55, MAT_RUBBER)
+        w.bodies[id.to_u64()].mesh = MESH_TIRE
+    }
+}
+
+fn World.water_tower(mut w: World, x: f32, z: f32) {
+    let y: f32 = 0.0
+    y = w.story(x, y, z, 1.4, 1.4, 2.4, MAT_WOOD, MAT_WOOD)
+    y = w.story(x, y, z, 1.3, 1.3, 2.2, MAT_WOOD, MAT_METAL)
+    let tank = box_with_mass(v3(x, y + 1.25, z), v3(1.1, 1.25, 1.1), MAT_METAL, 6.0)
+    tank.mesh = MESH_TANK
+    tank.color = rgb(0x3f8f9a)
+    let _ = w.add(move tank)
+    w.veg(x, y + 2.5, z)
+}
+
+fn lesson_wood(mut w: World) {
+    let y = w.story(5.0, 0.0, 0.0, 1.5, 1.3, 1.8, MAT_WOOD, MAT_WOOD)
+    w.panes(5.0, 0.0, 0.0, 1.5, 1.3, 1.8)
+    w.veg(5.0, 0.0, 0.0)
+    let top = w.story(5.0, y, 0.0, 1.3, 1.1, 1.5, MAT_WOOD, MAT_WOOD)
+    w.panes(5.0, y, 0.0, 1.3, 1.1, 1.5)
+    w.robot(5.0, y, 0.0)
+    w.veg(5.0, top, 0.0)
+    let side = w.story(9.0, 0.0, 0.0, 1.2, 1.0, 1.6, MAT_GLASS, MAT_WOOD)
+    w.veg(9.0, side, 0.0)
+    w.wall(11.5, 0.0, 0.0, 4, 3, MAT_BRICK)
+}
+
+fn lesson_jelly(mut w: World) {
+    let pad = w.jelly(4.5, 0.0, 0.0, 1.4, 0.55, 1.2, 70.0, 0xff4f7a)
+    let y = w.story(4.5, pad, 0.0, 1.5, 1.2, 1.5, MAT_WOOD, MAT_WOOD)
+    w.veg(4.5, y, 0.0)
+    let _ = w.chain(8.0, 8.0, 0.0, 8, 3.5)
+    let _ = w.prop(8.0, 8.2, 0.0, 0.4, 0.2, 0.4)
+    let _ = w.prop(8.0, 4.1, -2.6, 0.2, 4.1, 0.2)
+    let _ = w.prop(8.0, 8.2, -1.4, 0.2, 0.2, 1.2)
+    let top = w.story(11.0, 0.0, 0.0, 1.3, 1.1, 1.4, MAT_WOOD, MAT_WOOD)
+    let soft = w.jelly(11.0, top, 0.0, 0.9, 0.8, 0.9, 45.0, 0x46d17a)
+    w.veg(11.0, soft, 0.0)
+    w.veg(11.0, 0.0, 0.0)
+    w.curtain(NONE, 1.5, 4.6, 0.0, 6, 5)
+    let _ = w.prop(1.5, 4.75, 0.0, 0.12, 0.1, 1.7)
+}
+
+/// A square gate tower of seven courses; returns the height of its roof.
+fn World.gate_tower(mut w: World, x: f32, z: f32) -> f32 {
+    let y: f32 = 0.0
+    for course in 0..6 { y = w.ring(x, y, z, 2, 1.15, 0.8, if course % 3 == 2 { MAT_BRICK } else { MAT_STONE }, false) }
+    y = w.floor(x, y, z, 2.3, 2, MAT_WOOD)
+    y
+}
+
+/// The monster castle. The sling is towards negative x, and the camera looks from positive z.
+fn castle(mut w: World) {
+    // The gate: two towers, a heavy bridge of stone over them and a portcullis of chain mail below it.
+    let gate = w.gate_tower(1.4, -3.9)
+    let _ = w.gate_tower(1.4, 3.3)
+    let _ = w.ashlar(1.4, gate + 0.261, -2.1, 0.7, 0.26, 2.4, MAT_STONE)
+    let lintel = w.ashlar(1.4, gate + 0.261, 0.3, 0.55, 0.26, 4.0, MAT_WOOD)
+    let deck = gate + 0.52
+    w.curtain(lintel, 1.4, gate - 0.05, -0.3, 7, 6)
+    for i in 0..5 {
+        let _ = w.ashlar(1.4, deck + 0.301, -3.2 + i.to_u32().to_f32() * 1.6, 0.3, 0.3, 0.3, MAT_STONE)
+    }
+    w.veg(1.4, deck, -2.4)
+    w.veg(1.4, deck, 0.8)
+    w.veg(1.4, deck, 2.4)
+
+    // The near wall is low, so that the camera looks over it. Jelly bricks sit in its load path.
+    for i in 0..17 {
+        let x = 3.3 + i.to_u32().to_f32() * 1.21
+        if i % 4 == 1 {
+            let top = w.jelly(x, 0.0, 6.9, 0.6, 0.45, 0.45, 70.0 + i.to_u32().to_f32() * 8.0, if i % 8 == 1 { 0xffb428 } else { 0x35d0c0 })
+            let _ = w.ashlar(x, top + 0.401, 6.9, 0.595, 0.4, 0.45, MAT_BRICK)
+        } else {
+            let _ = w.ashlar(x, 0.451, 6.9, 0.6, 0.45, 0.45, MAT_STONE)
+            let _ = w.ashlar(x, 1.303, 6.9, 0.595, 0.4, 0.45, MAT_BRICK)
+        }
+    }
+    for i in 0..8 { let _ = w.ashlar(3.9 + i.to_u32().to_f32() * 2.42, 2.0, 6.9, 0.32, 0.29, 0.4, MAT_STONE) }
+
+    // The far wall is tall and crowned with battlements.
+    for row in 0..4 {
+        let t = row.to_u32().to_f32()
+        for i in 0..16 {
+            let x = 3.4 + i.to_u32().to_f32() * 1.28 + (if row % 2 == 1 { 0.18 } else { -0.0 })
+            let _ = w.ashlar(x, 0.451 + t * 0.902, -7.0, 0.636, 0.45, 0.5, if row == 1 { MAT_BRICK } else { MAT_STONE })
+        }
+    }
+    for i in 0..8 { let _ = w.ashlar(3.9 + i.to_u32().to_f32() * 2.56, 4.01, -7.0, 0.42, 0.4, 0.45, MAT_STONE) }
+
+    // Glass pavilion on two jelly shock absorbers.
+    let _ = w.jelly(4.5, 0.0, -4.0, 0.6, 0.5, 1.3, 90.0, 0xff5a8c)
+    let pad = w.jelly(6.3, 0.0, -4.0, 0.6, 0.5, 1.3, 90.0, 0xff5a8c)
+    let _ = w.ashlar(5.4, pad + 0.161, -4.0, 1.7, 0.16, 1.45, MAT_WOOD)
+    let y: f32 = pad + 0.322
+    for level in 0..3 {
+        let shrink = level.to_u32().to_f32() * 0.14
+        w.panes(5.4, y, -4.0, 1.5 - shrink, 1.3 - shrink, 1.5)
+        if level == 1 { w.robot(5.4, y, -4.0) } else { w.veg(5.4, y, -4.0) }
+        y = w.story(5.4, y, -4.0, 1.5 - shrink, 1.3 - shrink, 1.5, MAT_WOOD, if level == 2 { MAT_ICE } else { MAT_WOOD })
+    }
+    w.veg(5.4, y, -4.0)
+
+    // The keep: a whole floor of jelly below a stone tower.
+    let floor = w.jelly(9.8, 0.0, -1.0, 2.25, 0.42, 2.25, 420.0, 0xa45cff)
+    let keep = w.floor(9.8, floor, -1.0, 4.4, 4, MAT_STONE)
+    for course in 0..2 { keep = w.ring(9.8, keep, -1.0, 4, 1.1, 0.72, if course == 1 { MAT_BRICK } else { MAT_STONE }, false) }
+    // A whole band of jelly in the middle of the walls.
+    keep = w.jelly(9.8, keep, -1.0, 2.2, 0.36, 2.2, 450.0, 0x58e06a)
+    for course in 0..2 { keep = w.ring(9.8, keep, -1.0, 4, 1.1, 0.72, if course == 0 { MAT_BRICK } else { MAT_STONE }, false) }
+    keep = w.floor(9.8, keep, -1.0, 4.4, 4, MAT_WOOD)
+    let terrace = keep
+    w.merlons(9.8, keep, -1.0, 4.4, MAT_STONE)
+    for course in 0..3 { keep = w.ring(9.8, keep, -1.0, 3, 1.05, 0.72, if course == 1 { MAT_WOOD } else { MAT_BRICK }, false) }
+    w.robot(9.8, terrace, -1.0)
+    keep = w.floor(9.8, keep, -1.0, 3.15, 3, MAT_WOOD)
+    w.veg(9.8, keep, -1.0)
+    w.merlons(9.8, keep, -1.0, 3.15, MAT_STONE)
+
+    // A rope bridge from the gate down to the terrace of the keep.
+    // Its far end rests on a post, so it does not pull the keep down.
+    let ramp = w.prop(7.35, terrace * 0.5, 0.4, 0.16, terrace * 0.5, 0.16)
+    w.bridge(1.95, deck - 0.1, 7.19, terrace - 0.08, 0.4, lintel, ramp)
+
+    // A wobbling column of jelly that carries a heavy load.
+    let column = w.jelly(9.8, 0.0, -5.0, 1.1, 1.3, 0.85, 320.0, 0xff8a2a)
+    let _ = w.ashlar(9.8, column + 0.221, -5.0, 1.3, 0.22, 1.0, MAT_WOOD)
+    let _ = w.ashlar(9.8, column + 1.043, -5.0, 0.8, 0.6, 0.8, MAT_STONE)
+    w.robot(9.8, column + 1.65, -5.0)
+
+    // Jelly and stone in turn.
+    let stack: f32 = 0.0
+    for i in 0..3 {
+        let _ = w.ashlar(4.4, stack + 0.251, 4.6, 0.95, 0.25, 0.95, MAT_STONE)
+        stack += 0.502
+        stack = w.jelly(4.4, stack, 4.6, 0.9, 0.35, 0.9, 340.0 - i.to_u32().to_f32() * 70.0, if i == 0 { 0xff4f4f } else if i == 1 { 0xffd23a } else { 0x3aa8ff })
+    }
+    let _ = w.ashlar(4.4, stack + 0.201, 4.6, 0.9, 0.2, 0.9, MAT_STONE)
+    w.veg(4.4, stack + 0.4, 4.6)
+
+    // The trampoline, with tires and powder.
+    let spring = w.jelly(7.4, 0.0, 4.7, 1.5, 0.45, 1.2, 100.0, 0x4fc3ff)
+    w.tires(6.6, spring, 4.7, 3)
+    w.veg(7.7, spring, 4.7)
+    w.crate(8.5, spring, 4.7)
+
+    // Barrels in a rack.
+    let _ = w.prop(10.0, 0.15, 4.9, 0.12, 0.15, 0.6)
+    let _ = w.prop(12.78, 0.15, 4.9, 0.12, 0.15, 0.6)
+    for i in 0..3 { w.barrel(10.58 + i.to_u32().to_f32() * 0.81, 0.45, 4.9) }
+    for i in 0..2 { w.barrel(10.985 + i.to_u32().to_f32() * 0.81, 1.15, 4.9) }
+    w.barrel(11.39, 1.85, 4.9)
+
+    // First chain: dominoes from the gate to the powder at the foot of the giant.
+    w.dominoes(3.0, 0.0, 2.3, 17)
+    // Second chain: powder kegs that light one another from the gate to the giant.
+    w.crate(3.5, 0.0, -1.0)
+    w.crate(6.6, 0.0, -0.6)
+    w.crate(13.4, 0.0, -1.4)
+    w.crate(14.3, 0.0, 2.3)
+    w.crate(14.3, 0.802, 2.3)
+    w.crate(6.6, 0.0, -2.2)
+    w.crate(13.0, 0.0, -4.2)
+
+    // Third chain: a wrecking ball between the keep and the giant.
+    let _ = w.prop(13.4, 5.7, -6.0, 0.28, 5.7, 0.28)
+    let _ = w.prop(13.4, 11.55, -3.5, 0.2, 0.18, 2.7)
+    let _ = w.chain(13.4, 11.35, -1.0, 9, 5.0)
+
+    w.water_tower(21.0, 5.0)
+    w.wall(22.4, 0.0, -3.6, 3, 4, MAT_BRICK)
+    w.veg(22.4, 2.0, -3.6)
+
+    // The giant: a wide base of stone, four bodies of tower and a spire.
+    let x: f32 = 17.9
+    let z: f32 = -0.9
+    w.crate(17.9, 0.0, -0.9)
+    w.crate(16.9, 0.0, -0.9)
+    w.crate(18.9, 0.0, -0.9)
+    let high: f32 = 0.0
+    for course in 0..4 { high = w.ring(x, high, z, 5, 1.16, 1.0, if course == 2 { MAT_BRICK } else { MAT_STONE }, false) }
+    high = w.floor(x, high, z, 5.8, 4, MAT_WOOD)
+    w.merlons(x, high, z, 5.8, MAT_STONE)
+    w.veg(15.55, high, z)
+    w.veg(x, high, 1.45)
+    for course in 0..4 { high = w.ring(x, high, z, 4, 1.16, 0.95, if course % 2 == 1 { MAT_BRICK } else { MAT_STONE }, false) }
+    high = w.floor(x, high, z, 4.64, 3, MAT_WOOD)
+    w.merlons(x, high, z, 4.64, MAT_STONE)
+    w.robot(16.05, high, z)
+    w.veg(x, high, 0.95)
+    for course in 0..4 { high = w.ring(x, high, z, 3, 1.16, 0.9, if course == 2 { MAT_ICE } else { MAT_BRICK }, false) }
+    high = w.floor(x, high, z, 3.48, 2, MAT_STONE)
+    w.merlons(x, high, z, 3.48, MAT_BRICK)
+    w.veg(16.55, high, z)
+    w.veg(19.25, high, z)
+    for course in 0..3 { high = w.ring(x, high, z, 2, 1.1, 0.85, MAT_WOOD, false) }
+    high = w.floor(x, high, z, 2.2, 2, MAT_STONE)
+    w.robot(17.35, high, z)
+    let _ = w.ashlar(18.3, high + 0.401, z, 0.3, 0.4, 0.3, MAT_STONE)
+    let _ = w.ashlar(18.3, high + 1.203, z, 0.26, 0.4, 0.26, MAT_STONE)
+    w.veg(18.3, high + 1.61, z)
+
+    // Loose blocks of ice and stone before the gate.
+    for i in 0..5 {
+        let at = -3.0 + i.to_u32().to_f32() * 1.36
+        let _ = w.block(-0.6, 0.35, at, 0.35, 0.35, 0.35, if i % 2 == 0 { MAT_ICE } else { MAT_STONE })
+        if i % 2 == 0 { let _ = w.block(-0.6, 1.052, at, 0.3, 0.35, 0.3, MAT_WOOD) }
+    }
+}
+
+/// Builds a stage. The body 0 is the ground.
+pub fn build(level: u32) -> World {
+    let w = World.new()
+    let ground = static_box(v3(0.0, -1.0, 40.0), v3(200.0, 1.0, 140.0))
+    ground.color = rgb(0x7ea04d)
+    let _ = w.add(move ground)
+    if level == LEVEL_WOOD { lesson_wood(mut w) } else if level == LEVEL_JELLY { lesson_jelly(mut w) } else { castle(mut w) }
+    w.iterations = ITERATIONS
+    w
+}
+
+/// Lets a new stage find its rest, then stops it there.
+pub fn World.settle(mut w: World) {
+    let sleeping = w.sleeping
+    w.sleeping = false
+    for n in 0..SETTLE_STEPS {
+        w.step()
+        // The energy of the first contacts leaves before it can topple anything.
+        if n < SETTLE_STEPS * 3 / 4 {
+            for i in 0..w.bodies.len() {
+                w.bodies[i].v = w.bodies[i].v.scale(0.9)
+                w.bodies[i].w = w.bodies[i].w.scale(0.9)
+            }
+            for i in 0..w.vel.len() { w.vel[i] *= 0.97 }
+        }
+    }
+    w.sleeping = sleeping
+    w.freeze()
+}

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Estilingue Monstro: demolição com AVBD</title>
+<meta name="description" content="Jogo de estilingue e demolição com a física Augmented Vertex Block Descent.">
+<link rel="icon" href="data:,">
+<style>
+  @layer base, hud;
+  @layer base {
+    :root { color-scheme: dark; --panel: oklch(22% 0.04 50 / 0.82); --ink: oklch(97% 0.02 85); --accent: oklch(83% 0.15 80); }
+    :where(*, *::before, *::after) { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; overflow: hidden; background: oklch(25% 0.04 50); }
+    body { font: 600 0.95rem/1.35 ui-rounded, "Nunito", system-ui, sans-serif; color: var(--ink); user-select: none; }
+    button { font: inherit; color: inherit; background: var(--panel); border: 1px solid oklch(100% 0 0 / 0.18); border-radius: 0.7rem; padding: 0.45rem 0.85rem; cursor: pointer; transition: transform 120ms, background-color 80ms; }
+    button:hover { background: oklch(34% 0.06 50 / 0.92); }
+    button:active { transform: translateY(1px) scale(0.98); }
+    button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+    button[aria-pressed="true"], button[aria-current="true"] { background: var(--accent); color: oklch(18% 0.04 50); }
+    button:disabled { opacity: 0.45; cursor: default; }
+    [hidden] { display: none !important; }
+  }
+  @layer hud {
+    canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+    canvas:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
+    .bar { position: fixed; display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; pointer-events: none; }
+    .bar > * { pointer-events: auto; }
+    .top { inset: 0.75rem 0.75rem auto; justify-content: space-between; }
+    .group { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+    .chip { background: var(--panel); border-radius: 0.7rem; padding: 0.45rem 0.85rem; font-variant-numeric: tabular-nums; }
+    .chip b { color: var(--accent); }
+    h1 { font-size: 1rem; }
+    .bottom { inset: auto 0.75rem 0.6rem; flex-direction: column; align-items: center; text-align: center; gap: 0.35rem; }
+    #hint { font-weight: 500; font-size: 0.78rem; max-width: 52rem; }
+    .badge { position: fixed; top: 4.2rem; left: 50%; translate: -50% 0; letter-spacing: 0.12em; }
+    #replaying { color: oklch(80% 0.17 30); }
+    #toast { position: fixed; bottom: 7rem; left: 50%; translate: -50% 0; width: max-content; max-width: 92vw; }
+    #loading { position: fixed; inset: 0; margin: auto; width: max-content; max-width: 90vw; height: max-content; }
+    .panel { position: fixed; inset: 0; margin: auto; width: min(24rem, 92vw); height: max-content; max-height: 92dvh; overflow: auto; background: var(--panel); border-radius: 1.2rem; padding: 1.2rem; display: flex; flex-direction: column; gap: 0.6rem; text-align: center; backdrop-filter: blur(8px); }
+    .panel h2 { font-size: 1.5rem; }
+    #stars { font-size: 3rem; color: var(--accent); letter-spacing: 0.2rem; }
+    #stages { display: flex; flex-direction: column; gap: 0.5rem; }
+    @media (max-width: 40rem) {
+      body { font-size: 0.78rem; }
+      #hint { display: none; }
+      h1 { display: none; }
+      .top { inset: 0.4rem 0.4rem auto; gap: 0.3rem; }
+      .bottom { inset: auto 0.4rem 0.4rem; }
+      button, .chip { padding: 0.35rem 0.55rem; }
+    }
+    @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+  }
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="Cena do jogo: estilingue à esquerda e fortaleza à direita. Arraste para puxar e solte para atirar."></canvas>
+<main>
+  <div class="bar top">
+    <div class="group">
+      <h1 class="chip" id="stage">Estilingue Monstro</h1>
+      <span class="chip">Alvos <b id="targets">0/0</b></span>
+      <span class="chip">Demolido <b id="tons">0 t</b></span>
+      <span class="chip"><b id="money">R$ 0</b></span>
+    </div>
+    <div class="group">
+      <button id="replay" disabled>Replay</button>
+      <button id="restart">Reiniciar</button>
+      <button id="open">Menu</button>
+    </div>
+  </div>
+  <div class="bar bottom">
+    <span class="chip" id="shot" role="status">Carregando</span>
+    <span class="chip" id="hint"></span>
+  </div>
+  <span class="chip badge" id="slow" hidden>CÂMERA LENTA</span>
+  <span class="chip badge" id="replaying" hidden>REPLAY</span>
+  <p class="chip" id="toast" role="status" hidden></p>
+  <p class="chip" id="loading" role="status">Empilhando a fortaleza...</p>
+  <section class="panel" id="menu" aria-label="Menu" hidden>
+    <h2>Pausa</h2>
+    <button id="continue">Continuar</button>
+    <div id="stages"></div>
+    <button id="compare" aria-pressed="false">Comparar método</button>
+    <button id="mute" aria-pressed="false">Som ligado</button>
+  </section>
+  <section class="panel" id="card" aria-labelledby="card-title" hidden>
+    <h2 id="card-title">Fim</h2>
+    <p id="stars" role="img">☆☆☆</p>
+    <p id="card-score"></p>
+    <button id="next">Próxima fase</button>
+    <button id="again">Jogar de novo</button>
+    <button id="watch">Ver replay</button>
+  </section>
+</main>
+<!--SCRIPT-->
+</body>
+</html>

@@ -1,0 +1,106 @@
+/// The scalar constraints of each joint. Both solvers use the same rows.
+namespace crane
+
+/// `jl*` and `ja*` are the linear and angular Jacobians of the two bodies.
+@derive(Copy)
+pub struct Row {
+    jla: V3 = V3 {}
+    jaa: V3 = V3 {}
+    jlb: V3 = V3 {}
+    jab: V3 = V3 {}
+    c: f32 = 0.0
+    lo: f32 = -1.0e30
+    hi: f32 = 1.0e30
+    /// Finite for a spring, HARD for a hard constraint.
+    stiff: f32 = 1.0e18
+    damp: f32 = 0.0
+    /// Velocity target of a motor.
+    rate: f32 = 0.0
+    used: bool = false
+}
+
+pub fn Row.hard(r: Row) -> bool { r.stiff >= HARD }
+
+fn row(jla: V3, jaa: V3, jlb: V3, jab: V3, c: f32) -> Row {
+    Row { jla, jaa, jlb, jab, c, used: true }
+}
+
+fn axis(i: u64) -> V3 { if i == 0 { v3(1.0, 0.0, 0.0) } else if i == 1 { v3(0.0, 1.0, 0.0) } else { v3(0.0, 0.0, 1.0) } }
+
+/// Length that turns an angle into metres, as in avbd-demo3d.
+fn torque_arm(a: Body, b: Body) -> f32 {
+    let size = a.half.add(b.half).scale(2.0)
+    std.f32.clamp(size.dot(size), 0.25, 4.0)
+}
+
+/// Fills the rows of one joint. A fixed world anchor is a static body at the origin.
+pub fn joint_rows(j: Joint, a: Body, b: Body, dt: f32, mut rows: [Row; 6]) {
+    let ra = a.q.rotate(j.ra)
+    let rb = b.q.rotate(j.rb)
+    let xa = a.p.add(ra)
+    let xb = b.p.add(rb)
+    if j.kind == JOINT_WHEEL {
+        // Rows along the axes of the chassis: two hard, the vertical one is the suspension.
+        let gap = xb.sub(xa)
+        for i in 0..3 {
+            let n = a.q.rotate(axis(i))
+            rows[i] = row(n.neg(), xb.sub(a.p).cross(n).neg(), n, rb.cross(n), gap.dot(n))
+        }
+        rows[1].stiff = SUSPENSION_STIFFNESS
+        rows[1].damp = SUSPENSION_DAMPING
+        // The axle of the wheel stays on the side axis of the chassis, turned by the steering.
+        let steering = quat_axis(v3(0.0, 1.0, 0.0), j.steer)
+        let side = a.q.mul(steering).rotate(axis(0))
+        let up = a.q.rotate(axis(1))
+        let forward = side.cross(up)
+        let axle = b.q.rotate(axis(0))
+        rows[3] = row(V3 {}, up.cross(axle), V3 {}, axle.cross(up), axle.dot(up))
+        rows[4] = row(V3 {}, forward.cross(axle), V3 {}, axle.cross(forward), axle.dot(forward))
+        // The motor bounds the torque, so it is a bounded multiplier (section 3.2).
+        if j.torque > 0.0 {
+            let turned = b.da.sub(a.da).dot(side)
+            rows[5] = row(V3 {}, side.neg(), V3 {}, side, turned - j.speed * dt)
+            rows[5].lo = -j.torque
+            rows[5].hi = j.torque
+            rows[5].rate = j.speed
+        }
+        return
+    }
+    if j.kind == JOINT_SPRING {
+        // A distance spring between two points, as `spring.cpp` of avbd-demo3d.
+        let d = xa.sub(xb)
+        let length = d.length()
+        if length < 0.000001 { return }
+        let n = d.scale(1.0 / length)
+        rows[0] = row(n, ra.cross(n), n.neg(), n.cross(rb), length - j.rest)
+        rows[0].stiff = j.stiffness
+        return
+    }
+    let gap = xa.sub(xb)
+    for i in 0..3 {
+        let n = axis(i)
+        rows[i] = row(n, ra.cross(n), n.neg(), n.cross(rb), gap.get(i))
+    }
+    if j.kind == JOINT_FOOT {
+        for i in 0..3 {
+            rows[i].stiff = if i == 1 { FOOT_STIFFNESS } else { FOOT_GRIP }
+            rows[i].damp = rows[i].stiff * FOOT_DAMPING
+        }
+        return
+    }
+    if j.kind == JOINT_BALL { return }
+    let s = torque_arm(a, b)
+    let error = a.q.mul(j.rel).delta(b.q).scale(s)
+    for i in 0..3 {
+        let n = axis(i).scale(s)
+        rows[3 + i] = row(V3 {}, n, V3 {}, n.neg(), error.get(i))
+        if j.kind == JOINT_SERVO {
+            rows[3 + i].stiff = j.stiffness
+            rows[3 + i].damp = j.stiffness * 0.08
+            if j.torque > 0.0 {
+                rows[3 + i].lo = -j.torque / s
+                rows[3 + i].hi = j.torque / s
+            }
+        }
+    }
+}

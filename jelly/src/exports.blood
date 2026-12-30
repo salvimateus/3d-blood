@@ -1,0 +1,249 @@
+/// The functions that the browser calls. The world lives in a box, and JavaScript holds its handle.
+namespace jelly
+
+pub const COMMAND_RESET: u32 = 0
+pub const COMMAND_ADD: u32 = 1
+pub const COMMAND_GRAVITY: u32 = 2
+pub const COMMAND_STIFFNESS: u32 = 3
+pub const COMMAND_METHOD: u32 = 4
+pub const COMMAND_DROP_BLOCK: u32 = 5
+pub const COMMAND_ITERATIONS: u32 = 6
+pub const COMMAND_SUBSTEPS: u32 = 7
+pub const COMMAND_CHEBYSHEV: u32 = 8
+pub const COMMAND_RELEASE: u32 = 9
+pub const COMMAND_EMPTY: u32 = 10
+pub const COMMAND_BLOCK_MASS: u32 = 11
+pub const COMMAND_RAMP: u32 = 12
+pub const COMMAND_PAPER: u32 = 13
+
+fn command(mut w: World, kind: u32, value: f32) {
+    if kind == COMMAND_RESET || kind == COMMAND_EMPTY {
+        let fresh = World.new(w.tet_cell, w.skin_cell)
+        fresh.gravity = w.gravity
+        fresh.stiffness = w.stiffness
+        fresh.method = w.method
+        fresh.substeps = w.substeps
+        fresh.iterations = w.iterations
+        if kind == COMMAND_RESET { fresh.set_table() }
+        w = move fresh
+    } else if kind == COMMAND_ADD {
+        let _ = w.drop_shape(value.to_u32() % SHAPE_COUNT)
+    } else if kind == COMMAND_GRAVITY {
+        w.gravity = clampf(value, 0.0, 40.0)
+    } else if kind == COMMAND_STIFFNESS {
+        w.stiffness = clampf(value, 0.15, 12.0)
+    } else if kind == COMMAND_METHOD {
+        w.method = value.to_u32()
+        for i in 0..w.contacts.len() { w.contacts[i].lambda = V3 {} }
+    } else if kind == COMMAND_DROP_BLOCK {
+        w.drop_block(value.to_u64())
+    } else if kind == COMMAND_ITERATIONS {
+        w.iterations = std.num.clamp(value.to_u64(), 1, 1000)
+    } else if kind == COMMAND_SUBSTEPS {
+        w.substeps = std.num.clamp(value.to_u64(), 1, 16)
+    } else if kind == COMMAND_CHEBYSHEV {
+        w.chebyshev = clampf(value, 0.0, 0.98)
+    } else if kind == COMMAND_RELEASE {
+        w.release()
+    } else if kind == COMMAND_PAPER {
+        let fresh = World.new(w.tet_cell, w.skin_cell)
+        fresh.method = value.to_u32()
+        fresh.set_paper()
+        w = move fresh
+    } else if kind == COMMAND_RAMP {
+        w.ramp = value > 0.5
+    } else if kind == COMMAND_BLOCK_MASS {
+        if w.block.active {
+            let b = w.block
+            w.add_block(b.p, b.half, clampf(value, 0.5, 2000.0))
+            w.block.q = b.q
+            w.block.v = b.v
+        }
+    }
+}
+
+@export("jelly_new")
+pub fn jelly_new(tet_cell: f32, skin_cell: f32) -> u64 {
+    let w = World.new(clampf(tet_cell, 0.1, 0.5), clampf(skin_cell, 0.04, 0.2))
+    w.set_table()
+    std.hot.box_new(move w)
+}
+
+@export("jelly_command")
+pub fn jelly_command(handle: u64, kind: u32, value: f32) {
+    let w = std.hot.box_take<World>(handle)
+    command(mut w, kind, value)
+    std.hot.box_put(handle, move w)
+}
+
+@export("jelly_step")
+pub fn jelly_step(handle: u64, substeps: u32) {
+    let w = std.hot.box_take<World>(handle)
+    let h = FRAME / w.substeps.to_f32()
+    for _s in 0..substeps { w.substep(h) }
+    std.hot.box_put(handle, move w)
+}
+
+/// `ray`: origin and direction. `kind` 0 grabs, 1 pokes. `out`: hit, distance, body, point.
+@export("jelly_touch")
+pub fn jelly_touch(handle: u64, kind: u32, ray: [f32], mut out: [f32]) {
+    if ray.len() < 6 || out.len() < 6 { return }
+    let origin = v3(ray[0], ray[1], ray[2])
+    let dir = v3(ray[3], ray[4], ray[5])
+    let w = std.hot.box_take<World>(handle)
+    let pick = if kind == 0 { w.grab_at(origin, dir) } else { w.poke(origin, dir) }
+    out[0] = if pick.hit { 1.0 } else { 0.0 }
+    out[1] = pick.distance
+    out[2] = if pick.block { -1.0 } else { pick.body.to_f32() }
+    let p = origin.add(dir.scale(pick.distance))
+    out[3] = p.x
+    out[4] = p.y
+    out[5] = p.z
+    std.hot.box_put(handle, move w)
+}
+
+@export("jelly_drag")
+pub fn jelly_drag(handle: u64, x: f32, y: f32, z: f32) {
+    let w = std.hot.box_take<World>(handle)
+    w.drag(v3(x, y, z))
+    std.hot.box_put(handle, move w)
+}
+
+/// Data that changes only when a jelly is added. `counts`: skin vertices, indices, sim vertices, tets, bodies, edge indices.
+@export("jelly_static")
+pub fn jelly_static(handle: u64, mut counts: [u32], mut indices: [u32], mut attributes: [f32], mut edges: [u32], mut bodies: [f32]) {
+    let w = std.hot.box_take<World>(handle)
+    if counts.len() >= 6 && indices.len() >= w.skin_indices.len() && attributes.len() >= w.skin_tet.len() * 4 {
+        for i in 0..w.skin_indices.len() { indices[i] = w.skin_indices[i] }
+        for b in 0..w.bodies.len() {
+            let body = w.bodies[b]
+            for i in body.skin0..body.skin1 {
+                attributes[i * 4] = w.skin_rest[i * 3]
+                attributes[i * 4 + 1] = w.skin_rest[i * 3 + 1]
+                attributes[i * 4 + 2] = w.skin_rest[i * 3 + 2]
+                attributes[i * 4 + 3] = body.shape.to_f32()
+            }
+            if bodies.len() >= (b + 1) * 4 {
+                bodies[b * 4] = body.shape.to_f32()
+                bodies[b * 4 + 1] = body.index0.to_f32()
+                bodies[b * 4 + 2] = (body.index1 - body.index0).to_f32()
+                bodies[b * 4 + 3] = body.mu
+            }
+        }
+        counts[0] = w.skin_tet.len().to_u32()
+        counts[1] = w.skin_indices.len().to_u32()
+        counts[2] = w.vertex_count().to_u32()
+        counts[3] = w.tet_count().to_u32()
+        counts[4] = w.bodies.len().to_u32()
+        counts[5] = w.write_edges(mut edges).to_u32()
+    }
+    std.hot.box_put(handle, move w)
+}
+
+/// The state after a step. `info`: contacts, impacts, grab, resets, inversions, finite, block, kinetic energy,
+/// block model matrix (16), discs (4 each), impacts (4 each), body centers and speeds (4 each).
+@export("jelly_read")
+pub fn jelly_read(handle: u64, mut skin: [f32], mut sim: [f32], mut dots: [f32], mut info: [f32]) {
+    let w = std.hot.box_take<World>(handle)
+    if info.len() >= 256 && sim.len() >= w.x.len() {
+        w.write_skin(mut skin)
+        for i in 0..w.x.len() { sim[i] = w.x[i] }
+        let shown: u64 = 0
+        for i in 0..w.contacts.len() {
+            let c = w.contacts[i]
+            if c.lambda.x >= 0.0 && w.method == 0 { continue }
+            if w.method != 0 && c.lambda.x <= 0.0 { continue }
+            if (shown + 1) * 3 > dots.len() { break }
+            let p = if c.count >= 1 && c.sign <= 0.0 { load3(w.x, c.v0.to_u64()) } else { w.block.p.add(w.block.q.rotate(c.r)) }
+            store3(mut dots, shown, p)
+            shown += 1
+        }
+        info[0] = shown.to_f32()
+        let impacts = w.impact_at.len()
+        info[1] = impacts.to_f32()
+        info[2] = if w.grab.active { 1.0 } else { 0.0 }
+        info[3] = w.resets.to_f32()
+        info[4] = w.inversions.to_f32()
+        info[5] = if w.all_finite() { 1.0 } else { 0.0 }
+        info[6] = if w.block.active { 1.0 } else { 0.0 }
+        let b = w.block
+        let axes: [V3; 3] = [b.q.rotate(v3(b.half.x, 0.0, 0.0)), b.q.rotate(v3(0.0, b.half.y, 0.0)), b.q.rotate(v3(0.0, 0.0, b.half.z))]
+        for i in 0..3 {
+            info[8 + i * 4] = axes[i].x
+            info[9 + i * 4] = axes[i].y
+            info[10 + i * 4] = axes[i].z
+            info[11 + i * 4] = 0.0
+        }
+        info[20] = b.p.x
+        info[21] = b.p.y
+        info[22] = b.p.z
+        info[23] = 1.0
+        for i in 0..w.discs.len() {
+            if i >= 2 { break }
+            info[24 + i * 4] = w.discs[i].x
+            info[25 + i * 4] = w.discs[i].z
+            info[26 + i * 4] = w.discs[i].radius
+            info[27 + i * 4] = w.discs[i].height
+        }
+        for i in 0..impacts {
+            let p = w.impact_at[i]
+            info[32 + i * 4] = p.x
+            info[33 + i * 4] = p.y
+            info[34 + i * 4] = p.z
+            info[35 + i * 4] = w.impulse[i]
+        }
+        w.impact_at.clear()
+        w.impulse.clear()
+        let kinetic: f32 = 0.0
+        for n in 0..w.bodies.len() {
+            let body = w.bodies[n]
+            let c = w.center(n)
+            let mean = V3 {}
+            for i in body.vertex0..body.vertex1 { mean = mean.add(load3(w.v, i).scale(w.mass[i])) }
+            mean = mean.scale(1.0 / body.mass)
+            // Motion inside the body, without the motion of the body as a whole.
+            let wobble: f32 = 0.0
+            for i in body.vertex0..body.vertex1 {
+                let d = load3(w.v, i).sub(mean)
+                wobble += w.mass[i] * d.dot(d)
+            }
+            kinetic += wobble
+            info[96 + n * 4] = c.x
+            info[97 + n * 4] = c.y
+            info[98 + n * 4] = c.z
+            info[99 + n * 4] = std.f32.sqrt(wobble / body.mass)
+        }
+        info[7] = kinetic
+        info[160] = w.worst_volume()
+    }
+    std.hot.box_put(handle, move w)
+}
+
+@export("jelly_camera")
+pub fn jelly_camera(input: [f32], mut out: [f32]) { camera(input, mut out) }
+
+/// Anchor: the compiler only keeps in the .wasm what the root can reach.
+@export("jelly_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let counts: [u32; 8] = [0; 8]
+        let indices: [u32; 8] = [0; 8]
+        let small: [f32; 16] = [0.0; 16]
+        let second: [f32; 16] = [0.0; 16]
+        let third: [f32; 16] = [0.0; 16]
+        let fourth: [f32; 16] = [0.0; 16]
+        let edges: [u32; 8] = [0; 8]
+        let input: [f32; 8] = [0.0; 8]
+        let handle = jelly_new(0.3, 0.1)
+        jelly_command(handle, 0, 0.0)
+        jelly_step(handle, 1)
+        jelly_touch(handle, 0, input, mut small)
+        jelly_drag(handle, 0.0, 0.0, 0.0)
+        jelly_static(handle, mut counts, mut indices, mut small, mut edges, mut second)
+        jelly_read(handle, mut small, mut second, mut third, mut fourth)
+        jelly_camera(input, mut small)
+        jelly_bench(0, 0, 0, 0.0, 0.0, 0, mut small)
+        return counts[0]
+    }
+    0
+}

@@ -1,0 +1,182 @@
+/// The scenes that show the difference to earlier methods, after figures 4, 6, 7 and 12 of the paper.
+namespace crane
+
+pub const SCENE_PENDULUM: u32 = 4
+pub const SCENE_CARDS: u32 = 5
+pub const SCENE_MAIL: u32 = 6
+pub const SCENE_SPRINGS: u32 = 7
+
+pub const PENDULUM_LINKS: u64 = 50
+pub const PENDULUM_LENGTH: f32 = 5.0
+pub const PENDULUM_BALL: f32 = 500.0
+pub const PENDULUM_RATIO: f32 = 50000.0
+
+const MAIL_SIDE: u64 = 13
+const MAIL_SPACING: f32 = 0.42
+const MAIL_HEIGHT: f32 = 3.2
+pub const SPRING_WEAK: f32 = 10000.0
+pub const SPRING_STRONG: f32 = 100000000.0
+pub const SPRING_HEIGHT: f32 = 4.0
+
+pub fn World.spring(mut w: World, a: u32, b: u32, at_a: V3, at_b: V3, stiffness: f32, rest: f32) {
+    let ra = w.local(a, at_a)
+    let rb = w.local(b, at_b)
+    w.joints.push(Joint { kind: JOINT_SPRING, a, b, ra, rb, stiffness, rest })
+}
+
+/// A pendulum of 50 bodies with a ball 50,000 times heavier than one of them, released at an angle.
+fn World.add_pendulum(mut w: World) {
+    let angle: f32 = 0.55
+    let direction = v3(std.f32.sin(angle), -std.f32.cos(angle), 0.0)
+    let _ = w.add_chain(v3(0.0, 7.0, 0.0), direction, PENDULUM_LINKS, PENDULUM_LENGTH, PENDULUM_BALL, PENDULUM_RATIO, 1)
+}
+
+/// Balls that roll into the foot of a house of cards.
+fn World.add_card_trap(mut w: World) {
+    w.substeps = 5
+    w.add_cards(V3 {}, 4)
+}
+
+/// A net of plates joined at their edges, pinned at the four corners.
+fn World.add_mail(mut w: World) {
+    let half = MAIL_SPACING * 0.5
+    let origin = -half * (MAIL_SIDE - 1).to_u32().to_f32() * 2.0 * 0.5
+    let first = w.bodies.len().to_u32()
+    for i in 0..MAIL_SIDE {
+        for k in 0..MAIL_SIDE {
+            let p = v3(origin + MAIL_SPACING * i.to_u32().to_f32(), MAIL_HEIGHT, origin + MAIL_SPACING * k.to_u32().to_f32())
+            let plate = box_body(p, v3(half * 0.86, 0.045, half * 0.86), 0.2)
+            plate.group = 5
+            plate.color = if (i + k) % 2 == 0 { rgb(0x8d949f) } else { rgb(0x6d737d) }
+            plate.material = MAT_METAL
+            plate.friction = 0.4
+            let id = w.add(plate)
+            if k > 0 {
+                let j = w.join(JOINT_BALL, id - 1, id, p.sub(v3(0.0, 0.0, half)))
+                w.joints[j.to_u64()].load = 200.0
+            }
+            if i > 0 {
+                let j = w.join(JOINT_BALL, id - MAIL_SIDE.to_u32(), id, p.sub(v3(half, 0.0, 0.0)))
+                w.joints[j.to_u64()].load = 200.0
+            }
+        }
+    }
+    let side = MAIL_SIDE.to_u32()
+    for corner in [(0u32, 0u32), (0u32, 1u32), (1u32, 0u32), (1u32, 1u32)] {
+        let (cx, cz) = corner
+        let id = first + cx * (side - 1) * side + cz * (side - 1)
+        let at = w.bodies[id.to_u64()].p
+        let j = w.join(JOINT_BALL, NONE, id, at)
+        w.joints[j.to_u64()].load = 200.0
+    }
+}
+
+/// Ten blocks in a row, with springs of two stiffnesses in turn, between two fixed blocks.
+fn World.add_spring_row(mut w: World) {
+    let spacing: f32 = 0.8
+    let half: f32 = 0.16
+    let previous: u32 = NONE
+    for i in 0..12 {
+        let x = (i.to_u32().to_f32() - 5.5) * spacing
+        let fixed = i == 0 || i == 11
+        let body = box_body(v3(x, SPRING_HEIGHT, 0.0), v3(half, half, half), if fixed { 0.0 } else { 1.0 })
+        body.color = if fixed { rgb(0x4a4f57) } else { rgb(0xd9483b) }
+        body.material = MAT_PAINT
+        let id = w.add(body)
+        if i > 0 {
+            let stiffness: f32 = if i % 2 == 0 { SPRING_STRONG } else { SPRING_WEAK }
+            w.spring(previous, id, v3(x - spacing + half, SPRING_HEIGHT, 0.0), v3(x - half, SPRING_HEIGHT, 0.0), stiffness, (spacing - 2.0 * half) * 0.9)
+        }
+        previous = id
+    }
+}
+
+pub fn World.add_scene(mut w: World, scene: u32) {
+    if scene == SCENE_PENDULUM { w.add_pendulum() }
+    if scene == SCENE_CARDS { w.add_card_trap() }
+    if scene == SCENE_MAIL {
+        w.add_mail()
+        w.throw_ball(scene)
+    }
+    if scene == SCENE_SPRINGS { w.add_spring_row() }
+}
+
+/// The action of a scene: roll balls, throw the heavy ball, or push.
+pub fn World.throw_ball(mut w: World, scene: u32) {
+    if w.bodies.len() > 260 { return }
+    if scene == SCENE_CARDS {
+        for i in 0..3 {
+            let radius: f32 = 0.26
+            let ball = ball_body(v3(-5.5 - 0.9 * i.to_u32().to_f32(), radius, (i.to_u32().to_f32() - 1.0) * 0.28), radius, 16.0)
+            ball.v = v3(7.0, 0.0, 0.0)
+            ball.w = v3(0.0, 0.0, -7.0 / radius)
+            ball.color = palette(i + 3)
+            ball.material = MAT_PAINT
+            ball.group = 7
+            let _ = w.add(ball)
+        }
+    } else if scene == SCENE_MAIL {
+        let ball = ball_body(v3(0.0, MAIL_HEIGHT + 2.6, 0.0), 0.9, 200.0)
+        ball.v = v3(0.0, -6.0, 0.0)
+        ball.color = rgb(0xc4566a)
+        ball.material = MAT_PAINT
+        let _ = w.add(ball)
+    } else {
+        // A push sideways on the last body of the scene.
+        let last = w.bodies.len() - 1
+        for i in 0..w.bodies.len() {
+            let index = last - i
+            if w.bodies[index].mass > 0.5 {
+                w.bodies[index].v = w.bodies[index].v.add(v3(0.0, 0.0, 3.0))
+                break
+            }
+        }
+    }
+}
+
+/// The two numbers that judge a scene. Pendulum: stretch in percent and the largest gap in cm.
+/// Cards: percentage of cards that fell and the farthest ball along x. Mail: height of the ball and
+/// the largest gap in cm. Springs: sag of the lowest block in cm and the longest spring in percent.
+pub fn World.judge(w: World, scene: u32) -> (f32, f32) {
+    if scene == SCENE_PENDULUM || scene == SCENE_MAIL {
+        let total: f32 = 0.0
+        let worst: f32 = 0.0
+        for j in 0..w.joints.len() {
+            let gap = w.joint_gap(j)
+            total += gap
+            worst = std.f32.max(worst, gap)
+        }
+        if scene == SCENE_PENDULUM { return (total / PENDULUM_LENGTH * 100.0, worst * 100.0) }
+        let height: f32 = -1.0
+        for i in 0..w.bodies.len() {
+            let b = w.bodies[i]
+            if b.shape == SHAPE_SPHERE { height = b.p.y }
+        }
+        return (height, worst * 100.0)
+    }
+    if scene == SCENE_CARDS {
+        let cards: f32 = 0.0
+        let fallen: f32 = 0.0
+        let reach: f32 = -20.0
+        for i in 0..w.bodies.len() {
+            let b = w.bodies[i]
+            if b.shape == SHAPE_SPHERE { reach = std.f32.max(reach, b.p.x) }
+            if b.shape != SHAPE_BOX || b.mass <= 0.0 { continue }
+            cards += 1.0
+            if b.p.sub(b.home).length() > 0.2 { fallen += 1.0 }
+        }
+        return (fallen / std.f32.max(cards, 1.0) * 100.0, reach)
+    }
+    let sag: f32 = 0.0
+    let longest: f32 = 0.0
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.mass > 0.0 { sag = std.f32.max(sag, SPRING_HEIGHT - b.p.y) }
+    }
+    for i in 0..w.joints.len() {
+        let j = w.joints[i]
+        if j.kind != JOINT_SPRING { continue }
+        longest = std.f32.max(longest, (w.joint_gap(i) / j.rest - 1.0) * 100.0)
+    }
+    (sag * 100.0, longest)
+}

@@ -1,0 +1,667 @@
+/// One time step of Augmented Vertex Block Descent (Giles, Diaz and Yuksel 2025, Algorithm 1): rigid bodies and
+/// soft vertices in one Gauss-Seidel sweep. The contact handling follows avbd-demo3d (MIT).
+namespace sling
+
+/// The 6x6 system of one body: linear, angular and cross blocks (lower triangle).
+@derive(Copy)
+struct System {
+    ll: M3 = M3 {}
+    aa: M3 = M3 {}
+    al: M3 = M3 {}
+    rl: V3 = V3 {}
+    ra: V3 = V3 {}
+}
+
+@inline(always)
+fn System.stamp(mut s: System, jl: V3, ja: V3, k: f32, f: f32) {
+    let kl = jl.scale(k)
+    let ka = ja.scale(k)
+    s.ll = s.ll.add(outer(kl, jl))
+    s.aa = s.aa.add(outer(ka, ja))
+    s.al = s.al.add(outer(ka, jl))
+    s.rl = s.rl.add(jl.scale(f))
+    s.ra = s.ra.add(ja.scale(f))
+}
+
+/// Diagonal approximation of the second derivative of a point constraint (section 3.5).
+fn System.geometric(mut s: System, r: V3, f: V3) {
+    let d = r.dot(f)
+    s.aa.r0.x += v3(r.x * f.x - d, r.y * f.x, r.z * f.x).length()
+    s.aa.r1.y += v3(r.x * f.y, r.y * f.y - d, r.z * f.y).length()
+    s.aa.r2.z += v3(r.x * f.z, r.y * f.z, r.z * f.z - d).length()
+}
+
+/// LDL^T solve of the system for minus the right hand side.
+fn System.solve(s: System) -> (V3, V3) {
+    let d1 = s.ll.r0.x
+    let l21 = s.ll.r1.x / d1
+    let l31 = s.ll.r2.x / d1
+    let l41 = s.al.r0.x / d1
+    let l51 = s.al.r1.x / d1
+    let l61 = s.al.r2.x / d1
+    let d2 = s.ll.r1.y - l21 * l21 * d1
+    let l32 = (s.ll.r2.y - l21 * l31 * d1) / d2
+    let l42 = (s.al.r0.y - l21 * l41 * d1) / d2
+    let l52 = (s.al.r1.y - l21 * l51 * d1) / d2
+    let l62 = (s.al.r2.y - l21 * l61 * d1) / d2
+    let d3 = s.ll.r2.z - (l31 * l31 * d1 + l32 * l32 * d2)
+    let l43 = (s.al.r0.z - l31 * l41 * d1 - l32 * l42 * d2) / d3
+    let l53 = (s.al.r1.z - l31 * l51 * d1 - l32 * l52 * d2) / d3
+    let l63 = (s.al.r2.z - l31 * l61 * d1 - l32 * l62 * d2) / d3
+    let d4 = s.aa.r0.x - (l41 * l41 * d1 + l42 * l42 * d2 + l43 * l43 * d3)
+    let l54 = (s.aa.r1.x - l41 * l51 * d1 - l42 * l52 * d2 - l43 * l53 * d3) / d4
+    let l64 = (s.aa.r2.x - l41 * l61 * d1 - l42 * l62 * d2 - l43 * l63 * d3) / d4
+    let d5 = s.aa.r1.y - (l51 * l51 * d1 + l52 * l52 * d2 + l53 * l53 * d3 + l54 * l54 * d4)
+    let l65 = (s.aa.r2.y - l51 * l61 * d1 - l52 * l62 * d2 - l53 * l63 * d3 - l54 * l64 * d4) / d5
+    let d6 = s.aa.r2.z - (l61 * l61 * d1 + l62 * l62 * d2 + l63 * l63 * d3 + l64 * l64 * d4 + l65 * l65 * d5)
+
+    let y1 = -s.rl.x
+    let y2 = -s.rl.y - l21 * y1
+    let y3 = -s.rl.z - l31 * y1 - l32 * y2
+    let y4 = -s.ra.x - l41 * y1 - l42 * y2 - l43 * y3
+    let y5 = -s.ra.y - l51 * y1 - l52 * y2 - l53 * y3 - l54 * y4
+    let y6 = -s.ra.z - l61 * y1 - l62 * y2 - l63 * y3 - l64 * y4 - l65 * y5
+
+    let az = y6 / d6
+    let ay = y5 / d5 - l65 * az
+    let ax = y4 / d4 - l54 * ay - l64 * az
+    let z = y3 / d3 - l43 * ax - l53 * ay - l63 * az
+    let y = y2 / d2 - l32 * z - l42 * ax - l52 * ay - l62 * az
+    let x = y1 / d1 - l21 * y - l31 * z - l41 * ax - l51 * ay - l61 * az
+    (v3(x, y, z), v3(ax, ay, az))
+}
+
+/// One scalar constraint of a joint, with the Jacobians of both bodies.
+@derive(Copy)
+struct Row {
+    jla: V3 = V3 {}
+    jaa: V3 = V3 {}
+    jlb: V3 = V3 {}
+    jab: V3 = V3 {}
+    c: f32 = 0.0
+}
+
+fn axis(i: u64) -> V3 { if i == 0 { v3(1.0, 0.0, 0.0) } else if i == 1 { v3(0.0, 1.0, 0.0) } else { v3(0.0, 0.0, 1.0) } }
+
+/// Fills the rows of one joint and returns how many it has. A world anchor is a static body at the origin.
+fn joint_rows(j: Joint, a: Body, b: Body, mut rows: [Row; 6]) -> u64 {
+    let ra = a.q.rotate(j.ra)
+    let rb = b.q.rotate(j.rb)
+    let gap = a.p.add(ra).sub(b.p.add(rb))
+    for i in 0..3 {
+        let n = axis(i)
+        rows[i] = Row { jla: n, jaa: ra.cross(n), jlb: n.neg(), jab: n.cross(rb), c: gap.get(i) }
+    }
+    if j.kind == JOINT_BALL { return 3 }
+    let size = a.half.add(b.half).scale(2.0)
+    let arm = clampf(size.dot(size), 0.25, 4.0)
+    let error = a.q.mul(j.rel).delta(b.q).scale(arm)
+    for i in 0..3 {
+        let n = axis(i).scale(arm)
+        rows[3 + i] = Row { jaa: n, jab: n.neg(), c: error.get(i) }
+    }
+    6
+}
+
+fn World.body_or_anchor(w: World, i: u32) -> Body {
+    if i == NONE { Body {} } else { w.bodies[i.to_u64()] }
+}
+
+/// Lists the manifolds, joints and soft contacts of each body, and the soft contacts of each vertex.
+fn World.adjacency(mut w: World) {
+    let n = w.bodies.len()
+    w.first.clear()
+    for _ in 0..n + 1 { w.first.push(0) }
+    let manifolds = w.manifolds.len()
+    let joints = w.joints.len()
+    for i in 0..manifolds {
+        w.first[w.manifolds[i].a.to_u64()] += 1
+        w.first[w.manifolds[i].b.to_u64()] += 1
+    }
+    for i in 0..joints {
+        let j = w.joints[i]
+        if j.broken { continue }
+        if j.a != NONE { w.first[j.a.to_u64()] += 1 }
+        w.first[j.b.to_u64()] += 1
+    }
+    for i in 0..w.scontacts.len() {
+        if w.scontacts[i].body != NONE { w.first[w.scontacts[i].body.to_u64()] += 1 }
+    }
+    // Each entry becomes the end of its list, then the fill walks it back to the start.
+    let total: u32 = 0
+    for i in 0..n + 1 {
+        total += w.first[i]
+        w.first[i] = total
+    }
+    w.items.clear()
+    for _ in 0..total.to_u64() { w.items.push(0) }
+    for i in 0..manifolds {
+        let m = w.manifolds[i]
+        w.link(m.a, i.to_u32())
+        w.link(m.b, i.to_u32())
+    }
+    for i in 0..joints {
+        let j = w.joints[i]
+        if j.broken { continue }
+        if j.a != NONE { w.link(j.a, (manifolds + i).to_u32()) }
+        w.link(j.b, (manifolds + i).to_u32())
+    }
+    for i in 0..w.scontacts.len() {
+        if w.scontacts[i].body != NONE { w.link(w.scontacts[i].body, (manifolds + joints + i).to_u32()) }
+    }
+
+    let count = w.vmass.len()
+    if count == 0 { return }
+    w.touch_start.clear()
+    for _ in 0..count + 1 { w.touch_start.push(0) }
+    for i in 0..w.scontacts.len() {
+        let c = w.scontacts[i]
+        for k in 0..c.count.to_u64() { w.touch_start[c.v[k].to_u64()] += 1 }
+    }
+    let sum: u32 = 0
+    for v in 0..count + 1 {
+        sum += w.touch_start[v]
+        w.touch_start[v] = sum
+    }
+    w.touch.clear()
+    for _ in 0..sum.to_u64() { w.touch.push(0) }
+    for i in 0..w.scontacts.len() {
+        let c = w.scontacts[i]
+        for k in 0..c.count.to_u64() {
+            let v = c.v[k].to_u64()
+            w.touch_start[v] -= 1
+            w.touch[w.touch_start[v].to_u64()] = (i * 4 + k).to_u32()
+        }
+    }
+}
+
+fn World.link(mut w: World, body: u32, item: u32) {
+    let b = body.to_u64()
+    w.first[b] -= 1
+    w.items[w.first[b].to_u64()] = item
+}
+
+/// Force of a contact point before and after the friction cone (Eq. 13 and section 3.3).
+fn contact_force(p: Point, c: V3, friction: f32) -> (V3, bool) {
+    let f = v3(p.k.x * c.x + p.lam.x, p.k.y * c.y + p.lam.y, p.k.z * c.z + p.lam.z)
+    f.x = std.f32.min(f.x, 0.0)
+    let bound = -f.x * friction
+    let slide = std.f32.sqrt(f.y * f.y + f.z * f.z)
+    if slide <= bound { return (f, true) }
+    let s = bound / std.f32.max(slide, 1.0e-9)
+    (v3(f.x, f.y * s, f.z * s), false)
+}
+
+fn contact_c(p: Point, basis: M3, dla: V3, daa: V3, dlb: V3, dab: V3) -> V3 {
+    let move_ab = dla.sub(dlb)
+    v3(
+        p.c0.x * (1.0 - ALPHA) + basis.r0.dot(move_ab) + p.aa.r0.dot(daa) + p.ab.r0.dot(dab),
+        p.c0.y * (1.0 - ALPHA) + basis.r1.dot(move_ab) + p.aa.r1.dot(daa) + p.ab.r1.dot(dab),
+        p.c0.z * (1.0 - ALPHA) + basis.r2.dot(move_ab) + p.aa.r2.dot(daa) + p.ab.r2.dot(dab))
+}
+
+/// Force of a soft contact in its frame (n, t, b), with the stiffness for the Hessian.
+@derive(Copy)
+struct Response {
+    force: V3 = V3 {}
+    k: V3 = V3 {}
+    error: V3 = V3 {}
+    bound: f32 = 0.0
+    slip: f32 = 0.0
+    active: bool = false
+}
+
+fn respond(c: SContact, d: V3) -> Response {
+    let delta = d.sub(c.d0)
+    let error = v3(
+        (1.0 - ALPHA) * c.c0.x + c.n.dot(delta),
+        (1.0 - ALPHA) * c.c0.y + c.t.dot(delta),
+        (1.0 - ALPHA) * c.c0.z + c.b.dot(delta))
+    let raw = c.k.x * error.x + c.lambda.x
+    let normal = std.f32.max(std.f32.min(raw, c.adhesion), -c.limit)
+    let ft = c.k.y * error.y + c.lambda.y
+    let fb = c.k.z * error.z + c.lambda.z
+    let bound = (std.f32.max(-normal, 0.0) + c.adhesion) * c.friction
+    let slip = std.f32.sqrt(ft * ft + fb * fb)
+    let k = c.k
+    if c.adhesion > 0.0 && raw > c.adhesion && error.x > 0.001 { k.x = std.f32.min(k.x, c.adhesion / error.x) }
+    if slip > bound {
+        let scale = if slip > 0.0 { bound / slip } else { 0.0 }
+        ft *= scale
+        fb *= scale
+        // Stiffness rescaling (Eq. 14): the Hessian follows the clamped friction force.
+        k.y *= scale
+        k.z *= scale
+    }
+    Response { force: v3(normal, ft, fb), k, error, bound, slip, active: normal < 0.0 || error.x <= 0.0 || c.adhesion > 0.0 }
+}
+
+fn World.stamp_joint(w: World, index: u64, body: u32, mut s: System) {
+    let j = w.joints[index]
+    let a = w.body_or_anchor(j.a)
+    let b = w.bodies[j.b.to_u64()]
+    let rows: [Row; 6] = [Row {}; 6]
+    let count = joint_rows(j, a, b, mut rows)
+    let is_a = body == j.a
+    let total = V3 {}
+    for i in 0..count {
+        let r = rows[i]
+        let f = j.k[i] * (r.c - j.c0[i] * ALPHA) + j.lam[i]
+        if is_a { s.stamp(r.jla, r.jaa, j.k[i], f) } else { s.stamp(r.jlb, r.jab, j.k[i], f) }
+        if i < 3 { total = total.add(r.jla.scale(f)) }
+    }
+    if is_a { s.geometric(a.q.rotate(j.ra), total) } else { s.geometric(b.q.rotate(j.rb).neg(), total) }
+}
+
+fn World.stamp_manifold(w: World, index: u64, body: u32, mut s: System) {
+    let ia = w.manifolds[index].a.to_u64()
+    let ib = w.manifolds[index].b.to_u64()
+    let count = w.manifolds[index].count.to_u64()
+    let friction = w.manifolds[index].friction
+    let basis = w.manifolds[index].basis
+    let is_a = body == ia.to_u32()
+    let dla = w.bodies[ia].dl
+    let daa = w.bodies[ia].da
+    let dlb = w.bodies[ib].dl
+    let dab = w.bodies[ib].da
+    let n0 = basis.r0
+    let n1 = basis.r1
+    let n2 = basis.r2
+    if !is_a {
+        n0 = n0.neg()
+        n1 = n1.neg()
+        n2 = n2.neg()
+    }
+    for i in 0..count {
+        let p = w.manifolds[index].points[i]
+        let c = contact_c(p, basis, dla, daa, dlb, dab)
+        let (f, _) = contact_force(p, c, friction)
+        let j: M3 = if is_a { p.aa } else { p.ab }
+        s.stamp(n0, j.r0, p.k.x, f.x)
+        s.stamp(n1, j.r1, p.k.y, f.y)
+        s.stamp(n2, j.r2, p.k.z, f.z)
+    }
+}
+
+fn World.stamp_soft(w: World, index: u64, mut s: System) {
+    let c = w.scontacts[index]
+    let r = respond(c, relative(c, w.x, w.bodies.view_of()))
+    if !r.active { return }
+    let arm = w.bodies[c.body.to_u64()].q.rotate(c.r)
+    let n = c.n.scale(c.sign)
+    let t = c.t.scale(c.sign)
+    let b = c.b.scale(c.sign)
+    s.stamp(n, arm.cross(n), r.k.x, r.force.x)
+    s.stamp(t, arm.cross(t), r.k.y, r.force.y)
+    s.stamp(b, arm.cross(b), r.k.z, r.force.z)
+}
+
+fn World.primal(mut w: World) {
+    let inv = 1.0 / (STEP * STEP)
+    let manifolds = w.manifolds.len()
+    let joints = w.joints.len()
+    let count = w.bodies.len()
+    for i in 0..count {
+        let b = w.bodies[i]
+        if b.resting() || !b.active { continue }
+        let r = rotation(b.q)
+        let inertia = r.mul(diag(b.inertia.x, b.inertia.y, b.inertia.z)).mul(r.transpose()).scale(inv)
+        let m = b.mass * inv
+        let s = System {
+            ll: diag(m, m, m),
+            aa: inertia,
+            rl: b.p.sub(b.y).scale(m),
+            ra: inertia.apply(b.q.delta(b.qy))
+        }
+        let body = i.to_u32()
+        for n in w.first[i].to_u64()..w.first[i + 1].to_u64() {
+            let item = w.items[n].to_u64()
+            if item < manifolds {
+                w.stamp_manifold(item, body, mut s)
+            } else if item < manifolds + joints {
+                w.stamp_joint(item - manifolds, body, mut s)
+            } else {
+                w.stamp_soft(item - manifolds - joints, mut s)
+            }
+        }
+        let (dl, da) = s.solve()
+        if !std.f32.is_finite(dl.x + dl.y + dl.z + da.x + da.y + da.z) { continue }
+        let p = b.p.add(dl)
+        let q = b.q.turn(da)
+        w.bodies[i].p = p
+        w.bodies[i].q = q
+        w.bodies[i].dl = p.sub(b.p0)
+        w.bodies[i].da = q.delta(b.q0)
+    }
+}
+
+/// Newton step of one vertex (VBD Eq. 4 to 6). The damping follows the strain rate only.
+fn World.solve_vertex(mut w: World, v: u64) {
+    let soft = w.soft[w.home[v].to_u64()]
+    if soft.asleep || !soft.active { return }
+    let here = load3(w.x, v)
+    let inertia = w.vmass[v] / (STEP * STEP)
+    let force = load3(w.yt, v).sub(here).scale(inertia)
+    let hessian = Sym3 { xx: inertia, yy: inertia, zz: inertia }
+    let damp = SOFT_DAMPING / STEP
+    let local = elastic(w.x, w.xt, w.group_index, w.group_data, w.group_start[v], w.group_start[v + 1], soft.mu, soft.lambda, damp)
+    force = force.add(local.force)
+    let grow = 1.0 + damp
+    hessian.xx += local.hessian.xx * grow
+    hessian.xy += local.hessian.xy * grow
+    hessian.xz += local.hessian.xz * grow
+    hessian.yy += local.hessian.yy * grow
+    hessian.yz += local.hessian.yz * grow
+    hessian.zz += local.hessian.zz * grow
+
+    for e in w.touch_start[v].to_u64()..w.touch_start[v + 1].to_u64() {
+        let entry = w.touch[e].to_u64()
+        let c = w.scontacts[entry / 4]
+        let weight = c.w[entry % 4]
+        let r = respond(c, relative(c, w.x, w.bodies.view_of()))
+        if !r.active { continue }
+        force = force.sub(c.n.scale(r.force.x * weight)).sub(c.t.scale(r.force.y * weight)).sub(c.b.scale(r.force.z * weight))
+        let ww = weight * weight
+        hessian.add_outer(c.n, r.k.x * ww)
+        hessian.add_outer(c.t, r.k.y * ww)
+        hessian.add_outer(c.b, r.k.z * ww)
+    }
+
+    let step = hessian.solve(force)
+    let length = step.length()
+    if length > SOFT_MAX_STEP { step = step.scale(SOFT_MAX_STEP / length) }
+    store3(mut w.x, v, here.add(step))
+}
+
+/// Updates the multipliers and the stiffness of every constraint (Eq. 11, 12 and 16).
+fn World.dual(mut w: World) {
+    for i in 0..w.manifolds.len() {
+        let ia = w.manifolds[i].a.to_u64()
+        let ib = w.manifolds[i].b.to_u64()
+        if w.bodies[ia].resting() && w.bodies[ib].resting() { continue }
+        let count = w.manifolds[i].count.to_u64()
+        let basis = w.manifolds[i].basis
+        let friction = w.manifolds[i].friction
+        let dla = w.bodies[ia].dl
+        let daa = w.bodies[ia].da
+        let dlb = w.bodies[ib].dl
+        let dab = w.bodies[ib].da
+        for n in 0..count {
+            let p = w.manifolds[i].points[n]
+            let c = contact_c(p, basis, dla, daa, dlb, dab)
+            let (f, inside) = contact_force(p, c, friction)
+            if w.method == 2 {
+                p.stick = inside && std.f32.sqrt(c.y * c.y + c.z * c.z) < STICK
+                w.manifolds[i].points[n] = p
+                continue
+            }
+            p.lam = f
+            if f.x < 0.0 { p.k.x = std.f32.min(p.k.x + BETA_LIN * std.f32.abs(c.x), K_MAX) }
+            if inside {
+                p.k.y = std.f32.min(p.k.y + BETA_LIN * std.f32.abs(c.y), K_MAX)
+                p.k.z = std.f32.min(p.k.z + BETA_LIN * std.f32.abs(c.z), K_MAX)
+                p.stick = std.f32.sqrt(c.y * c.y + c.z * c.z) < STICK
+            } else {
+                p.stick = false
+            }
+            w.manifolds[i].points[n] = p
+        }
+    }
+    if w.method != 2 {
+        for i in 0..w.joints.len() {
+            let j = w.joints[i]
+            if j.broken { continue }
+            let a = w.body_or_anchor(j.a)
+            let b = w.bodies[j.b.to_u64()]
+            if a.resting() && b.resting() { continue }
+            let rows: [Row; 6] = [Row {}; 6]
+            let count = joint_rows(j, a, b, mut rows)
+            for n in 0..count {
+                let c = rows[n].c - j.c0[n] * ALPHA
+                j.lam[n] = j.k[n] * c + j.lam[n]
+                let beta: f32 = if n < 3 { BETA_LIN } else { BETA_ANG }
+                j.k[n] = std.f32.min(j.k[n] + beta * std.f32.abs(c), K_MAX)
+            }
+            w.joints[i] = j
+        }
+    }
+    for i in 0..w.scontacts.len() {
+        let c = w.scontacts[i]
+        if w.soft[w.home[c.v[0].to_u64()].to_u64()].asleep { continue }
+        let r = respond(c, relative(c, w.x, w.bodies.view_of()))
+        c.lambda = r.force
+        if w.method == 2 {
+            c.lambda = V3 {}
+            w.scontacts[i] = c
+            continue
+        }
+        if r.force.x < 0.0 { c.k.x = std.f32.min(c.k.x + SOFT_BETA * std.f32.abs(r.error.x), SOFT_K_MAX) }
+        if r.slip <= r.bound {
+            c.k.y = std.f32.min(c.k.y + SOFT_BETA * std.f32.abs(r.error.y), SOFT_K_MAX)
+            c.k.z = std.f32.min(c.k.z + SOFT_BETA * std.f32.abs(r.error.z), SOFT_K_MAX)
+            c.stick = r.error.y * r.error.y + r.error.z * r.error.z < 0.0004
+        } else {
+            c.stick = false
+        }
+        w.scontacts[i] = c
+    }
+}
+
+fn World.warm_start(mut w: World) {
+    for i in 0..w.manifolds.len() {
+        let ia = w.manifolds[i].a.to_u64()
+        let ib = w.manifolds[i].b.to_u64()
+        let a = w.bodies[ia]
+        let b = w.bodies[ib]
+        if a.resting() && b.resting() { continue }
+        let light: f32 = if a.mass <= 0.0 { b.mass } else if b.mass <= 0.0 { a.mass } else { std.f32.min(a.mass, b.mass) }
+        let low = clampf(0.1 * light / (STEP * STEP), K_MIN, 2000.0)
+        for n in 0..w.manifolds[i].count.to_u64() {
+            let p = w.manifolds[i].points[n]
+            p.lam = p.lam.scale(ALPHA * GAMMA)
+            p.k = v3(clampf(p.k.x * GAMMA, low, K_MAX), clampf(p.k.y * GAMMA, low, K_MAX), clampf(p.k.z * GAMMA, low, K_MAX))
+            if w.method == 2 {
+                p.lam = V3 {}
+                p.k = v3(VBD_STIFFNESS, VBD_STIFFNESS, VBD_STIFFNESS)
+            }
+            w.manifolds[i].points[n] = p
+        }
+    }
+    for i in 0..w.joints.len() {
+        let j = w.joints[i]
+        if j.broken { continue }
+        let a = w.body_or_anchor(j.a)
+        let b = w.bodies[j.b.to_u64()]
+        if a.resting() && b.resting() { continue }
+        let rows: [Row; 6] = [Row {}; 6]
+        let count = joint_rows(j, a, b, mut rows)
+        let low = clampf(0.1 * std.f32.max(a.mass, b.mass) / (STEP * STEP), K_MIN, 4000.0)
+        for n in 0..count {
+            j.c0[n] = rows[n].c
+            j.lam[n] = j.lam[n] * ALPHA * GAMMA
+            let start: f32 = if n < 3 { low } else { K_MIN }
+            j.k[n] = clampf(j.k[n] * GAMMA, start, K_MAX)
+            if w.method == 2 {
+                j.lam[n] = 0.0
+                j.k[n] = VBD_STIFFNESS
+            }
+        }
+        w.joints[i] = j
+    }
+}
+
+/// Breaks the joints whose force passed their strength, and wakes what they held.
+fn World.break_joints(mut w: World) {
+    for i in 0..w.joints.len() {
+        let j = w.joints[i]
+        if j.broken || j.fracture <= 0.0 { continue }
+        let force = v3(j.lam[0], j.lam[1], j.lam[2]).length()
+        let torque = v3(j.lam[3], j.lam[4], j.lam[5]).length()
+        if force > j.fracture || torque > j.fracture * 1.5 { w.joints[i].broken = true }
+    }
+}
+
+/// Inertial targets and initial guesses (VBD section 3.7).
+fn World.predict(mut w: World) {
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        b.p0 = b.p
+        b.q0 = b.q
+        b.dl = V3 {}
+        b.da = V3 {}
+        if !b.resting() && b.active {
+            b.y = b.p.add(b.v.scale(STEP)).add(v3(0.0, -GRAVITY * STEP * STEP, 0.0))
+            b.qy = b.q.turn(b.w.scale(STEP))
+        }
+        w.bodies[i] = b
+    }
+    // Forces see the state at the start of the step, before the initial guess.
+    w.warm_start()
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.resting() || !b.active { continue }
+        let falling = clampf(-(b.v.y - b.pv.y) / STEP / GRAVITY, 0.0, 1.0)
+        b.p = b.p.add(b.v.scale(STEP)).add(v3(0.0, -GRAVITY * falling * STEP * STEP, 0.0))
+        b.q = b.q.turn(b.w.scale(STEP))
+        b.dl = b.p.sub(b.p0)
+        b.da = b.q.delta(b.q0)
+        w.bodies[i] = b
+    }
+    for s in 0..w.soft.len() {
+        let soft = w.soft[s]
+        if soft.asleep || !soft.active { continue }
+        for i in soft.vertex0..soft.vertex1 {
+            let x = load3(w.x, i)
+            let v = load3(w.vel, i)
+            store3(mut w.xt, i, x)
+            let moved = x.add(v.scale(STEP))
+            store3(mut w.yt, i, v3(moved.x, moved.y - GRAVITY * STEP * STEP, moved.z))
+            let falling = clampf((load3(w.vprev, i).y - v.y) / (STEP * GRAVITY), 0.0, 1.0)
+            store3(mut w.x, i, v3(moved.x, moved.y - falling * GRAVITY * STEP * STEP, moved.z))
+        }
+    }
+}
+
+fn World.finish(mut w: World) {
+    let s = 1.0 / STEP
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.resting() || !b.active { continue }
+        b.pv = b.v
+        b.v = limit(b.p.sub(b.p0).scale(s), MAX_SPEED)
+        b.w = limit(b.q.delta(b.q0).scale(s), MAX_SPIN)
+        // Round things lose speed on the floor, else they roll for ever.
+        if b.shape != SHAPE_BOX && b.touch > 0 {
+            b.w = b.w.scale(0.99)
+            b.v = v3(b.v.x * 0.996, b.v.y, b.v.z * 0.996)
+            // Rolling resistance holds a slow one on a floor that is not quite level.
+            if b.v.length() < 0.5 && (b.kind == KIND_TARGET || b.kind == KIND_SHOT) {
+                b.w = b.w.scale(0.8)
+                b.v = v3(b.v.x * 0.85, b.v.y, b.v.z * 0.85)
+            }
+        }
+        w.bodies[i] = b
+    }
+    for n in 0..w.soft.len() {
+        let soft = w.soft[n]
+        if soft.asleep || !soft.active { continue }
+        for i in soft.vertex0..soft.vertex1 {
+            let x = load3(w.x, i)
+            let previous = load3(w.xt, i)
+            store3(mut w.vprev, i, load3(w.vel, i))
+            let v = limit(x.sub(previous).scale(s * 0.999), MAX_SPEED)
+            if std.f32.is_finite(v.x + v.y + v.z) {
+                store3(mut w.vel, i, v)
+            } else {
+                store3(mut w.x, i, previous)
+                store3(mut w.vel, i, V3 {})
+            }
+        }
+    }
+}
+
+pub fn limit(v: V3, max: f32) -> V3 {
+    let l = v.length()
+    if l > max { v.scale(max / l) } else { v }
+}
+
+/// Sums the forces and contacts on each body, and puts to sleep what does not move.
+fn World.sleep(mut w: World) {
+    for i in 0..w.bodies.len() {
+        w.bodies[i].touch = 0
+        if !w.bodies[i].asleep { w.bodies[i].load = 0.0 }
+    }
+    for i in 0..w.manifolds.len() {
+        let a = w.manifolds[i].a.to_u64()
+        let b = w.manifolds[i].b.to_u64()
+        w.bodies[a].touch += 1
+        w.bodies[b].touch += 1
+        let force: f32 = 0.0
+        for n in 0..w.manifolds[i].count.to_u64() { force -= w.manifolds[i].points[n].lam.x }
+        if !w.bodies[a].asleep { w.bodies[a].load += force }
+        if !w.bodies[b].asleep { w.bodies[b].load += force }
+    }
+    for i in 0..w.joints.len() {
+        let j = w.joints[i]
+        if j.broken || j.a == NONE { continue }
+        let a = w.bodies[j.a.to_u64()]
+        let b = w.bodies[j.b.to_u64()]
+        if a.asleep && !b.resting() && b.v.length() > WAKE_SPEED { w.wake(j.a) }
+        if b.asleep && !a.resting() && a.v.length() > WAKE_SPEED { w.wake(j.b) }
+    }
+    if !w.sleeping { return }
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.mass <= 0.0 || !b.active { continue }
+        if b.asleep {
+            if b.touch < b.rested { w.wake(i.to_u32()) }
+            continue
+        }
+        if b.v.length() < SLEEP_SPEED && b.w.length() < SLEEP_SPIN && b.kind != KIND_SHOT {
+            b.still += 1
+        } else {
+            b.still = 0
+        }
+        if b.still >= SLEEP_STEPS {
+            b.asleep = true
+            b.rested = b.touch
+            b.v = V3 {}
+            b.w = V3 {}
+            b.pv = V3 {}
+        }
+        w.bodies[i] = b
+    }
+    for s in 0..w.soft.len() {
+        let soft = w.soft[s]
+        if soft.asleep || !soft.active { continue }
+        let fastest: f32 = 0.0
+        for i in soft.vertex0..soft.vertex1 { fastest = std.f32.max(fastest, load3(w.vel, i).length()) }
+        let still: u32 = if fastest < SLEEP_SPEED * 2.0 { soft.still + 1 } else { 0 }
+        w.soft[s].still = still
+        if still >= SLEEP_STEPS && !soft.shot {
+            w.soft[s].asleep = true
+            for i in soft.vertex0..soft.vertex1 {
+                store3(mut w.vel, i, V3 {})
+                store3(mut w.vprev, i, V3 {})
+                store3(mut w.xt, i, load3(w.x, i))
+            }
+        }
+    }
+}
+
+pub fn World.step(mut w: World) {
+    w.detect()
+    w.detect_soft()
+    w.predict()
+    w.adjacency()
+    let soft = w.vorder.len()
+    for _ in 0..w.iterations {
+        w.primal()
+        for i in 0..soft { w.solve_vertex(w.vorder[i].to_u64()) }
+        w.dual()
+    }
+    w.break_joints()
+    w.recover()
+    w.finish()
+    w.sleep()
+}

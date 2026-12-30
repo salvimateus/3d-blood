@@ -1,0 +1,682 @@
+/// The rules: the slingshot, the critters and their abilities, the damage of each step, the score and the time.
+namespace sling
+
+pub const SHOT_PLAIN: u32 = 0
+pub const SHOT_IRON: u32 = 1
+pub const SHOT_SPLIT: u32 = 2
+pub const SHOT_BOMB: u32 = 3
+pub const SHOT_JELLY: u32 = 4
+pub const SHOT_SHOCK: u32 = 5
+pub const SHOT_KINDS: u32 = 6
+/// What a pea pod splits into.
+pub const SHOT_PEA: u32 = 6
+
+pub const STATE_AIM: u32 = 0
+pub const STATE_FLY: u32 = 1
+pub const STATE_WON: u32 = 2
+pub const STATE_LOST: u32 = 3
+
+/// What the player asks for in one frame.
+@derive(Copy)
+pub struct Controls {
+    dt: f32 = 0.016666667
+    /// The pull of the pouch as a fraction of the longest one: back and down are negative.
+    px: f32 = 0.0
+    py: f32 = 0.0
+    /// Turn of the shot towards the depth, in radians.
+    yaw: f32 = 0.0
+    launch: bool = false
+    ability: bool = false
+    cycle: bool = false
+    /// A shot kind plus one.
+    choose: u32 = 0
+    orbit: f32 = 0.0
+    tilt: f32 = 0.0
+    zoom: f32 = 1.0
+    spawn: bool = false
+    aiming: bool = false
+    /// Width of the screen over its height.
+    aspect: f32 = 1.7778
+}
+
+@derive(Copy)
+pub struct Spark {
+    p: V3 = V3 {}
+    v: V3 = V3 {}
+    life: f32 = 0.0
+    total: f32 = 1.0
+    size: f32 = 0.1
+    color: V3 = V3 {}
+    /// 0 dust, 1 splinter, 2 spark, 3 juice, 4 glass shard, 5 ring of a shock.
+    kind: u32 = 0
+}
+
+pub struct Game {
+    world: World
+    start: World
+    level: u32 = 2
+    state: u32 = 0
+    queue: Vec<u32> = []
+    /// Kind of the critter in flight, its bodies or its jelly, and whether the ability is still unused.
+    flying: u32 = 0
+    shots: Vec<u32> = []
+    jelly: Option<u64> = .None
+    armed: bool = false
+    flight: f32 = 0.0
+    touched: f32 = 0.0
+    targets: u32 = 0
+    left: u32 = 0
+    score: f32 = 0.0
+    value: f32 = 0.0
+    total_value: f32 = 0.0
+    stars: u32 = 0
+    used: u32 = 0
+    time: f32 = 0.0
+    /// Seconds on the screen, for what moves in the background.
+    clock: f32 = 0.0
+    pending: f32 = 0.0
+    slow: f32 = 0.0
+    slowed: bool = false
+    /// How far the view has moved towards what falls, and the seconds left of the first look at the stage.
+    drift: V3 = V3 {}
+    intro: f32 = 0.0
+    /// The box that the view must show: the sling and the stage as built.
+    low: V3 = V3 {}
+    high: V3 = V3 {}
+    energy: f32 = 0.0
+    events: Vec<Event> = []
+    sparks: Vec<Spark> = []
+    seed: u64 = 12345
+    camera: V3 = V3 {}
+    reach: f32 = 40.0
+    focus: V3 = V3 {}
+    orbit: f32 = 0.0
+    tilt: f32 = 0.0
+    zoom: f32 = 1.0
+    aim_px: f32 = -0.7
+    aim_py: f32 = -0.45
+    aim_yaw: f32 = 0.0
+    aiming: bool = false
+    calm: f32 = 0.0
+    /// The meshes of the jellies changed.
+    dirty: u32 = 1
+}
+
+fn remove_at(mut list: Vec<u32>, at: u64) -> u32 {
+    let item = list[at]
+    for i in at + 1..list.len() { list[i - 1] = list[i] }
+    list.truncate(list.len() - 1)
+    item
+}
+
+pub fn pouch() -> V3 { v3(SLING_X, SLING_Y, 0.0) }
+
+/// Where the pouch is for a pull, which is also where the shot starts.
+pub fn pouch_at(px: f32, py: f32, yaw: f32) -> V3 {
+    let length = std.f32.max(std.f32.sqrt(px * px + py * py), 1.0)
+    let reach = MAX_PULL / length
+    pouch().add(v3(px * std.f32.cos(yaw) * reach, py * reach, px * std.f32.sin(yaw) * reach))
+}
+
+pub fn shot_color(kind: u32) -> V3 {
+    if kind == SHOT_IRON { rgb(0x4a5262) } else if kind == SHOT_SPLIT { rgb(0x66b032) } else if kind == SHOT_BOMB { rgb(0x7a45d0) } else if kind == SHOT_SHOCK { rgb(0xf0b423) } else if kind == SHOT_JELLY { rgb(0x63e06a) } else if kind == SHOT_PEA { rgb(0x99d840) } else { rgb(0xd39a55) }
+}
+
+/// Velocity of a shot for a pull of the pouch.
+pub fn launch_velocity(px: f32, py: f32, yaw: f32) -> V3 {
+    let length = std.f32.sqrt(px * px + py * py)
+    if length < 0.0001 { return V3 {} }
+    let power = std.f32.min(length, 1.0)
+    let speed = MIN_LAUNCH + (MAX_LAUNCH - MIN_LAUNCH) * power
+    let x = -px / length
+    let y = -py / length
+    v3(x * std.f32.cos(yaw), y, x * std.f32.sin(yaw)).scale(speed)
+}
+
+pub fn value_of(material: u32) -> f32 {
+    if material == MAT_GLASS { 900.0 } else if material == MAT_METAL { 700.0 } else if material == MAT_ICE { 250.0 } else if material == MAT_STONE { 180.0 } else if material == MAT_BRICK { 220.0 } else if material == MAT_CRATE { 500.0 } else if material == MAT_ROBOT { 2500.0 } else if material == MAT_VEG { 2000.0 } else { 300.0 }
+}
+
+fn queue_of(level: u32) -> Vec<u32> {
+    if level == LEVEL_WOOD { [SHOT_PLAIN, SHOT_PLAIN, SHOT_SPLIT, SHOT_IRON] } else if level == LEVEL_JELLY { [SHOT_JELLY, SHOT_IRON, SHOT_BOMB, SHOT_PLAIN] } else if level == LEVEL_FORTRESS { [SHOT_PLAIN, SHOT_SPLIT, SHOT_IRON, SHOT_BOMB, SHOT_SHOCK, SHOT_JELLY, SHOT_BOMB, SHOT_IRON, SHOT_SPLIT, SHOT_BOMB] } else { [SHOT_PLAIN] }
+}
+
+/// A stage with its bodies at rest.
+pub fn stage(level: u32, method: u32) -> World {
+    let w = build(level)
+    if method == 2 {
+        // The comparison starts from the stacked state and never sleeps.
+        w.method = 2
+        w.sleeping = false
+    } else {
+        w.settle()
+    }
+    w
+}
+
+pub fn Game.new(level: u32, method: u32) -> Game {
+    let start = stage(level, method)
+    let world = start.clone()
+    let g = Game { world, start, level }
+    g.restart()
+    // The first look at the castle goes from its top down to the sling.
+    if level == LEVEL_FORTRESS { g.intro = INTRO }
+    g
+}
+
+/// Back to the stage as it was built, at once.
+pub fn Game.restart(mut g: Game) {
+    g.world = g.start.clone()
+    g.queue = queue_of(g.level)
+    g.state = STATE_AIM
+    g.shots.clear()
+    g.jelly = .None
+    g.armed = false
+    g.events.clear()
+    g.sparks.clear()
+    g.slow = 0.0
+    g.slowed = false
+    g.drift = V3 {}
+    g.intro = 0.0
+    g.time = 0.0
+    g.pending = 0.0
+    g.score = 0.0
+    g.value = 0.0
+    g.stars = 0
+    g.used = 0
+    g.seed = 12345
+    g.targets = 0
+    g.total_value = 0.0
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.kind == KIND_TARGET { g.targets += 1 }
+        if b.mass > 0.0 { g.total_value += b.mass * value_of(b.material) }
+    }
+    g.left = g.targets
+    g.dirty += 1
+    g.low = v3(SLING_X - 2.4, 0.0, -2.0)
+    g.high = v3(SLING_X + 2.0, SLING_Y + 1.5, 2.0)
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.mass <= 0.0 || !b.active { continue }
+        g.low = g.low.min(v3(b.p.x - 0.6, 0.0, b.p.z - 0.5))
+        g.high = g.high.max(v3(b.p.x + 0.6, b.p.y + 0.6, b.p.z + 0.5))
+    }
+}
+
+@overflow(wrap)
+fn Game.random(mut g: Game) -> f32 {
+    g.seed = g.seed * 6364136223846793005 + 1442695040888963407
+    (g.seed >> 40).to_u32().to_f32() / 16777216.0
+}
+
+fn Game.scatter(mut g: Game) -> V3 { v3(g.random() - 0.5, g.random() - 0.5, g.random() - 0.5) }
+
+pub fn Game.burst(mut g: Game, at: V3, kind: u32, count: u64, color: V3, speed: f32, size: f32) {
+    for _ in 0..count {
+        if g.sparks.len() >= 700 { return }
+        let out = g.scatter().scale(speed * 2.0)
+        let v = v3(out.x, std.f32.abs(out.y) * (if kind == 0 { 0.5 } else { 1.3 }), out.z)
+        let life: f32 = (if kind == 0 { 1.3 } else if kind == 2 { 0.5 } else { 1.1 }) * (0.6 + 0.8 * g.random())
+        let spread = g.scatter().scale(0.5)
+        g.sparks.push(Spark { p: at.add(spread), v, life, total: life, size: size * (0.6 + 0.8 * g.random()), color, kind })
+    }
+}
+
+fn Game.emit(mut g: Game, kind: u32, strength: f32, material: u32, at: V3) {
+    if g.events.len() < 40 { g.events.push(Event { kind, strength, material, at }) }
+}
+
+/// Removes a target in a splash and counts it.
+fn Game.pop(mut g: Game, i: u64) {
+    let b = g.world.bodies[i]
+    g.world.bodies[i].active = false
+    g.world.wake_around(b.p, 1.2)
+    if g.left > 0 { g.left -= 1 }
+    g.score += b.mass * value_of(b.material)
+    g.burst(b.p, 3, 26, b.color, 4.0, 0.16)
+    g.burst(b.p, 0, 6, v3(0.95, 0.92, 0.85), 1.5, 0.5)
+    g.emit(EVENT_POP, 1.0, b.material, b.p)
+}
+
+/// Splits a body, or what stands for it: a target pops and an explosive lights.
+fn Game.ruin(mut g: Game, i: u64) {
+    let b = g.world.bodies[i]
+    if !b.active { return }
+    if b.kind == KIND_TARGET {
+        g.pop(i)
+        return
+    }
+    if b.material == MAT_CRATE && b.kind == KIND_PART {
+        if b.fuse == 0 { g.world.bodies[i].fuse = 5 }
+        return
+    }
+    if !g.world.split(i) { return }
+    let strength = std.f32.min(b.mass, 2.0) * 0.5 + 0.2
+    g.emit(EVENT_BREAK, strength, b.material, b.p)
+    if b.material == MAT_GLASS {
+        g.burst(b.p, 4, 22, v3(0.42, 0.72, 0.82), 4.0, 0.14)
+    } else if b.material == MAT_WOOD {
+        g.burst(b.p, 1, 12, rgb(0xd8a768), 3.5, 0.2)
+        g.burst(b.p, 0, 4, rgb(0xcdb190), 1.0, 0.5)
+    } else if b.material == MAT_ICE {
+        g.burst(b.p, 4, 16, v3(0.85, 0.95, 1.0), 3.0, 0.18)
+    } else {
+        g.burst(b.p, 0, 10, if b.material == MAT_BRICK { rgb(0xc9856a) } else { rgb(0xbdb6ab) }, 1.6, 0.6)
+        g.burst(b.p, 1, 5, b.color, 3.0, 0.16)
+    }
+}
+
+fn Game.explode(mut g: Game, at: V3, radius: f32, power: f32) {
+    let broken = g.world.blast(at, radius, power, true)
+    for n in 0..broken.len() {
+        let i = broken[n].to_u64()
+        // A second explosive goes off a moment later, so that the chain can be seen.
+        if g.world.bodies[i].material == MAT_CRATE && g.world.bodies[i].fuse == 0 { g.world.bodies[i].fuse = 10 } else { g.ruin(i) }
+    }
+    g.burst(at, 2, 60, v3(1.0, 0.65, 0.2), 11.0, 0.16)
+    g.burst(at, 0, 10, v3(0.33, 0.29, 0.27), 3.0, 0.7)
+    g.burst(at, 2, 6, v3(1.0, 0.9, 0.5), 3.0, 0.45)
+    g.burst(at, 1, 16, rgb(0x5a3a2a), 9.0, 0.2)
+    g.slow = std.f32.max(g.slow, 0.9)
+    g.emit(EVENT_EXPLODE, 1.0, MAT_CRATE, at)
+}
+
+/// Adds the body of one critter.
+fn Game.critter(mut g: Game, kind: u32, at: V3, velocity: V3, radius: f32, mass: f32) -> u32 {
+    let body = ball_body(at, radius, MAT_CRITTER, mass)
+    body.kind = KIND_SHOT
+    body.variant = kind
+    body.friction = 0.7
+    body.color = shot_color(kind)
+    body.v = velocity
+    body.pv = velocity
+    g.world.add(move body)
+}
+
+fn Game.launch(mut g: Game, c: Controls) {
+    if g.queue.len() == 0 { return }
+    let velocity = launch_velocity(c.px, c.py, c.yaw)
+    if velocity.length() < 1.0 { return }
+    let kind = g.queue[0]
+    if g.level != LEVEL_FREE {
+        let _ = remove_at(mut g.queue, 0)
+    }
+    // The critter of the last shot leaves the stage.
+    for n in 0..g.shots.len() {
+        let i = g.shots[n].to_u64()
+        if g.world.bodies[i].active {
+            g.world.bodies[i].active = false
+            g.world.wake_around(g.world.bodies[i].p, 1.0)
+            g.burst(g.world.bodies[i].p, 0, 8, v3(0.9, 0.88, 0.82), 1.2, 0.5)
+        }
+    }
+    g.shots.clear()
+    if g.jelly is .Some(old) {
+        if g.world.soft[old].active {
+            g.world.soft[old].active = false
+            g.world.wake_around(g.world.soft_center(old), 1.5)
+        }
+    }
+    g.jelly = .None
+    g.used += 1
+    g.flying = kind
+    g.armed = true
+    g.flight = 0.0
+    g.touched = 0.0
+    g.slowed = false
+    g.state = STATE_FLY
+    let at = pouch_at(c.px, c.py, c.yaw)
+    if kind == SHOT_JELLY {
+        let s = g.world.add_jelly(at, v3(0.65, 0.65, 0.65), 3, 3, 3, 0.22, 120.0, rgb(0x63e06a))
+        let soft = g.world.soft[s]
+        for i in soft.vertex0..soft.vertex1 {
+            // Heavier than the jelly of the stage, so that it strikes with force.
+            g.world.vmass[i] *= 2.6
+            store3(mut g.world.vel, i, velocity)
+            store3(mut g.world.vprev, i, velocity)
+        }
+        g.world.soft[s].shot = true
+        g.world.soft[s].sticky = 1000
+        g.jelly = .Some(s)
+        g.dirty += 1
+    } else {
+        let radius: f32 = if kind == SHOT_IRON { 0.62 } else if kind == SHOT_SPLIT { 0.46 } else { 0.55 }
+        let mass: f32 = if kind == SHOT_IRON { 12.0 } else if kind == SHOT_SPLIT { 2.6 } else if kind == SHOT_SHOCK { 3.0 } else { 3.6 }
+        let id = g.critter(kind, at, velocity, radius, mass)
+        g.shots.push(id)
+    }
+    g.emit(EVENT_LAUNCH, velocity.length() / MAX_LAUNCH, MAT_CRITTER, at)
+}
+
+/// Where the critter in flight is.
+pub fn Game.shot_at(g: Game) -> Option<V3> {
+    if g.jelly is .Some(s) {
+        if g.world.soft[s].active { return .Some(g.world.soft_center(s)) }
+    }
+    if g.shots.len() > 0 {
+        let b = g.world.bodies[g.shots[0].to_u64()]
+        if b.active { return .Some(b.p) }
+    }
+    .None
+}
+
+fn Game.use_ability(mut g: Game) {
+    if !g.armed || g.state != STATE_FLY { return }
+    let .Some(at) = g.shot_at() else { return }
+    g.armed = false
+    g.emit(EVENT_ABILITY, 1.0, g.flying, at)
+    let kind = g.flying
+    if kind == SHOT_JELLY {
+        let .Some(s) = g.jelly else { return }
+        g.world.soft[s].sticky = 0
+        g.world.soft[s].asleep = false
+        let soft = g.world.soft[s]
+        for i in soft.vertex0..soft.vertex1 {
+            let next = load3(g.world.vel, i).add(v3(4.0, 11.0, 0.0))
+            store3(mut g.world.vel, i, next)
+        }
+        g.emit(EVENT_BOING, 1.0, MAT_JELLY, at)
+        return
+    }
+    let i = g.shots[0].to_u64()
+    let b = g.world.bodies[i]
+    g.world.wake(i.to_u32())
+    if kind == SHOT_PLAIN {
+        g.world.bodies[i].v = limit(b.v.scale(1.35).add(v3(1.5, 0.0, 0.0)), MAX_SPEED)
+        g.burst(at, 0, 14, v3(1.0, 0.95, 0.9), 2.0, 0.4)
+    } else if kind == SHOT_IRON {
+        g.world.bodies[i].v = v3(b.v.x * 0.35, -26.0, b.v.z * 0.35)
+        g.burst(at, 2, 14, v3(0.8, 0.85, 1.0), 4.0, 0.2)
+    } else if kind == SHOT_SPLIT {
+        let side = b.v.cross(v3(0.0, 1.0, 0.0)).normal()
+        let up = side.cross(b.v).normal()
+        for way in [-1.0f32, 1.0] {
+            let velocity = b.v.add(side.scale(way * 3.2)).add(up.scale(way * 1.8))
+            let id = g.critter(SHOT_PEA, b.p.add(side.scale(way * 1.0)), velocity, 0.46, 2.6)
+            g.shots.push(id)
+        }
+        g.world.bodies[i].variant = SHOT_PEA
+        g.burst(at, 2, 18, v3(0.6, 1.0, 0.4), 4.0, 0.18)
+    } else if kind == SHOT_BOMB {
+        g.world.bodies[i].active = false
+        g.explode(at, 5.5, 24.0)
+    } else if kind == SHOT_SHOCK {
+        let broken = g.world.blast(at, 7.0, 13.0, false)
+        let _ = broken.len()
+        g.world.bodies[i].v = b.v
+        g.sparks.push(Spark { p: at, v: V3 {}, life: 0.5, total: 0.5, size: 7.0, color: v3(1.0, 0.85, 0.35), kind: 5 })
+        g.burst(at, 0, 20, v3(1.0, 0.95, 0.8), 6.0, 0.6)
+        g.emit(EVENT_SHOCK, 1.0, MAT_CRITTER, at)
+    }
+}
+
+/// Breaks what the last step hit too hard, lights fuses and makes the noise of the impacts.
+fn Game.damage(mut g: Game) {
+    for n in 0..g.world.impacts.len() {
+        let hit = g.world.impacts[n]
+        let a = g.world.bodies[hit.a.to_u64()]
+        let b = g.world.bodies[hit.b.to_u64()]
+        let soft = if a.mass <= 0.0 { b } else if b.mass <= 0.0 { a } else if a.mass < b.mass { a } else { b }
+        let mass = std.f32.min(soft.mass, 3.0)
+        let strength = clampf(hit.speed * std.f32.sqrt(mass) / 14.0, 0.0, 1.0)
+        if strength < 0.06 { continue }
+        let other = if soft.p.sub(a.p).length() < 0.001 { b } else { a }
+        let material: u32 = if soft.material == MAT_CRITTER { other.material } else { soft.material }
+        g.emit(EVENT_IMPACT, strength, material, hit.at)
+        if strength > 0.18 {
+            // Dust only rises near the floor, where it does not hide the blocks.
+            if hit.at.y < 1.6 { g.burst(hit.at, 0, 1 + (strength * 3.0).to_u64(), rgb(0xd9c7a8), 1.0 + strength, 0.3) }
+            if material == MAT_METAL { g.burst(hit.at, 2, 8, v3(1.0, 0.8, 0.4), 4.0, 0.1) }
+        }
+    }
+    let count = g.world.bodies.len()
+    for i in 0..count {
+        let b = g.world.bodies[i]
+        if !b.active || b.mass <= 0.0 { continue }
+        if b.fuse > 0 {
+            g.world.bodies[i].fuse = b.fuse - 1
+            if b.fuse == 1 {
+                g.world.bodies[i].active = false
+                g.score += b.mass * value_of(b.material)
+                g.explode(b.p, 3.8, 13.0)
+            }
+            continue
+        }
+        if b.asleep { continue }
+        if b.p.y < -5.0 || std.f32.abs(b.p.x) > 80.0 || std.f32.abs(b.p.z) > 45.0 {
+            if b.kind == KIND_TARGET { g.pop(i) } else { g.world.bodies[i].active = false }
+            continue
+        }
+        let strong = toughness(b.material)
+        if strong <= 0.0 { continue }
+        if g.world.blow(i) > strong { g.ruin(i) }
+    }
+}
+
+/// Destruction: what left its place or broke counts once.
+fn Game.count(mut g: Game) {
+    let energy: f32 = 0.0
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.mass <= 0.0 || b.kind == KIND_SHOT { continue }
+        if b.active && !b.asleep { energy += 0.5 * b.mass * std.f32.min(b.v.dot(b.v), 100.0) }
+        if b.scored || b.kind != KIND_PART { continue }
+        if !b.active || b.p.sub(b.home).length() > 1.4 {
+            g.world.bodies[i].scored = true
+            if b.active || b.material != MAT_CRATE {
+                g.score += b.mass * value_of(b.material)
+                g.value += b.mass
+            }
+        }
+    }
+    g.energy = energy
+}
+
+fn Game.rules(mut g: Game) {
+    if g.state == STATE_FLY {
+        g.flight += STEP
+        let contact: bool = if g.jelly is .Some(s) { g.world.soft[s].touched } else if g.shots.len() > 0 { g.world.bodies[g.shots[0].to_u64()].touch > 0 } else { false }
+        if contact && g.flight > 0.1 { g.touched += STEP }
+        // Ground and walls end the chance of the ability, except for the ones that act on impact.
+        if g.touched > 0.0 && g.flying != SHOT_BOMB && g.flying != SHOT_SHOCK && g.flying != SHOT_JELLY { g.armed = false }
+        if g.jelly is .Some(s) {
+            if g.world.soft[s].sticky > 0 && g.world.soft[s].touched {
+                if g.world.soft[s].sticky > 80 { g.world.soft[s].sticky = 80 }
+                g.world.soft[s].sticky -= 1
+                if g.touched <= STEP * 1.5 { g.emit(EVENT_BOING, 0.6, MAT_JELLY, g.world.soft_center(s)) }
+            }
+        }
+        if g.touched > 1.0 && g.flying == SHOT_BOMB && g.armed { g.use_ability() }
+        if g.touched > 1.6 || g.flight > 7.0 || g.shot_at().is_none() && g.flight > 0.5 {
+            g.state = STATE_AIM
+            g.calm = 0.0
+        }
+    } else {
+        g.calm = if g.energy < 1.5 { g.calm + STEP } else { 0.0 }
+    }
+    // The comparison is a demonstration: it has no winner.
+    if g.state == STATE_WON || g.state == STATE_LOST || g.world.method == 2 { return }
+    if g.targets > 0 && g.left == 0 {
+        g.state = STATE_WON
+        let spare = g.queue.len().to_u32()
+        let share = g.score / std.f32.max(g.total_value, 1.0)
+        g.stars = if g.level == LEVEL_FORTRESS { if share > 0.75 || spare >= 4 { 3 } else if share > 0.55 || spare >= 2 { 2 } else { 1 } } else if spare >= 2 { 3 } else if spare == 1 { 2 } else { 1 }
+        g.score += spare.to_f32() * 2000.0
+        g.emit(EVENT_WIN, 1.0, 0, g.focus)
+    } else if g.level != LEVEL_FREE && g.queue.len() == 0 && g.state == STATE_AIM && (g.calm > 2.5 || g.flight > 14.0) {
+        g.state = STATE_LOST
+        g.emit(EVENT_LOSE, 1.0, 0, g.focus)
+    }
+    if g.state == STATE_AIM && g.queue.len() == 0 { g.flight += STEP }
+}
+
+fn Game.animate(mut g: Game) {
+    let keep: u64 = 0
+    for i in 0..g.sparks.len() {
+        let s = g.sparks[i]
+        s.life -= STEP
+        if s.life <= 0.0 { continue }
+        if s.kind == 0 {
+            s.v = s.v.scale(0.93)
+            s.v.y += 0.012
+            s.p = s.p.add(s.v.scale(STEP))
+        } else if s.kind != 5 {
+            s.v.y -= GRAVITY * STEP * (if s.kind == 2 { 0.5 } else { 1.0 })
+            s.p = s.p.add(s.v.scale(STEP))
+            if s.p.y < s.size * 0.3 {
+                s.p.y = s.size * 0.3
+                s.v = v3(s.v.x * 0.5, -s.v.y * 0.25, s.v.z * 0.5)
+            }
+        }
+        g.sparks[keep] = s
+        keep += 1
+    }
+    g.sparks.truncate(keep)
+}
+
+/// One fixed step of the rules and of the physics.
+pub fn Game.tick(mut g: Game) {
+    // Fewer iterations when nearly everything flies: the eye cannot follow each contact then.
+    let awake: u64 = 0
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.active && !b.asleep && b.mass > 0.0 { awake += 1 }
+    }
+    g.world.iterations = if awake > 420 { 6 } else { ITERATIONS }
+    g.world.step()
+    g.time += STEP
+    g.damage()
+    g.count()
+    g.rules()
+    g.animate()
+}
+
+/// One frame of the display. Returns the fraction of a step that the picture is ahead of the physics.
+pub fn Game.frame(mut g: Game, c: Controls) -> f32 {
+    g.orbit = clampf(g.orbit + c.orbit, -1.2, 1.2)
+    g.tilt = clampf(g.tilt + c.tilt, -0.2, 0.75)
+    g.zoom = clampf(g.zoom * c.zoom, 0.35, 2.2)
+    g.aiming = c.aiming
+    if c.aiming || c.launch {
+        g.aim_px = c.px
+        g.aim_py = c.py
+        g.aim_yaw = c.yaw
+    }
+    if c.choose > 0 && g.level == LEVEL_FREE { g.queue = [c.choose - 1] }
+    if c.choose > 0 && g.level != LEVEL_FREE {
+        for n in 0..g.queue.len() {
+            if g.queue[n] == c.choose - 1 {
+                let kind = remove_at(mut g.queue, n)
+                g.queue.push(g.queue[0])
+                g.queue[0] = kind
+                break
+            }
+        }
+    }
+    if c.cycle {
+        if g.level == LEVEL_FREE {
+            g.queue[0] = (g.queue[0] + 1) % SHOT_KINDS
+        } else if g.queue.len() > 1 {
+            let first = remove_at(mut g.queue, 0)
+            g.queue.push(first)
+        }
+    }
+    let over: bool = g.state == STATE_WON
+    if c.ability { g.use_ability() }
+    if c.launch && !over && g.state == STATE_AIM { g.launch(c) }
+    if c.spawn && g.level == LEVEL_FREE { g.spawn() }
+
+    let dt = clampf(c.dt, 0.0, 0.05)
+    g.clock += dt
+    let rate: f32 = 1.0
+    if g.slow > 0.0 {
+        g.slow -= dt
+        rate = 0.35
+    }
+    // A large collapse plays in slow motion once for each shot.
+    if !g.slowed && g.energy > 260.0 && g.used > 0 {
+        g.slow = 2.2
+        g.slowed = true
+    }
+    if c.launch || c.aiming { g.intro = 0.0 }
+    g.pending += dt * rate
+    let steps: u32 = 0
+    while g.pending >= STEP && steps < 2 {
+        g.tick()
+        g.pending -= STEP
+        steps += 1
+    }
+    // A slow machine drops time and does not spiral.
+    if g.pending >= STEP { g.pending = 0.0 }
+    g.steer(dt, clampf(c.aspect, 0.4, 3.0))
+    g.pending / STEP
+}
+
+/// A calm view: the sling and the whole stage stay in the frame, and the camera only leans slowly towards the
+/// impact and what falls.
+fn Game.steer(mut g: Game, dt: f32, aspect: f32) {
+    let (base, distance) = fit(g.low, g.high, CAMERA_YAW, CAMERA_PITCH, aspect)
+    let lean = V3 {}
+    if g.state == STATE_FLY && g.energy <= 40.0 {
+        if g.shot_at() is .Some(p) { lean = v3(clampf((p.x - base.x) * 0.08, -1.2, 1.2), clampf((p.y - base.y) * 0.05, -0.3, 0.6), 0.0) }
+    } else if g.energy > 40.0 {
+        // The centre of the moving mass, without the critters.
+        let sum = V3 {}
+        let total: f32 = 0.0
+        for i in 0..g.world.bodies.len() {
+            let b = g.world.bodies[i]
+            if !b.active || b.asleep || b.mass <= 0.0 || b.kind != KIND_PART { continue }
+            let weight = b.mass * std.f32.min(b.v.length(), 4.0)
+            sum = sum.add(b.p.scale(weight))
+            total += weight
+        }
+        if total > 1.0 {
+            let middle = sum.scale(1.0 / total).sub(base)
+            lean = v3(clampf(middle.x * 0.2, -1.5, 1.5), clampf(middle.y * 0.15, -0.8, 0.4), 0.0)
+        }
+    }
+    // Two filters in a row, so that the camera also starts and stops softly.
+    g.drift = g.drift.lerp(lean, clampf(dt * 0.6, 0.0, 1.0))
+    let target = base.add(g.drift)
+    if g.intro > 0.0 {
+        g.intro -= dt
+        // From the top of the giant to the sling and back to the whole field.
+        let t = clampf(1.0 - g.intro / INTRO, 0.0, 1.0) * 2.0
+        let part = if t < 1.0 { t } else { t - 1.0 }
+        let s = part * part * (3.0 - 2.0 * part)
+        let top = v3(17.0, 14.0, 0.0)
+        let sling = v3(SLING_X + 3.0, 4.5, 0.0)
+        g.camera = if t < 1.0 { top.lerp(sling, s) } else { sling.lerp(target, s) }
+        g.reach = if t < 1.0 { 20.0 } else { 20.0 + (distance - 20.0) * s }
+    } else {
+        let ease = clampf(dt * 1.5, 0.0, 1.0)
+        g.camera = g.camera.lerp(target, ease)
+        g.reach += (distance - g.reach) * ease
+    }
+    if g.time < 0.02 && g.used == 0 && g.intro <= 0.0 {
+        g.camera = target
+        g.reach = distance
+    }
+    g.focus = g.camera
+}
+
+fn Game.spawn(mut g: Game) {
+    if g.world.bodies.len() + 30 > MAX_BODIES { return }
+    let x = g.random() * 16.0 + 2.0
+    let z = g.random() * 10.0 - 5.0
+    let kind = (g.random() * 6.0).to_u64()
+    if kind == 0 && g.world.soft.len() < 14 {
+        let _ = g.world.add_jelly(v3(x, 13.0, z), v3(0.8, 0.8, 0.8), 3, 3, 3, 0.3, 70.0, rgb(0xff8a3c))
+        g.dirty += 1
+    } else if kind == 1 {
+        g.world.crate(x, 12.0, z)
+    } else {
+        for n in 0..5 {
+            let material: u32 = if kind == 2 { MAT_WOOD } else if kind == 3 { MAT_ICE } else if kind == 4 { MAT_STONE } else { MAT_GLASS }
+            let body = box_body(v3(x, 11.0 + n.to_u32().to_f32() * 0.72, z), v3(0.35, 0.35, 0.35), material)
+            body.color = if material == MAT_WOOD { rgb(0xc58a4a) } else if material == MAT_ICE { rgb(0xcfeaff) } else if material == MAT_STONE { rgb(0x8f8a83) } else { rgb(0x9fd8e8) }
+            let _ = g.world.add(move body)
+        }
+    }
+}

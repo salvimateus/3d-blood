@@ -1,0 +1,37 @@
+namespace crane
+
+/// The worst first judgement of a scene and both values at the end.
+fn measure(scene: u32, method: u32, iterations: u32, steps: u32) -> (f32, f32, f32) {
+    let lab = new_lab(scene, 0, method, iterations)
+    let out: [f32; 8] = [0.0; 8]
+    lab.run(steps, 0, mut out)
+    (out[0], out[2], out[3])
+}
+
+test "a pendulum of 50 bodies with a ball 50,000 times heavier does not stretch like gum" {
+    let (paper, _, _) = measure(SCENE_PENDULUM, 0, 10, 600)
+    let (common, _, _) = measure(SCENE_PENDULUM, 1, 10, 600)
+    dbg("pendulum worst stretch avbd=$paper% common=$common%")
+    assert(paper < 8.0)
+    assert(common > 40.0)
+}
+
+test "a house of cards stands before the balls arrive" {
+    let (fallen, _, _) = measure(SCENE_CARDS, 0, 10, 150)
+    assert(fallen < 1.0)
+}
+
+test "the net holds the heavy ball with the paper method and not with impulses" {
+    let (_, held, _) = measure(SCENE_MAIL, 0, 10, 240)
+    let (_, lost, _) = measure(SCENE_MAIL, 1, 10, 240)
+    dbg("mail ball height avbd=$held common=$lost")
+    assert(held > 2.0)
+    assert(lost < 1.5)
+}
+
+test "stiff springs are almost solved with one iteration" {
+    let (_, one, _) = measure(SCENE_SPRINGS, 0, 1, 600)
+    let (_, many, _) = measure(SCENE_SPRINGS, 0, 100, 600)
+    dbg("spring sag cm 1 iteration=$one 100 iterations=$many")
+    assert(std.f32.abs(one - many) < 0.1 * many)
+}

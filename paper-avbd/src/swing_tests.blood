@@ -1,0 +1,79 @@
+namespace crane
+
+/// Worst motion of the chassis while the truck stands: slide in metres, tilt in degrees and the
+/// highest gap under a wheel in metres.
+struct Motion { slide: f32 = 0.0, tilt: f32 = 0.0, lift: f32 = 0.0 }
+
+fn watch(mut g: Game, steps: u64, c: Controls, from: V3, mut m: Motion) {
+    for _ in 0..steps {
+        g.tick(c)
+        g.events.clear()
+        let chassis = g.world.bodies[g.truck.chassis.to_u64()]
+        let moved = chassis.p.sub(from)
+        m.slide = std.f32.max(m.slide, std.f32.sqrt(moved.x * moved.x + moved.z * moved.z))
+        let up = chassis.q.rotate(v3(0.0, 1.0, 0.0)).y
+        m.tilt = std.f32.max(m.tilt, std.f32.acos(std.f32.clamp(up, -1.0, 1.0)) * 57.29578)
+        for i in 0..4 {
+            let wheel = g.world.bodies[g.truck.wheels[i].to_u64()]
+            m.lift = std.f32.max(m.lift, wheel.p.y - WHEEL_RADIUS)
+        }
+    }
+}
+
+/// An empty yard with the truck parked, the arm raised and the chain at its longest.
+fn parked() -> Game {
+    let g = new_game(LEVEL_SANDBOX, 0)
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.role == ROLE_NONE && b.mass > 0.0 { g.world.bodies[i].active = false }
+    }
+    for _ in 0..240 { g.tick(Controls { pitch: 0.01, reel: 0.03 }) }
+    for _ in 0..240 { g.tick(Controls {}) }
+    g
+}
+
+/// Full turns of the arm at its largest speed, in one direction and then in the other.
+fn full_swing(sense: f32, pitch: f32) -> Motion {
+    let g = parked()
+    let from = g.world.bodies[g.truck.chassis.to_u64()].p
+    let m = Motion {}
+    let turn = Controls { yaw: sense * 1.7 * STEP, pitch: pitch * STEP }
+    watch(mut g, 480, turn, from, mut m)
+    watch(mut g, 240, Controls { yaw: -sense * 1.7 * STEP }, from, mut m)
+    watch(mut g, 240, Controls {}, from, mut m)
+    m
+}
+
+test "the parked truck holds still in a full swing to each side" {
+    for (sense, pitch) in [(1.0f32, 0.0f32), (-1.0f32, 0.0f32), (1.0f32, -0.9f32), (-1.0f32, -0.9f32)] {
+        let m = full_swing(sense, pitch)
+        dbg("swing sense=$sense pitch=$pitch slide=${m.slide * 100.0}cm tilt=${m.tilt}deg lift=${m.lift * 100.0}cm")
+        assert(m.slide < 0.05 && m.tilt < 3.0 && m.lift < 0.03)
+    }
+}
+
+test "the parked truck holds still with the ball stuck on a fixed object" {
+    for sense in [1.0f32, -1.0f32] {
+        let g = parked()
+        let ball = g.world.bodies[g.truck.ball.to_u64()]
+        let anchor = g.world.add_static(ball.p.add(v3(0.0, -3.0, 0.0)), v3(0.1, 0.1, 0.1), rgb(0x808080), MAT_STONE)
+        g.world.weld(anchor, g.truck.ball, 0.0)
+        g.remember()
+        let from = g.world.bodies[g.truck.chassis.to_u64()].p
+        let m = Motion {}
+        watch(mut g, 120, Controls { yaw: sense * 1.7 * STEP }, from, mut m)
+        watch(mut g, 120, Controls { pitch: 0.9 * STEP }, from, mut m)
+        watch(mut g, 120, Controls { reel: -1.8 * STEP }, from, mut m)
+        dbg("stuck sense=$sense slide=${m.slide * 100.0}cm tilt=${m.tilt}deg lift=${m.lift * 100.0}cm")
+        assert(m.slide < 0.05 && m.tilt < 3.0 && m.lift < 0.03)
+    }
+}
+
+test "the truck is at least fifteen times heavier than the ball" {
+    let g = parked()
+    let truck: f32 = g.world.bodies[g.truck.chassis.to_u64()].mass + g.world.bodies[g.truck.arm.to_u64()].mass
+    for i in 0..4 { truck += g.world.bodies[g.truck.wheels[i].to_u64()].mass }
+    let ball = g.world.bodies[g.truck.ball.to_u64()].mass
+    dbg("truck=$truck arm=${g.world.bodies[g.truck.arm.to_u64()].mass} ball=$ball")
+    assert(truck >= 15.0 * ball)
+}

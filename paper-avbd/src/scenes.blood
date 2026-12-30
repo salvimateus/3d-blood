@@ -1,0 +1,219 @@
+/// Builders of the structures that the levels, the measurements and the tests share.
+namespace crane
+
+pub const MAT_WOOD: u32 = 0
+pub const MAT_STONE: u32 = 1
+pub const MAT_METAL: u32 = 2
+pub const MAT_RUBBER: u32 = 3
+pub const MAT_PAINT: u32 = 4
+pub const MAT_GRASS: u32 = 5
+pub const MAT_GOLD: u32 = 6
+pub const MAT_GLASS: u32 = 7
+/// Added to a material to draw the shape as a screen that shows what is behind it.
+pub const MAT_SEE_THROUGH: u32 = 16
+
+pub const MESH_BOX: u32 = 0
+pub const MESH_SPHERE: u32 = 1
+pub const MESH_CYLINDER: u32 = 2
+pub const MESH_LINK: u32 = 3
+pub const MESH_NONE: u32 = 4
+
+pub const ROLE_NONE: u32 = 0
+pub const ROLE_TARGET: u32 = 1
+pub const ROLE_TRUCK: u32 = 2
+pub const ROLE_CHAIN: u32 = 3
+pub const ROLE_BALL: u32 = 4
+pub const ROLE_PROP: u32 = 5
+
+pub fn rgb(hex: u32) -> V3 {
+    v3(((hex >> 16) & 255).to_f32() / 255.0, ((hex >> 8) & 255).to_f32() / 255.0, (hex & 255).to_f32() / 255.0)
+}
+
+/// A warm palette of painted wood.
+pub fn palette(i: u64) -> V3 {
+    let colors: [u32; 6] = [0xe2725b, 0xf2b35e, 0x8fb8a8, 0x6d8fb3, 0xd9cbb0, 0xb5677a]
+    rgb(colors[i % 6])
+}
+
+pub fn World.add_static(mut w: World, p: V3, half: V3, color: V3, material: u32) -> u32 {
+    let b = box_body(p, half, 0.0)
+    b.color = color
+    b.material = material
+    b.friction = 0.8
+    w.add(b)
+}
+
+pub fn World.add_block(mut w: World, p: V3, half: V3, density: f32, color: V3, material: u32) -> u32 {
+    let b = box_body(p, half, density * 8.0 * half.x * half.y * half.z)
+    b.color = color
+    b.material = material
+    b.friction = 0.6
+    w.add(b)
+}
+
+/// A single column of cubes of one metre, the hardest stack to keep still.
+pub fn World.add_column(mut w: World, at: V3, size: f32, count: u64) -> u32 {
+    let first: u32 = 0
+    let h = size * 0.5
+    for i in 0..count {
+        let id = w.add_block(at.add(v3(0.0, h + size * i.to_u32().to_f32(), 0.0)), v3(h, h, h), 300.0, palette(i), MAT_WOOD)
+        if i == 0 { first = id }
+    }
+    first
+}
+
+/// Layers of three bars that alternate in direction, with gold bars as targets.
+pub fn World.add_tower(mut w: World, at: V3, layers: u64) {
+    let height: f32 = 0.5
+    let width: f32 = 0.6
+    for layer in 0..layers {
+        let y = at.y + height * 0.5 + height * layer.to_u32().to_f32()
+        let turned = layer % 2 == 1
+        for i in 0..3 {
+            let offset = (i.to_u32().to_f32() - 1.0) * width
+            let p: V3 = if turned { v3(at.x, y, at.z + offset) } else { v3(at.x + offset, y, at.z) }
+            let half: V3 = if turned { v3(width * 1.5, height * 0.5, width * 0.49) } else { v3(width * 0.49, height * 0.5, width * 1.5) }
+            let gold = layer % 4 == 3 && i == 1
+            let color: V3 = if gold { rgb(0xffc933) } else { palette(layer * 3 + i) }
+            let id = w.add_block(p, half, 400.0, color, if gold { MAT_GOLD } else { MAT_WOOD })
+            if gold { w.bodies[id.to_u64()].role = ROLE_TARGET }
+        }
+    }
+}
+
+/// A hanging chain from a fixed point to a heavy ball; returns the ball.
+pub fn World.add_chain(mut w: World, from: V3, direction: V3, links: u64, length: f32, ball_mass: f32, ratio: f32, group: u32) -> u32 {
+    let step = length / links.to_u32().to_f32()
+    let mass = ball_mass / ratio
+    let previous: u32 = NONE
+    let at = from
+    let turn = quat_from_z(direction)
+    for i in 0..links {
+        let next = at.add(direction.scale(step))
+        let body = box_body(at.add(next).scale(0.5), v3(0.07, 0.07, step * 0.5), mass)
+        body.q = turn.mul(quat_axis(v3(0.0, 0.0, 1.0), if i % 2 == 0 { 0.0 } else { 1.5707963 }))
+        body.group = group
+        body.mesh = MESH_LINK
+        body.role = ROLE_CHAIN
+        body.color = rgb(0x5b6068)
+        body.material = MAT_METAL
+        body.friction = 0.3
+        let id = w.add(body)
+        let joint = w.join(JOINT_BALL, previous, id, at)
+        w.joints[joint.to_u64()].load = ball_mass
+        previous = id
+        at = next
+    }
+    let ball = ball_body(at.add(direction.scale(BALL_RADIUS)), BALL_RADIUS, ball_mass)
+    ball.group = group
+    ball.role = ROLE_BALL
+    ball.color = rgb(0x3b3f46)
+    ball.material = MAT_METAL
+    let id = w.add(ball)
+    let joint = w.join(JOINT_BALL, previous, id, at)
+    w.joints[joint.to_u64()].load = ball_mass
+    id
+}
+
+/// The rotation that takes the z axis to `d`.
+pub fn quat_from_z(d: V3) -> Quat {
+    let z = v3(0.0, 0.0, 1.0)
+    let axis = z.cross(d)
+    if axis.length() < 0.001 {
+        if d.z > 0.0 { return Quat {} }
+        return quat_axis(v3(0.0, 1.0, 0.0), 3.14159265)
+    }
+    quat_axis(axis.normal(), std.f32.acos(std.f32.clamp(z.dot(d), -1.0, 1.0)))
+}
+
+/// Largest distance between the two anchors of a chain joint, and the stretch of the whole chain.
+pub fn World.joint_gap(w: World, index: u64) -> f32 {
+    let j = w.joints[index]
+    let a = w.body_or_anchor(j.a)
+    let b = w.bodies[j.b.to_u64()]
+    a.p.add(a.q.rotate(j.ra)).sub(b.p.add(b.q.rotate(j.rb))).length()
+}
+
+/// Weld of two blocks that breaks under load.
+pub fn World.weld(mut w: World, a: u32, b: u32, fracture: f32) {
+    let at = w.bodies[a.to_u64()].p.add(w.bodies[b.to_u64()].p).scale(0.5)
+    let j = w.join(JOINT_WELD, a, b, at)
+    w.joints[j.to_u64()].fracture = fracture
+}
+
+/// A two-storey house: walls of welded blocks and a roof of planks.
+pub fn World.add_house(mut w: World, at: V3, fracture: f32) {
+    for storey in 0..2 {
+        let base = at.y + storey.to_u32().to_f32() * 2.0
+        // The last two bricks of each side, to weld the row above to them.
+        let previous: [u32; 8] = [NONE; 8]
+        for level in 0..3 {
+            let y = base + 0.3 + level.to_u32().to_f32() * 0.6
+            for side in 0..4 {
+                // The middle row of the front and back walls leaves a window between two posts.
+                let window = level == 1 && side % 2 == 0
+                let angle = side.to_u32().to_f32() * 1.5707963
+                let turn = quat_axis(v3(0.0, 1.0, 0.0), angle)
+                for k in 0..2 {
+                    let offset: f32 = if window { 1.42 } else { 0.92 }
+                    let local = v3((k.to_u32().to_f32() - 0.5) * offset - 0.25, 0.0, 1.2)
+                    let p = v3(at.x, y, at.z).add(turn.rotate(local))
+                    let body = box_body(p, v3(if window { 0.2 } else { 0.45 }, 0.3, 0.25), if window { 40.0 } else { 90.0 })
+                    body.q = turn
+                    body.color = if storey == 0 { rgb(0xc9715a) } else { rgb(0xe6c79c) }
+                    body.material = MAT_STONE
+                    let id = w.add(body)
+                    if k == 1 && !window { w.weld(id - 1, id, fracture) }
+                    if previous[side * 2 + k] != NONE { w.weld(previous[side * 2 + k], id, fracture) }
+                    previous[side * 2 + k] = id
+                }
+            }
+        }
+        // Floor or roof slabs rest on the walls.
+        let top = base + 1.8
+        for i in 0..3 {
+            let x = (i.to_u32().to_f32() - 1.0) * 1.0
+            let id = w.add_block(v3(at.x + x, top + 0.1, at.z), v3(0.49, 0.1, 1.55), 250.0, rgb(0x8a5a44), MAT_WOOD)
+            if i > 0 { w.weld(id - 1, id, fracture) }
+        }
+    }
+    for i in 0..3 {
+        let x = (i.to_u32().to_f32() - 1.0) * 0.9
+        let id = w.add_block(v3(at.x + x, at.y + 4.5, at.z), v3(0.3, 0.3, 0.3), 300.0, rgb(0xffc933), MAT_GOLD)
+        w.bodies[id.to_u64()].role = ROLE_TARGET
+    }
+}
+
+/// A house of cards that only friction holds.
+pub fn World.add_cards(mut w: World, at: V3, base: u64) {
+    let half = v3(0.04, 0.6, 0.45)
+    let lean: f32 = 0.3
+    let pitch = 2.0 * half.y * std.f32.sin(lean) + 0.08
+    let rise = 2.0 * half.y * std.f32.cos(lean)
+    let y = at.y
+    for level in 0..base {
+        let count = base - level
+        // The feet of a pair stay inside the deck below them.
+        let width = pitch + 2.0 * half.y * std.f32.sin(lean) + 0.09
+        let left = at.x - width * (count.to_u32().to_f32() - 1.0) * 0.5
+        for i in 0..count {
+            let x = left + width * i.to_u32().to_f32()
+            for side in 0..2 {
+                let s: f32 = if side == 0 { -1.0 } else { 1.0 }
+                let body = box_body(v3(x + s * (half.y * std.f32.sin(lean) + 0.042), y + rise * 0.5 + 0.014, at.z), half, 2.0)
+                body.q = quat_axis(v3(0.0, 0.0, 1.0), s * lean)
+                body.color = palette(level + side)
+                body.friction = 0.9
+                w.add(body)
+            }
+        }
+        if level + 1 < base {
+            for i in 0..count - 1 {
+                let x = left + width * (i.to_u32().to_f32() + 0.5)
+                let id = w.add_block(v3(x, y + rise + 0.058, at.z), v3(width * 0.49, 0.03, 0.45), 40.0, rgb(0xf4ead5), MAT_PAINT)
+                w.bodies[id.to_u64()].friction = 0.9
+            }
+        }
+        y += rise + 0.09
+    }
+}

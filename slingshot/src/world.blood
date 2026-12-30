@@ -1,0 +1,384 @@
+/// State of one stage: rigid bodies, joints, tetrahedral bodies and their contacts.
+namespace sling
+
+pub const SHAPE_BOX: u32 = 0
+pub const SHAPE_SPHERE: u32 = 1
+/// A barrel: a segment along the local z axis with a radius.
+pub const SHAPE_CAPSULE: u32 = 2
+pub const NONE: u32 = 4294967295
+
+pub const JOINT_BALL: u32 = 0
+pub const JOINT_WELD: u32 = 1
+
+pub const MAT_STONE: u32 = 0
+pub const MAT_BRICK: u32 = 1
+pub const MAT_WOOD: u32 = 2
+pub const MAT_GLASS: u32 = 3
+pub const MAT_ICE: u32 = 4
+pub const MAT_METAL: u32 = 5
+pub const MAT_RUBBER: u32 = 6
+pub const MAT_CRATE: u32 = 7
+pub const MAT_VEG: u32 = 8
+pub const MAT_ROBOT: u32 = 9
+pub const MAT_CRITTER: u32 = 10
+pub const MAT_ROPE: u32 = 11
+pub const MAT_GROUND: u32 = 12
+pub const MAT_JELLY: u32 = 13
+
+pub const KIND_PART: u32 = 0
+pub const KIND_TARGET: u32 = 1
+pub const KIND_SHOT: u32 = 2
+pub const KIND_STATIC: u32 = 3
+pub const KIND_PIECE: u32 = 4
+
+pub fn density(m: u32) -> f32 {
+    if m == MAT_STONE { 2.4 } else if m == MAT_BRICK { 1.8 } else if m == MAT_WOOD { 0.7 } else if m == MAT_GLASS { 1.2 } else if m == MAT_ICE { 0.9 } else if m == MAT_METAL { 3.6 } else if m == MAT_RUBBER { 0.9 } else if m == MAT_CRATE { 0.7 } else if m == MAT_VEG { 0.7 } else if m == MAT_ROBOT { 1.4 } else if m == MAT_ROPE { 2.0 } else { 1.0 }
+}
+
+pub fn material_friction(m: u32) -> f32 {
+    if m == MAT_STONE { 0.8 } else if m == MAT_BRICK { 0.75 } else if m == MAT_WOOD { 0.6 } else if m == MAT_GLASS { 0.4 } else if m == MAT_ICE { 0.06 } else if m == MAT_METAL { 0.45 } else if m == MAT_RUBBER { 0.95 } else { 0.65 }
+}
+
+/// Velocity change in one step that breaks a body of this material; zero means never.
+pub fn toughness(m: u32) -> f32 {
+    if m == MAT_STONE { 10.0 } else if m == MAT_BRICK { 7.0 } else if m == MAT_WOOD { 6.0 } else if m == MAT_GLASS { 2.4 } else if m == MAT_ICE { 3.4 } else if m == MAT_CRATE { 3.0 } else if m == MAT_VEG { 2.2 } else if m == MAT_ROBOT { 3.6 } else { 0.0 }
+}
+
+@derive(Copy)
+pub struct Body {
+    p: V3 = V3 {}
+    q: Quat = Quat {}
+    v: V3 = V3 {}
+    w: V3 = V3 {}
+    /// Velocity of the previous step, for the adaptive initial guess and the impact measure.
+    pv: V3 = V3 {}
+    p0: V3 = V3 {}
+    q0: Quat = Quat {}
+    /// Inertial target (Eq. 2).
+    y: V3 = V3 {}
+    qy: Quat = Quat {}
+    /// Change since the start of the step.
+    dl: V3 = V3 {}
+    da: V3 = V3 {}
+    half: V3 = V3 {}
+    mass: f32 = 0.0
+    inertia: V3 = V3 {}
+    friction: f32 = 0.6
+    shape: u32 = 0
+    /// Bodies of the same non-zero group do not collide with each other.
+    group: u32 = 0
+    active: bool = true
+    asleep: bool = false
+    still: u32 = 0
+    material: u32 = 0
+    kind: u32 = 0
+    /// What the shot of a critter does, or which face a target has.
+    variant: u32 = 0
+    mesh: u32 = 0
+    color: V3 = V3 {}
+    home: V3 = V3 {}
+    /// Sum of the normal forces in this step, and its value at rest.
+    load: f32 = 0.0
+    base: f32 = 0.0
+    scored: bool = false
+    /// Steps until an explosive goes off; zero means unlit.
+    fuse: u32 = 0
+    /// Contacts in this step, and when it fell asleep: a sleeper that loses one wakes.
+    touch: u32 = 0
+    rested: u32 = 0
+}
+
+@derive(Copy)
+pub struct Joint {
+    kind: u32 = 0
+    /// NONE means that `ra` is a fixed point of the world.
+    a: u32 = 4294967295
+    b: u32 = 0
+    ra: V3 = V3 {}
+    rb: V3 = V3 {}
+    /// Rest orientation of B in the frame of A.
+    rel: Quat = Quat {}
+    /// Force and torque at which the joint breaks; zero means never.
+    fracture: f32 = 0.0
+    broken: bool = false
+    /// Drawn as a rope or chain link between its two points.
+    seen: bool = false
+    k: [f32; 6] = [0.0; 6]
+    lam: [f32; 6] = [0.0; 6]
+    c0: [f32; 6] = [0.0; 6]
+}
+
+@derive(Copy)
+pub struct Point {
+    ra: V3 = V3 {}
+    rb: V3 = V3 {}
+    /// Constraint along (normal, tangent, tangent) at the start of the step.
+    c0: V3 = V3 {}
+    lam: V3 = V3 {}
+    k: V3 = V3 {}
+    /// Angular Jacobians, one row per direction.
+    aa: M3 = M3 {}
+    ab: M3 = M3 {}
+    stick: bool = false
+}
+
+@derive(Copy)
+pub struct Manifold {
+    a: u32 = 0
+    b: u32 = 0
+    /// Rows: normal from B to A, then two tangents.
+    basis: M3 = M3 {}
+    friction: f32 = 0.5
+    count: u32 = 0
+    points: [Point; 4] = [Point {}; 4]
+}
+
+/// A contact of soft vertices with a rigid body, with the ground or with a triangle of another jelly.
+/// d = sum w_i x_i + sign (p + R r) - q, along a normal and two tangents.
+@derive(Copy)
+pub struct SContact {
+    key: u64 = 0
+    count: u32 = 0
+    v: [u32; 4] = [0; 4]
+    w: [f32; 4] = [0.0; 4]
+    body: u32 = 4294967295
+    sign: f32 = 0.0
+    r: V3 = V3 {}
+    q: V3 = V3 {}
+    n: V3 = V3 {}
+    t: V3 = V3 {}
+    b: V3 = V3 {}
+    d0: V3 = V3 {}
+    c0: V3 = V3 {}
+    lambda: V3 = V3 {}
+    k: V3 = V3 {}
+    friction: f32 = 0.6
+    limit: f32 = 100.0
+    /// Largest pull of a sticky contact.
+    adhesion: f32 = 0.0
+    stick: bool = false
+}
+
+@derive(Copy)
+pub struct SoftBody {
+    vertex0: u64 = 0
+    vertex1: u64 = 0
+    tet0: u64 = 0
+    tet1: u64 = 0
+    surface0: u64 = 0
+    surface1: u64 = 0
+    tri0: u64 = 0
+    tri1: u64 = 0
+    mu: f32 = 40.0
+    lambda: f32 = 200.0
+    color: V3 = V3 {}
+    low: V3 = V3 {}
+    high: V3 = V3 {}
+    active: bool = true
+    asleep: bool = false
+    still: u32 = 0
+    /// A thrown jelly: its critter face, and the steps that it still sticks.
+    shot: bool = false
+    sticky: u32 = 0
+    touched: bool = false
+}
+
+/// A new contact between bodies, with its closing speed.
+@derive(Copy)
+pub struct Impact { a: u32 = 0, b: u32 = 0, speed: f32 = 0.0, at: V3 = V3 {} }
+
+pub struct World {
+    bodies: Vec<Body> = []
+    impacts: Vec<Impact> = []
+    joints: Vec<Joint> = []
+    manifolds: Vec<Manifold> = []
+    previous: Vec<Manifold> = []
+    lookup: Map<u64, u32> = Map.new()
+    /// Sweep order of the broad phase, kept between steps.
+    order: Vec<u32> = []
+    min: Vec<V3> = []
+    max: Vec<V3> = []
+    linked: Vec<u64> = []
+    // Contacts and joints of each body, rebuilt every step.
+    first: Vec<u32> = []
+    items: Vec<u32> = []
+    // Vertices of the jellies.
+    x: Vec<f32> = []
+    xt: Vec<f32> = []
+    yt: Vec<f32> = []
+    vel: Vec<f32> = []
+    vprev: Vec<f32> = []
+    vmass: Vec<f32> = []
+    rest: Vec<f32> = []
+    home: Vec<u32> = []
+    color: Vec<u32> = []
+    vorder: Vec<u32> = []
+    tets: Vec<u32> = []
+    tet_volume: Vec<f32> = []
+    group_start: Vec<u64> = []
+    group_index: Vec<u32> = []
+    group_data: Vec<f32> = []
+    surface: Vec<u32> = []
+    tris: Vec<u32> = []
+    soft: Vec<SoftBody> = []
+    scontacts: Vec<SContact> = []
+    sprevious: Vec<SContact> = []
+    slookup: Map<u64, u32> = Map.new()
+    touch_start: Vec<u32> = []
+    touch: Vec<u32> = []
+    /// 0 is AVBD, 2 is plain VBD with penalties only.
+    method: u32 = 0
+    iterations: u64 = 8
+    sleeping: bool = true
+}
+
+pub fn World.new() -> World { World { group_start: [0] } }
+
+pub fn World.add(mut w: World, move body: Body) -> u32 {
+    let b = body
+    b.home = b.p
+    b.p0 = b.p
+    b.q0 = b.q
+    w.bodies.push(b)
+    (w.bodies.len() - 1).to_u32()
+}
+
+/// A box of one material; `mass` of zero makes it static.
+pub fn box_body(p: V3, half: V3, material: u32) -> Body {
+    let mass = 8.0 * half.x * half.y * half.z * density(material)
+    box_with_mass(p, half, material, mass)
+}
+
+pub fn box_with_mass(p: V3, half: V3, material: u32, mass: f32) -> Body {
+    let k = mass / 3.0
+    Body {
+        p, half, mass, shape: SHAPE_BOX, material, friction: material_friction(material),
+        inertia: v3(k * (half.y * half.y + half.z * half.z), k * (half.x * half.x + half.z * half.z), k * (half.x * half.x + half.y * half.y))
+    }
+}
+
+pub fn static_box(p: V3, half: V3) -> Body {
+    Body { p, half, shape: SHAPE_BOX, material: MAT_GROUND, friction: 0.8, kind: KIND_STATIC }
+}
+
+pub fn ball_body(p: V3, radius: f32, material: u32, mass: f32) -> Body {
+    let i = 0.4 * mass * radius * radius
+    Body { p, half: v3(radius, radius, radius), mass, inertia: v3(i, i, i), shape: SHAPE_SPHERE, material, friction: material_friction(material), mesh: 1 }
+}
+
+/// A barrel that lies along z and rolls along x.
+pub fn barrel_body(p: V3, radius: f32, half_length: f32, material: u32) -> Body {
+    let mass = 3.1416 * radius * radius * 2.0 * half_length * density(material)
+    let across = mass * (3.0 * radius * radius + 4.0 * half_length * half_length) / 12.0
+    Body {
+        p, half: v3(radius, radius, half_length), mass, inertia: v3(across, across, 0.5 * mass * radius * radius),
+        shape: SHAPE_CAPSULE, material, friction: material_friction(material), mesh: 2
+    }
+}
+
+pub fn World.local(w: World, body: u32, point: V3) -> V3 {
+    let b = w.bodies[body.to_u64()]
+    b.q.conj().rotate(point.sub(b.p))
+}
+
+/// Joins two bodies at a point of the world.
+pub fn World.join(mut w: World, kind: u32, a: u32, b: u32, at: V3, fracture: f32) -> u32 {
+    let ra: V3 = if a == NONE { at } else { w.local(a, at) }
+    let rb = w.local(b, at)
+    let qa: Quat = if a == NONE { Quat {} } else { w.bodies[a.to_u64()].q }
+    let rel = qa.conj().mul(w.bodies[b.to_u64()].q)
+    w.joints.push(Joint { kind, a, b, ra, rb, rel, fracture })
+    (w.joints.len() - 1).to_u32()
+}
+
+pub fn pair_key(a: u32, b: u32) -> u64 {
+    let lo = std.num.min(a, b).to_u64()
+    let hi = std.num.max(a, b).to_u64()
+    lo * 4294967296 + hi
+}
+
+pub fn World.wake(mut w: World, i: u32) {
+    let n = i.to_u64()
+    w.bodies[n].asleep = false
+    w.bodies[n].still = 0
+}
+
+/// Wakes everything within a sphere.
+pub fn World.wake_around(mut w: World, at: V3, radius: f32) {
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if !b.active || !b.asleep { continue }
+        if b.p.sub(at).length() < radius + b.half.length() { w.wake(i.to_u32()) }
+    }
+    for i in 0..w.soft.len() {
+        let s = w.soft[i]
+        if at.x > s.low.x - radius && at.x < s.high.x + radius && at.y > s.low.y - radius && at.y < s.high.y + radius && at.z > s.low.z - radius && at.z < s.high.z + radius {
+            w.soft[i].asleep = false
+            w.soft[i].still = 0
+        }
+    }
+}
+
+/// Puts every body to rest, as the state of a finished stage.
+pub fn World.freeze(mut w: World) {
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        b.v = V3 {}
+        b.w = V3 {}
+        b.pv = V3 {}
+        b.still = SLEEP_STEPS
+        b.asleep = w.sleeping && b.mass > 0.0
+        b.base = b.load
+        b.home = b.p
+        b.p0 = b.p
+        b.q0 = b.q
+        w.bodies[i] = b
+    }
+    for i in 0..w.vel.len() {
+        w.vel[i] = 0.0
+        w.vprev[i] = 0.0
+        w.xt[i] = w.x[i]
+    }
+    for i in 0..w.soft.len() {
+        w.soft[i].asleep = w.sleeping
+        w.soft[i].still = SLEEP_STEPS
+    }
+}
+
+/// A hash of every position, to compare two runs bit by bit.
+@overflow(wrap)
+pub fn World.fingerprint(w: World) -> u64 {
+    let h: u64 = 1469598103934665603
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        for value in [b.p.x, b.p.y, b.p.z, b.q.x, b.q.y, b.q.z, b.q.w] {
+            h = (h ^ (value * 65536.0).to_i64().to_u64()) * 1099511628211
+        }
+    }
+    for i in 0..w.x.len() {
+        h = (h ^ (w.x[i] * 65536.0).to_i64().to_u64()) * 1099511628211
+    }
+    h
+}
+
+pub fn World.all_finite(w: World) -> bool {
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if !std.f32.is_finite(b.p.x + b.p.y + b.p.z + b.q.w + b.v.x + b.v.y + b.v.z + b.w.x + b.w.y + b.w.z) { return false }
+    }
+    for i in 0..w.x.len() {
+        if !std.f32.is_finite(w.x[i] + w.vel[i]) { return false }
+    }
+    true
+}
+
+/// Linear momentum of the moving rigid bodies and jellies.
+pub fn World.momentum(w: World) -> V3 {
+    let sum = V3 {}
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.active && b.mass > 0.0 { sum = sum.add(b.v.scale(b.mass)) }
+    }
+    for i in 0..w.vmass.len() { sum = sum.add(load3(w.vel, i).scale(w.vmass[i])) }
+    sum
+}

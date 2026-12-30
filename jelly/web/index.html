@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mesa de gelatinas em 3D</title>
+<meta name="description" content="Gelatinas elásticas para agarrar, esticar e arremessar, com a física do método AVBD.">
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light; --ink: oklch(0.24 0.04 30); --paper: oklch(0.97 0.012 70 / 0.92); --accent: oklch(0.42 0.15 20); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #c99a86; font: 0.875rem/1.4 system-ui, sans-serif; color: var(--ink); }
+  canvas { display: block; width: 100%; height: 100dvh; touch-action: none; cursor: grab; }
+  canvas.grabbing { cursor: grabbing; }
+  canvas:focus-visible { outline: 3px solid var(--accent); outline-offset: -4px; }
+  h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #status { position: fixed; inset: 0; margin: 0; display: grid; place-items: center; padding: 1.5rem; text-align: center; pointer-events: none; font-size: 1rem; }
+  #status[hidden] { display: none; }
+  details { position: fixed; background: var(--paper); border-radius: 0.75rem; box-shadow: 0 0.25rem 1rem oklch(0.2 0.05 30 / 0.22); }
+  summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0.75rem; user-select: none; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #controls { top: 0.75rem; right: 0.75rem; width: 15rem; max-height: calc(100dvh - 1.5rem); overflow: auto; }
+  #stats { top: 0.75rem; left: 0.75rem; min-width: 11rem; }
+  .body { display: grid; gap: 0.5rem; padding: 0 0.75rem 0.75rem; }
+  label { display: grid; gap: 0.15rem; }
+  label span { display: flex; justify-content: space-between; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
+  .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem; }
+  button { font: inherit; color: inherit; padding: 0.45rem 0.4rem; border-radius: 0.5rem; border: 1px solid oklch(0.45 0.06 30 / 0.45); background: oklch(0.99 0.008 70); cursor: pointer; }
+  button:active { transform: translateY(1px); }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: oklch(0.99 0.008 70); }
+  dl { display: grid; grid-template-columns: auto auto; gap: 0.1rem 0.75rem; margin: 0; padding: 0 0.75rem 0.6rem; font-variant-numeric: tabular-nums; }
+  dd { margin: 0; text-align: right; }
+  #labels { position: fixed; inset: 0; display: grid; grid-template-columns: 1fr 1fr; pointer-events: none; }
+  #labels[hidden] { display: none; }
+  #labels div { justify-self: center; align-self: start; margin-top: 4.5rem; padding: 0.5rem 0.9rem; border-radius: 0.75rem; background: var(--paper); text-align: center; box-shadow: 0 0.25rem 1rem oklch(0.2 0.05 30 / 0.22); font-variant-numeric: tabular-nums; }
+  #labels div:first-child { border-right: 0; }
+  #labels strong { display: block; font-size: 1.1rem; }
+  #labels::after { content: ""; position: absolute; top: 0; bottom: 0; left: calc(50% - 1px); width: 2px; background: var(--paper); }
+  button:disabled, input:disabled { opacity: 0.45; cursor: default; }
+  @media (max-width: 40rem) {
+    #labels div { margin-top: 3.5rem; font-size: 0.75rem; }
+    #labels strong { font-size: 0.8rem; }
+    #controls { top: auto; bottom: 0.5rem; right: 0.5rem; left: 0.5rem; width: auto; max-height: 55dvh; }
+    #stats { top: 0.5rem; left: 0.5rem; min-width: 9rem; font-size: 0.75rem; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition-duration: 1ms !important; animation-duration: 1ms !important; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Mesa de gelatinas em 3D</h1>
+  <canvas tabindex="0" role="img" aria-label="Mesa de sobremesas com gelatinas em 3D. Arraste uma gelatina para puxar e arremessar, clique duas vezes para cutucar. Arraste a mesa ou use as setas para girar; use a roda, o gesto de pinça ou as teclas mais e menos para aproximar."></canvas>
+  <p id="status" role="status">Preparando as gelatinas…</p>
+  <div id="labels" hidden>
+    <div><strong>Método do paper (AVBD)</strong><span data-side="0"></span></div>
+    <div><strong>Método comum (XPBD)</strong><span data-side="1"></span></div>
+  </div>
+  <details id="stats" open>
+    <summary>Medidas</summary>
+    <dl>
+      <dt>Método</dt><dd data-stat="method">AVBD</dd>
+      <dt>Vértices</dt><dd data-stat="vertices">0</dd>
+      <dt>Tetraedros</dt><dd data-stat="tets">0</dd>
+      <dt>Passo (ms)</dt><dd data-stat="step">0</dd>
+      <dt>Quadros/s</dt><dd data-stat="fps">0</dd>
+    </dl>
+  </details>
+  <details id="controls" open>
+    <summary>Controles</summary>
+    <div class="body">
+      <label><span>Rigidez <output data-for="stiffness">1,0×</output></span><input id="stiffness" type="range" min="-1.6" max="2.4" step="0.1" value="0"></label>
+      <label><span>Gravidade <output data-for="gravity">14</output></span><input id="gravity" type="range" min="0" max="30" step="1" value="14"></label>
+      <label><span>Peso do bloco <output data-for="mass">2 kg</output></span><input id="mass" type="range" min="0" max="7" step="0.25" value="1.11"></label>
+      <div class="buttons">
+        <button type="button" id="add">Adicionar gelatina</button>
+        <button type="button" id="drop">Soltar o bloco</button>
+        <button type="button" id="slow" aria-pressed="false">Câmera lenta</button>
+        <button type="button" id="reset">Reiniciar</button>
+        <button type="button" id="mesh" aria-pressed="false">Ver a malha</button>
+        <button type="button" id="compare" aria-pressed="false">Comparar método</button>
+        <button type="button" id="sound" aria-pressed="true">Som ligado</button>
+        <button type="button" id="paper" aria-pressed="false">Cena do paper</button>
+      </div>
+    </div>
+  </details>
+</main>
+<!--SCRIPT-->
+</body>
+</html>

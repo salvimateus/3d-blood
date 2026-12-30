@@ -1,0 +1,29 @@
+namespace crane
+
+/// Wild controls, tool changes and spawns: the state stays finite and bounded.
+fn stress(level: u32, method: u32, steps: u64) {
+    let g = new_game(level, method)
+    let c = Controls {}
+    for i in 0..steps {
+        if i % 40 == 0 {
+            c = Controls {
+                steer: g.rand() * 2.0 - 1.0, throttle: g.rand() * 2.0 - 0.6, brake: g.rand() > 0.9,
+                yaw: (g.rand() - 0.5) * 0.08, pitch: (g.rand() - 0.5) * 0.04, reel: (g.rand() - 0.5) * 0.08
+            }
+        }
+        if i % 170 == 169 { g.use_magnet() }
+        if i % 260 == 259 { g.switch_tool() }
+        if i % 310 == 309 { g.spawn(1 + (i / 310).to_u32() % 3) }
+        g.tick(c)
+        g.events.clear()
+    }
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        assert(std.f32.is_finite(b.p.x + b.p.y + b.p.z + b.q.x + b.q.w))
+        assert(b.v.length() <= MAX_SPEED * 1.01)
+    }
+}
+
+test "a stress run of every stage stays finite" {
+    for level in [0u32, 1u32, 2u32, 3u32] { stress(level, 0, 1500) }
+}

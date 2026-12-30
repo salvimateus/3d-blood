@@ -1,0 +1,461 @@
+/// Broad phase (sweep and prune) and narrow phase (separating axes with face clipping, spheres).
+/// The box routine follows `collide.cpp` of avbd-demo3d (MIT, Chris Giles).
+namespace crane
+
+@derive(Copy)
+struct Obb { c: V3 = V3 {}, h: V3 = V3 {}, x: V3 = V3 {}, y: V3 = V3 {}, z: V3 = V3 {} }
+
+fn obb(b: Body) -> Obb {
+    Obb { c: b.p, h: b.half, x: b.q.rotate(v3(1.0, 0.0, 0.0)), y: b.q.rotate(v3(0.0, 1.0, 0.0)), z: b.q.rotate(v3(0.0, 0.0, 1.0)) }
+}
+
+fn Obb.axis(o: Obb, i: u64) -> V3 { if i == 0 { o.x } else if i == 1 { o.y } else { o.z } }
+
+fn Obb.reach(o: Obb, n: V3) -> f32 {
+    o.h.x * std.f32.abs(n.dot(o.x)) + o.h.y * std.f32.abs(n.dot(o.y)) + o.h.z * std.f32.abs(n.dot(o.z))
+}
+
+fn sign(v: f32) -> f32 { if v >= 0.0 { 1.0 } else { -1.0 } }
+
+/// World points of contact on A and on B, and the normal from B to A.
+@derive(Copy)
+struct Hits {
+    normal: V3 = V3 {}
+    count: u32 = 0
+    xa: [V3; 8] = [V3 {}; 8]
+    xb: [V3; 8] = [V3 {}; 8]
+}
+
+fn Hits.push(mut h: Hits, a: V3, b: V3) {
+    if h.count >= 8 { return }
+    let i = h.count.to_u64()
+    h.xa[i] = a
+    h.xb[i] = b
+    h.count += 1
+}
+
+fn clip(source: [V3; 16], count: u64, normal: V3, offset: f32, mut out: [V3; 16]) -> u64 {
+    if count == 0 { return 0 }
+    let n: u64 = 0
+    let a = source[count - 1]
+    let da = normal.dot(a) - offset
+    for i in 0..count {
+        let b = source[i]
+        let db = normal.dot(b) - offset
+        if (da <= 0.00001) != (db <= 0.00001) {
+            let t: f32 = if std.f32.abs(da - db) > 0.000001 { std.f32.clamp(da / (da - db), 0.0, 1.0) } else { 0.0 }
+            if n < 16 {
+                out[n] = a.add(b.sub(a).scale(t))
+                n += 1
+            }
+        }
+        if db <= 0.00001 && n < 16 {
+            out[n] = b
+            n += 1
+        }
+        a = b
+        da = db
+    }
+    n
+}
+
+fn face_contacts(a: Obb, b: Obb, reference_is_a: bool, axis: u64, normal_ab: V3, mut hits: Hits) {
+    let r: Obb = if reference_is_a { a } else { b }
+    let inc: Obb = if reference_is_a { b } else { a }
+    let outward: V3 = if reference_is_a { normal_ab } else { normal_ab.neg() }
+    let n = r.axis(axis).scale(sign(outward.dot(r.axis(axis))))
+    let center = r.c.add(n.scale(r.h.get(axis)))
+    let u_index: u64 = if axis == 0 { 1 } else { 0 }
+    let v_index: u64 = if axis == 2 { 1 } else { 2 }
+    let u = r.axis(u_index)
+    let v = r.axis(v_index)
+    let eu = r.h.get(u_index)
+    let ev = r.h.get(v_index)
+
+    let best: u64 = 0
+    let value: f32 = -1.0
+    for i in 0..3 {
+        let d = std.f32.abs(inc.axis(i).dot(n))
+        if d > value {
+            value = d
+            best = i
+        }
+    }
+    let face = inc.axis(best).scale(-sign(inc.axis(best).dot(n)))
+    let fc = inc.c.add(face.scale(inc.h.get(best)))
+    let iu: u64 = if best == 0 { 1 } else { 0 }
+    let iv: u64 = if best == 2 { 1 } else { 2 }
+    let du = inc.axis(iu).scale(inc.h.get(iu))
+    let dv = inc.axis(iv).scale(inc.h.get(iv))
+
+    let first: [V3; 16] = [V3 {}; 16]
+    let second: [V3; 16] = [V3 {}; 16]
+    first[0] = fc.add(du).add(dv)
+    first[1] = fc.sub(du).add(dv)
+    first[2] = fc.sub(du).sub(dv)
+    first[3] = fc.add(du).sub(dv)
+    let count: u64 = clip(first, 4, u, u.dot(center) + eu, mut second)
+    count = clip(second, count, u.neg(), eu - u.dot(center), mut first)
+    count = clip(first, count, v, v.dot(center) + ev, mut second)
+    count = clip(second, count, v.neg(), ev - v.dot(center), mut first)
+
+    for i in 0..count {
+        let point = first[i]
+        let distance = point.sub(center).dot(n)
+        if distance > 0.00001 { continue }
+        let flat = point.sub(n.scale(distance))
+        if reference_is_a { hits.push(flat, point) } else { hits.push(point, flat) }
+    }
+}
+
+fn support_point(o: Obb, d: V3) -> V3 {
+    o.c.add(o.x.scale(o.h.x * sign(d.dot(o.x)))).add(o.y.scale(o.h.y * sign(d.dot(o.y)))).add(o.z.scale(o.h.z * sign(d.dot(o.z))))
+}
+
+/// The edge of the box, parallel to `axis`, that goes farthest along `d`.
+fn support_edge(o: Obb, axis: u64, d: V3) -> (V3, V3) {
+    let i = (axis + 1) % 3
+    let j = (axis + 2) % 3
+    let mid = o.c.add(o.axis(i).scale(o.h.get(i) * sign(d.dot(o.axis(i))))).add(o.axis(j).scale(o.h.get(j) * sign(d.dot(o.axis(j)))))
+    let along = o.axis(axis).scale(o.h.get(axis))
+    (mid.sub(along), mid.add(along))
+}
+
+fn closest_segments(p0: V3, p1: V3, q0: V3, q1: V3) -> (V3, V3) {
+    let d1 = p1.sub(p0)
+    let d2 = q1.sub(q0)
+    let r = p0.sub(q0)
+    let a = d1.dot(d1)
+    let e = d2.dot(d2)
+    let f = d2.dot(r)
+    let c = d1.dot(r)
+    let b = d1.dot(d2)
+    let denom = a * e - b * b
+    let s: f32 = if std.f32.abs(denom) > 0.000001 { std.f32.clamp((b * f - c * e) / denom, 0.0, 1.0) } else { 0.0 }
+    let t = (b * s + f) / e
+    if t < 0.0 {
+        t = 0.0
+        s = std.f32.clamp(-c / a, 0.0, 1.0)
+    } else if t > 1.0 {
+        t = 1.0
+        s = std.f32.clamp((b - c) / a, 0.0, 1.0)
+    }
+    (p0.add(d1.scale(s)), q0.add(d2.scale(t)))
+}
+
+fn box_box(a: Obb, b: Obb, mut hits: Hits) {
+    let delta = b.c.sub(a.c)
+    let face_sep: f32 = -1.0e30
+    let face_axis: u64 = 0
+    let face_of_a: bool = true
+    let face_n: V3 = V3 {}
+    for i in 0..6 {
+        let n: V3 = if i < 3 { a.axis(i) } else { b.axis(i - 3) }
+        if n.dot(delta) < 0.0 { n = n.neg() }
+        let sep = n.dot(delta) - a.reach(n) - b.reach(n)
+        if sep > 0.0 { return }
+        // A small bias keeps the same reference face between steps.
+        if sep > face_sep + (if i < 3 { 0.0 } else { 0.001 }) {
+            face_sep = sep
+            face_of_a = i < 3
+            face_axis = i % 3
+            face_n = n
+        }
+    }
+    let edge_sep: f32 = -1.0e30
+    let edge_a: u64 = 0
+    let edge_b: u64 = 0
+    let edge_n: V3 = V3 {}
+    for i in 0..3 {
+        for j in 0..3 {
+            let axis = a.axis(i).cross(b.axis(j))
+            let length = axis.length()
+            if length < 0.001 { continue }
+            let n = axis.scale(1.0 / length)
+            if n.dot(delta) < 0.0 { n = n.neg() }
+            let sep = n.dot(delta) - a.reach(n) - b.reach(n)
+            if sep > 0.0 { return }
+            if sep > edge_sep {
+                edge_sep = sep
+                edge_a = i
+                edge_b = j
+                edge_n = n
+            }
+        }
+    }
+    if 0.95 * edge_sep > face_sep + 0.01 {
+        hits.normal = edge_n.neg()
+        let (p0, p1) = support_edge(a, edge_a, edge_n)
+        let (q0, q1) = support_edge(b, edge_b, edge_n.neg())
+        let (xa, xb) = closest_segments(p0, p1, q0, q1)
+        hits.push(xa, xb)
+        return
+    }
+    hits.normal = face_n.neg()
+    face_contacts(a, b, face_of_a, face_axis, face_n, mut hits)
+    if hits.count == 0 { hits.push(support_point(a, face_n), support_point(b, face_n.neg())) }
+}
+
+/// Contact of a sphere (as A) with a box (as B).
+fn sphere_box(center: V3, radius: f32, b: Obb, mut hits: Hits) {
+    let d = center.sub(b.c)
+    let local = v3(d.dot(b.x), d.dot(b.y), d.dot(b.z))
+    let near = v3(std.f32.clamp(local.x, -b.h.x, b.h.x), std.f32.clamp(local.y, -b.h.y, b.h.y), std.f32.clamp(local.z, -b.h.z, b.h.z))
+    let out = local.sub(near)
+    let distance = out.length()
+    let n: V3 = V3 {}
+    if distance > 0.0001 {
+        if distance > radius { return }
+        n = b.x.scale(out.x).add(b.y.scale(out.y)).add(b.z.scale(out.z)).scale(1.0 / distance)
+    } else {
+        // The centre is inside: leave through the nearest face.
+        let gap = v3(b.h.x - std.f32.abs(local.x), b.h.y - std.f32.abs(local.y), b.h.z - std.f32.abs(local.z))
+        if gap.x <= gap.y && gap.x <= gap.z {
+            n = b.x.scale(sign(local.x))
+            near.x = b.h.x * sign(local.x)
+        } else if gap.y <= gap.z {
+            n = b.y.scale(sign(local.y))
+            near.y = b.h.y * sign(local.y)
+        } else {
+            n = b.z.scale(sign(local.z))
+            near.z = b.h.z * sign(local.z)
+        }
+    }
+    hits.normal = n
+    let surface = b.c.add(b.x.scale(near.x)).add(b.y.scale(near.y)).add(b.z.scale(near.z))
+    hits.push(center.sub(n.scale(radius)), surface)
+}
+
+fn narrow(a: Body, b: Body) -> Hits {
+    let hits = Hits {}
+    if a.shape == SHAPE_BOX && b.shape == SHAPE_BOX {
+        box_box(obb(a), obb(b), mut hits)
+    } else if a.shape == SHAPE_SPHERE && b.shape == SHAPE_BOX {
+        sphere_box(a.p, a.half.x, obb(b), mut hits)
+    } else if a.shape == SHAPE_BOX {
+        sphere_box(b.p, b.half.x, obb(a), mut hits)
+        hits.normal = hits.normal.neg()
+        let swap = hits.xa[0]
+        hits.xa[0] = hits.xb[0]
+        hits.xb[0] = swap
+    } else {
+        let d = a.p.sub(b.p)
+        let distance = d.length()
+        if distance <= a.half.x + b.half.x {
+            let n = d.normal()
+            hits.normal = n
+            hits.push(a.p.sub(n.scale(a.half.x)), b.p.add(n.scale(b.half.x)))
+        }
+    }
+    hits
+}
+
+/// Keeps four points that span the largest area, starting with the deepest one.
+fn choose(hits: Hits, mut picks: [u64; 4]) -> u64 {
+    let count = hits.count.to_u64()
+    if count <= 4 {
+        for i in 0..count { picks[i] = i }
+        return count
+    }
+    let n = hits.normal
+    let deepest: u64 = 0
+    let depth: f32 = 1.0e30
+    for i in 0..count {
+        let d = n.dot(hits.xa[i].sub(hits.xb[i]))
+        if d < depth - 0.0005 {
+            depth = d
+            deepest = i
+        }
+    }
+    picks[0] = deepest
+    let origin = hits.xa[deepest]
+    let far: u64 = 0
+    let best: f32 = -1.0
+    for i in 0..count {
+        let d = hits.xa[i].sub(origin)
+        if d.dot(d) > best {
+            best = d.dot(d)
+            far = i
+        }
+    }
+    picks[1] = far
+    let edge = hits.xa[far].sub(origin)
+    let left: u64 = deepest
+    let right: u64 = deepest
+    let most: f32 = 0.0
+    let least: f32 = 0.0
+    for i in 0..count {
+        let area = edge.cross(hits.xa[i].sub(origin)).dot(n)
+        if area > most {
+            most = area
+            left = i
+        }
+        if area < least {
+            least = area
+            right = i
+        }
+    }
+    let total: u64 = 2
+    if left != deepest {
+        picks[total] = left
+        total += 1
+    }
+    if right != deepest {
+        picks[total] = right
+        total += 1
+    }
+    total
+}
+
+fn World.bounds(mut w: World) {
+    while w.min.len() < w.bodies.len() {
+        w.order.push(w.min.len().to_u32())
+        w.min.push(V3 {})
+        w.max.push(V3 {})
+    }
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        let e: V3 = b.half
+        if b.shape == SHAPE_BOX {
+            let o = obb(b)
+            e = v3(
+                std.f32.abs(o.x.x) * b.half.x + std.f32.abs(o.y.x) * b.half.y + std.f32.abs(o.z.x) * b.half.z,
+                std.f32.abs(o.x.y) * b.half.x + std.f32.abs(o.y.y) * b.half.y + std.f32.abs(o.z.y) * b.half.z,
+                std.f32.abs(o.x.z) * b.half.x + std.f32.abs(o.y.z) * b.half.y + std.f32.abs(o.z.z) * b.half.z)
+        }
+        w.min[i] = b.p.sub(e)
+        w.max[i] = b.p.add(e)
+    }
+    // The order hardly changes between steps, so an insertion sort is enough.
+    for i in 1..w.order.len() {
+        let item = w.order[i]
+        let key = w.min[item.to_u64()].x
+        let j: u64 = i
+        while j > 0 && w.min[w.order[j - 1].to_u64()].x > key {
+            w.order[j] = w.order[j - 1]
+            j -= 1
+        }
+        w.order[j] = item
+    }
+}
+
+fn found(list: [u64], key: u64) -> bool {
+    let lo: u64 = 0
+    let hi: u64 = list.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if list[mid] < key { lo = mid + 1 } else { hi = mid }
+    }
+    lo < list.len() && list[lo] == key
+}
+
+/// Rebuilds the contact manifolds, keeping the forces of the points that persist.
+pub fn World.detect(mut w: World) {
+    w.bounds()
+    w.linked.clear()
+    for i in 0..w.joints.len() {
+        let j = w.joints[i]
+        if j.active && !j.broken && j.a != NONE { w.linked.push(pair_key(j.a, j.b)) }
+    }
+    w.linked.sort()
+    w.previous.clear()
+    w.lookup = Map.new()
+    for i in 0..w.manifolds.len() {
+        let m = w.manifolds[i]
+        w.lookup.insert(pair_key(m.a, m.b), i.to_u32())
+        w.previous.push(m)
+    }
+    w.manifolds.clear()
+    w.impacts.clear()
+    w.stats.contacts = 0
+
+    let n = w.order.len()
+    for s in 0..n {
+        let i = w.order[s].to_u64()
+        let a = w.bodies[i]
+        if !a.active { continue }
+        let limit = w.max[i].x
+        for t in s + 1..n {
+            let k = w.order[t].to_u64()
+            if w.min[k].x > limit { break }
+            if w.min[k].y > w.max[i].y || w.max[k].y < w.min[i].y || w.min[k].z > w.max[i].z || w.max[k].z < w.min[i].z { continue }
+            let b = w.bodies[k]
+            if !b.active || (a.mass <= 0.0 && b.mass <= 0.0) { continue }
+            if a.group != 0 && a.group == b.group { continue }
+            // A stable order of the pair keeps the manifold between steps.
+            let lo = std.num.min(i, k).to_u32()
+            let hi = std.num.max(i, k).to_u32()
+            let key = pair_key(lo, hi)
+            if found(w.linked.view_of(), key) { continue }
+            let hits = narrow(w.bodies[lo.to_u64()], w.bodies[hi.to_u64()])
+            if hits.count > 0 { w.add_manifold(lo, hi, hits, key) }
+        }
+    }
+}
+
+fn World.add_manifold(mut w: World, i: u32, k: u32, hits: Hits, key: u64) {
+    let a = w.bodies[i.to_u64()]
+    let b = w.bodies[k.to_u64()]
+    let n = hits.normal
+    let side: V3 = if std.f32.abs(n.x) > std.f32.abs(n.z) { v3(-n.y, n.x, 0.0) } else { v3(0.0, -n.z, n.y) }
+    let t1 = side.normal()
+    let t2 = n.cross(t1)
+    let m = Manifold { a: i, b: k, basis: M3 { r0: n, r1: t1, r2: t2 }, friction: std.f32.sqrt(a.friction * b.friction) }
+    let old = Manifold {}
+    let has_old = false
+    if w.lookup.lookup(key) is .Some(index) {
+        old = w.previous[index.to_u64()]
+        has_old = true
+    }
+    if !has_old {
+        let at = hits.xa[0]
+        let va = a.v.add(a.w.cross(at.sub(a.p)))
+        let vb = b.v.add(b.w.cross(at.sub(b.p)))
+        let speed = -va.sub(vb).dot(n)
+        if speed > 1.2 { w.impacts.push(Impact { a: i, b: k, speed, at }) }
+    }
+    let picks: [u64; 4] = [0; 4]
+    let count = choose(hits, mut picks)
+    let used: [bool; 4] = [false; 4]
+    for c in 0..count {
+        let h = picks[c]
+        let point = Contact {
+            ra: a.q.conj().rotate(hits.xa[h].sub(a.p)),
+            rb: b.q.conj().rotate(hits.xb[h].sub(b.p))
+        }
+        if has_old {
+            let best: f32 = 0.01
+            let match_index: u64 = 4
+            for o in 0..old.count.to_u64() {
+                if used[o] { continue }
+                let d = old.points[o].ra.sub(point.ra)
+                if d.dot(d) < best {
+                    best = d.dot(d)
+                    match_index = o
+                }
+            }
+            if match_index < 4 {
+                used[match_index] = true
+                let previous = old.points[match_index]
+                point.lam = previous.lam
+                point.k = previous.k
+                point.stick = previous.stick
+                // Static friction keeps the old anchors, so the body cannot creep.
+                if previous.stick && a.shape == SHAPE_BOX && b.shape == SHAPE_BOX {
+                    point.ra = previous.ra
+                    point.rb = previous.rb
+                }
+            }
+        }
+        let ra = a.q.rotate(point.ra)
+        let rb = b.q.rotate(point.rb)
+        let gap = a.p.add(ra).sub(b.p.add(rb))
+        point.c0 = v3(n.dot(gap) + MARGIN, t1.dot(gap), t2.dot(gap))
+        point.aa = M3 { r0: ra.cross(n), r1: ra.cross(t1), r2: ra.cross(t2) }
+        point.ab = M3 { r0: n.cross(rb), r1: t1.cross(rb), r2: t2.cross(rb) }
+        m.points[c] = point
+    }
+    m.count = count.to_u32()
+    w.stats.contacts += count
+    w.manifolds.push(m)
+}

@@ -1,0 +1,8 @@
+/// Slingshot demolition game: Blood owns the AVBD rigid and soft bodies, the rules and the camera; the browser only draws.
+Package {
+    name: "sling"
+    toolchain: "0.0.26"
+    entry: "sling.root"
+    caps: []
+    ffi: Ffi { symbols: ["sling_*"] }
+}

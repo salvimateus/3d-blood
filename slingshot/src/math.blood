@@ -1,0 +1,155 @@
+/// Vectors, quaternions and 3x3 matrices.
+namespace sling
+
+@derive(Copy)
+pub struct V3 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
+
+@inline(always)
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline(always)
+pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+@inline(always)
+pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+@inline(always)
+pub fn V3.scale(a: V3, s: f32) -> V3 { v3(a.x * s, a.y * s, a.z * s) }
+@inline(always)
+pub fn V3.neg(a: V3) -> V3 { v3(-a.x, -a.y, -a.z) }
+@inline(always)
+pub fn V3.mul(a: V3, b: V3) -> V3 { v3(a.x * b.x, a.y * b.y, a.z * b.z) }
+@inline(always)
+pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline(always)
+pub fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+@inline(always)
+pub fn V3.length(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+pub fn V3.normal(a: V3) -> V3 {
+    let l = a.length()
+    if l < 1.0e-9 { return v3(0.0, 1.0, 0.0) }
+    a.scale(1.0 / l)
+}
+pub fn V3.get(a: V3, i: u64) -> f32 {
+    if i == 0 { a.x } else if i == 1 { a.y } else { a.z }
+}
+pub fn V3.lerp(a: V3, b: V3, t: f32) -> V3 { a.add(b.sub(a).scale(t)) }
+
+@derive(Copy)
+pub struct Quat { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, w: f32 = 1.0 }
+
+pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+pub fn Quat.conj(q: Quat) -> Quat { Quat { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+pub fn Quat.normal(q: Quat) -> Quat {
+    let l = std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if l < 1.0e-9 { return Quat {} }
+    let s = 1.0 / l
+    Quat { x: q.x * s, y: q.y * s, z: q.z * s, w: q.w * s }
+}
+@inline(always)
+pub fn Quat.rotate(q: Quat, v: V3) -> V3 {
+    let u = v3(q.x, q.y, q.z)
+    let t = u.cross(v).scale(2.0)
+    v.add(t.scale(q.w)).add(u.cross(t))
+}
+/// Applies a small rotation vector (Eq. 21).
+pub fn Quat.turn(q: Quat, d: V3) -> Quat {
+    let p = Quat { x: d.x, y: d.y, z: d.z, w: 0.0 }.mul(q)
+    Quat { x: q.x + 0.5 * p.x, y: q.y + 0.5 * p.y, z: q.z + 0.5 * p.z, w: q.w + 0.5 * p.w }.normal()
+}
+/// The rotation vector from `b` to `a` (Eq. 20), taking the short way.
+pub fn Quat.delta(a: Quat, b: Quat) -> V3 {
+    let d = a.mul(b.conj())
+    let s: f32 = if d.w < 0.0 { -2.0 } else { 2.0 }
+    v3(d.x * s, d.y * s, d.z * s)
+}
+pub fn quat_axis(axis: V3, angle: f32) -> Quat {
+    let h = angle * 0.5
+    let s = std.f32.sin(h)
+    Quat { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: std.f32.cos(h) }
+}
+
+/// Rows of a 3x3 matrix.
+@derive(Copy)
+pub struct M3 { r0: V3 = V3 {}, r1: V3 = V3 {}, r2: V3 = V3 {} }
+
+pub fn diag(x: f32, y: f32, z: f32) -> M3 { M3 { r0: v3(x, 0.0, 0.0), r1: v3(0.0, y, 0.0), r2: v3(0.0, 0.0, z) } }
+/// The outer product a b^T.
+@inline(always)
+pub fn outer(a: V3, b: V3) -> M3 { M3 { r0: b.scale(a.x), r1: b.scale(a.y), r2: b.scale(a.z) } }
+@inline(always)
+pub fn M3.add(a: M3, b: M3) -> M3 { M3 { r0: a.r0.add(b.r0), r1: a.r1.add(b.r1), r2: a.r2.add(b.r2) } }
+pub fn M3.scale(a: M3, s: f32) -> M3 { M3 { r0: a.r0.scale(s), r1: a.r1.scale(s), r2: a.r2.scale(s) } }
+pub fn M3.apply(a: M3, v: V3) -> V3 { v3(a.r0.dot(v), a.r1.dot(v), a.r2.dot(v)) }
+pub fn M3.transpose(a: M3) -> M3 {
+    M3 { r0: v3(a.r0.x, a.r1.x, a.r2.x), r1: v3(a.r0.y, a.r1.y, a.r2.y), r2: v3(a.r0.z, a.r1.z, a.r2.z) }
+}
+pub fn M3.mul(a: M3, b: M3) -> M3 {
+    let t = b.transpose()
+    M3 {
+        r0: v3(a.r0.dot(t.r0), a.r0.dot(t.r1), a.r0.dot(t.r2)),
+        r1: v3(a.r1.dot(t.r0), a.r1.dot(t.r1), a.r1.dot(t.r2)),
+        r2: v3(a.r2.dot(t.r0), a.r2.dot(t.r1), a.r2.dot(t.r2))
+    }
+}
+pub fn rotation(q: Quat) -> M3 {
+    let a = q.rotate(v3(1.0, 0.0, 0.0))
+    let b = q.rotate(v3(0.0, 1.0, 0.0))
+    let c = q.rotate(v3(0.0, 0.0, 1.0))
+    M3 { r0: v3(a.x, b.x, c.x), r1: v3(a.y, b.y, c.y), r2: v3(a.z, b.z, c.z) }
+}
+
+pub fn V3.min(a: V3, b: V3) -> V3 { v3(std.f32.min(a.x, b.x), std.f32.min(a.y, b.y), std.f32.min(a.z, b.z)) }
+pub fn V3.max(a: V3, b: V3) -> V3 { v3(std.f32.max(a.x, b.x), std.f32.max(a.y, b.y), std.f32.max(a.z, b.z)) }
+
+@inline pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 { std.f32.min(std.f32.max(x, lo), hi) }
+
+@inline pub fn load3(a: [f32], i: u64) -> V3 {
+    let o = i * 3
+    V3 { x: a[o], y: a[o + 1], z: a[o + 2] }
+}
+@inline pub fn store3(mut a: [f32], i: u64, v: V3) {
+    let o = i * 3
+    a[o] = v.x
+    a[o + 1] = v.y
+    a[o + 2] = v.z
+}
+
+/// Symmetric 3x3 matrix.
+@derive(Copy)
+pub struct Sym3 {
+    xx: f32 = 0.0
+    xy: f32 = 0.0
+    xz: f32 = 0.0
+    yy: f32 = 0.0
+    yz: f32 = 0.0
+    zz: f32 = 0.0
+}
+
+/// Adds k * a a^T.
+@inline pub fn Sym3.add_outer(mut m: Sym3, a: V3, k: f32) {
+    m.xx += k * a.x * a.x
+    m.xy += k * a.x * a.y
+    m.xz += k * a.x * a.z
+    m.yy += k * a.y * a.y
+    m.yz += k * a.y * a.z
+    m.zz += k * a.z * a.z
+}
+
+/// Solves m d = f. A matrix that is not positive definite gives no motion.
+@inline pub fn Sym3.solve(m: Sym3, f: V3) -> V3 {
+    let cxx = m.yy * m.zz - m.yz * m.yz
+    let cxy = m.xz * m.yz - m.xy * m.zz
+    let cxz = m.xy * m.yz - m.xz * m.yy
+    let det = m.xx * cxx + m.xy * cxy + m.xz * cxz
+    if !(det > 0.0000000000001) || !std.f32.is_finite(det) { return V3 {} }
+    let cyy = m.xx * m.zz - m.xz * m.xz
+    let cyz = m.xy * m.xz - m.xx * m.yz
+    let czz = m.xx * m.yy - m.xy * m.xy
+    let s = 1.0 / det
+    v3((cxx * f.x + cxy * f.y + cxz * f.z) * s, (cxy * f.x + cyy * f.y + cyz * f.z) * s, (cxz * f.x + cyz * f.y + czz * f.z) * s)
+}

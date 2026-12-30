@@ -1,0 +1,22 @@
+namespace crane
+
+test "the camera holds still while the arm swings, and eases after a drive" {
+    let g = new_game(LEVEL_TOWER, 0)
+    let start = g.camera
+    let turn = Controls { yaw: 0.02 }
+    for _ in 0..600 {
+        g.tick(turn)
+        g.aim(STEP)
+    }
+    assert(g.camera.sub(start).length() == 0.0)
+
+    let worst: f32 = 0.0
+    for _ in 0..150 {
+        let before = g.camera
+        g.tick(Controls { throttle: -0.6 })
+        g.aim(STEP)
+        worst = std.f32.max(worst, g.camera.sub(before).length())
+    }
+    dbg("largest camera step while it drives=${worst}m")
+    assert(worst > 0.0 && worst < 0.1)
+}

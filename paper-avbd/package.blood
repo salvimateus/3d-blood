@@ -1,0 +1,8 @@
+/// Demolition crane game: Blood owns the AVBD rigid bodies, the joints, the rules and the camera; the browser only draws.
+Package {
+    name: "crane"
+    toolchain: "0.0.26"
+    entry: "crane.root"
+    caps: []
+    ffi: Ffi { symbols: ["crane_*"] }
+}

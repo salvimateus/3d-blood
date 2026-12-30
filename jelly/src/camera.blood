@@ -1,0 +1,51 @@
+/// Orbit camera around the middle of the table.
+namespace jelly
+
+const TAN_HALF: f32 = 0.3639702
+const NEAR: f32 = 0.2
+const FAR: f32 = 80.0
+pub const CAMERA_FLOATS: u64 = 40
+
+/// `input`: yaw, pitch, zoom, aspect. `out`: view-projection (16), eye, forward, right, up (vec4 each), tangents.
+pub fn camera(input: [f32], mut out: [f32]) {
+    if input.len() < 4 || out.len() < CAMERA_FLOATS { return }
+    let yaw = input[0]
+    let pitch = clampf(input[1], 0.12, 1.35)
+    let aspect = std.f32.max(input[3], 0.2)
+    // A narrow screen needs the camera farther, so that the table stays in the frame.
+    let distance = (if aspect < 1.6 { 8.9 * std.f32.min(1.6 / aspect, 2.4) } else { 8.9 }) * clampf(input[2], 0.35, 1.9)
+    let target = v3(0.0, 0.35, 0.1)
+    let back = v3(std.f32.sin(yaw) * std.f32.cos(pitch), std.f32.sin(pitch), std.f32.cos(yaw) * std.f32.cos(pitch))
+    let eye = target.add(back.scale(distance))
+    let forward = back.scale(-1.0)
+    let right = forward.cross(v3(0.0, 1.0, 0.0)).unit()
+    let up = right.cross(forward)
+    let sx = 1.0 / (TAN_HALF * aspect)
+    let sy = 1.0 / TAN_HALF
+    let a = (FAR + NEAR) / (FAR - NEAR)
+    let b = -2.0 * FAR * NEAR / (FAR - NEAR)
+    // Column major: rows are right, up, forward with depth, and forward.
+    let columns: [V3; 3] = [v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0)]
+    for c in 0..3 {
+        let e = columns[c]
+        out[c * 4] = sx * right.dot(e)
+        out[c * 4 + 1] = sy * up.dot(e)
+        out[c * 4 + 2] = a * forward.dot(e)
+        out[c * 4 + 3] = forward.dot(e)
+    }
+    out[12] = 0.0 - sx * right.dot(eye)
+    out[13] = 0.0 - sy * up.dot(eye)
+    out[14] = b - a * forward.dot(eye)
+    out[15] = 0.0 - forward.dot(eye)
+    let rows: [V3; 4] = [eye, forward, right, up]
+    for i in 0..4 {
+        out[16 + i * 4] = rows[i].x
+        out[17 + i * 4] = rows[i].y
+        out[18 + i * 4] = rows[i].z
+        out[19 + i * 4] = 0.0
+    }
+    out[32] = TAN_HALF * aspect
+    out[33] = TAN_HALF
+    out[34] = distance
+    out[35] = aspect
+}

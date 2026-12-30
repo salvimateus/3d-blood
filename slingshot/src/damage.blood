@@ -1,0 +1,134 @@
+/// Breaking by impulse: bodies that split into pieces with their mass and momentum, targets and explosions.
+namespace sling
+
+pub const EVENT_IMPACT: u32 = 1
+pub const EVENT_BREAK: u32 = 2
+pub const EVENT_EXPLODE: u32 = 3
+pub const EVENT_LAUNCH: u32 = 4
+pub const EVENT_STRETCH: u32 = 5
+pub const EVENT_POP: u32 = 6
+pub const EVENT_WIN: u32 = 7
+pub const EVENT_LOSE: u32 = 8
+pub const EVENT_ABILITY: u32 = 9
+pub const EVENT_SHOCK: u32 = 10
+pub const EVENT_BOING: u32 = 11
+
+@derive(Copy)
+pub struct Event { kind: u32 = 0, strength: f32 = 0.0, material: u32 = 0, at: V3 = V3 {} }
+
+/// Velocity change of a body in the last step that gravity does not explain.
+pub fn World.blow(w: World, i: u64) -> f32 {
+    let b = w.bodies[i]
+    let change = b.v.sub(b.pv).add(v3(0.0, GRAVITY * STEP, 0.0)).length()
+    // A load far above the one at rest also crushes.
+    let crush = std.f32.max(b.load - b.base * 3.0 - b.mass * GRAVITY * 25.0, 0.0) * STEP / b.mass
+    std.f32.max(change - 2.0 * GRAVITY * STEP, crush * 0.5)
+}
+
+fn longest(half: V3) -> u64 {
+    if half.x >= half.y && half.x >= half.z { 0 } else if half.y >= half.z { 1 } else { 2 }
+}
+
+fn unit_axis(i: u64) -> V3 { v3(if i == 0 { 1.0 } else { 0.0 }, if i == 1 { 1.0 } else { 0.0 }, if i == 2 { 1.0 } else { 0.0 }) }
+
+fn with_axis(v: V3, i: u64, value: f32) -> V3 {
+    v3(if i == 0 { value } else { v.x }, if i == 1 { value } else { v.y }, if i == 2 { value } else { v.z })
+}
+
+/// One part of a box, from `from` to `to` along an axis, as fractions of its width.
+fn part(b: Body, axis: u64, from: f32, to: f32) -> Body {
+    let half = with_axis(b.half, axis, b.half.get(axis) * (to - from))
+    let offset = unit_axis(axis).scale((from + to - 1.0) * b.half.get(axis))
+    let arm = b.q.rotate(offset)
+    let piece = box_with_mass(b.p.add(arm), half, b.material, b.mass * (to - from))
+    piece.q = b.q
+    piece.v = b.v.add(b.w.cross(arm))
+    piece.pv = piece.v
+    piece.w = b.w
+    piece.color = b.color
+    piece.kind = KIND_PIECE
+    piece.group = 0
+    piece.friction = b.friction
+    piece.base = b.base
+    piece
+}
+
+/// Replaces a box by its prepared pieces. Returns false when it is too small to break.
+pub fn World.split(mut w: World, i: u64) -> bool {
+    let b = w.bodies[i]
+    if b.shape != SHAPE_BOX || b.kind != KIND_PART || w.bodies.len() + 4 > MAX_BODIES { return false }
+    let axis = longest(b.half)
+    if b.half.get(axis) < 0.22 { return false }
+    // The cut moves from one body to the next, always the same way for the same body.
+    let skew = ((i % 7).to_u32().to_f32() - 3.0) * 0.035
+    let cut = 0.5 + skew
+    let pieces: Vec<Body> = []
+    if b.material == MAT_GLASS {
+        let half = with_axis(b.half, axis, 0.0)
+        let second = longest(half)
+        for side in 0..2 {
+            let from: f32 = if side == 0 { 0.0 } else { cut }
+            let to: f32 = if side == 0 { cut } else { 1.0 }
+            let slab = part(b, axis, from, to)
+            let across = 0.5 - skew * (if side == 0 { 2.0 } else { -2.0 })
+            // The second cut works on the slab, so that the two halves break apart differently.
+            for other in 0..2 {
+                let low: f32 = if other == 0 { 0.0 } else { across }
+                let high: f32 = if other == 0 { across } else { 1.0 }
+                pieces.push(part(slab, second, low, high))
+            }
+        }
+    } else if b.material == MAT_ICE {
+        pieces.push(part(b, axis, 0.0, 0.3 + skew))
+        pieces.push(part(b, axis, 0.3 + skew, 0.68))
+        pieces.push(part(b, axis, 0.68, 1.0))
+    } else {
+        pieces.push(part(b, axis, 0.0, cut))
+        pieces.push(part(b, axis, cut, 1.0))
+    }
+    w.bodies[i].active = false
+    for n in 0..pieces.len() {
+        let piece = pieces[n]
+        piece.home = b.home
+        w.bodies.push(piece)
+    }
+    for n in 0..w.joints.len() {
+        let j = w.joints[n]
+        if j.a == i.to_u32() || j.b == i.to_u32() { w.joints[n].broken = true }
+    }
+    w.wake_around(b.p, b.half.length() + 0.3)
+    true
+}
+
+
+/// A push that falls off with the distance. Returns the bodies that it is strong enough to break.
+pub fn World.blast(mut w: World, at: V3, radius: f32, power: f32, breaks: bool) -> Vec<u32> {
+    let broken: Vec<u32> = []
+    w.wake_around(at, radius)
+    for i in 1..w.bodies.len() {
+        let b = w.bodies[i]
+        if !b.active || b.mass <= 0.0 { continue }
+        let away = b.p.sub(at)
+        let distance = std.f32.max(away.length() - b.half.length() * 0.5, 0.0)
+        if distance >= radius { continue }
+        let direction = away.add(v3(0.0, 0.8, 0.0)).normal()
+        let speed = std.f32.min(power * (1.0 - distance / radius) / std.f32.sqrt(std.f32.max(b.mass, 0.3)), 17.0)
+        w.bodies[i].v = b.v.add(direction.scale(speed))
+        w.bodies[i].pv = w.bodies[i].v
+        w.bodies[i].w = b.w.add(direction.cross(v3(0.0, 1.0, 0.0)).scale(speed * 0.4))
+        if breaks && toughness(b.material) > 0.0 && speed > toughness(b.material) { broken.push(i.to_u32()) }
+    }
+    for s in 0..w.soft.len() {
+        let soft = w.soft[s]
+        if !soft.active { continue }
+        for i in soft.vertex0..soft.vertex1 {
+            let away = load3(w.x, i).sub(at)
+            let distance = away.length()
+            if distance >= radius { continue }
+            let speed = power * (1.0 - distance / radius)
+            let next = load3(w.vel, i).add(away.add(v3(0.0, 0.8, 0.0)).normal().scale(speed))
+            store3(mut w.vel, i, next)
+        }
+    }
+    broken
+}

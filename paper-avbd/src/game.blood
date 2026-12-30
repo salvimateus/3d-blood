@@ -1,0 +1,332 @@
+/// Rules: targets, hits, stars, slow motion, sounds, dust and the camera.
+namespace crane
+
+pub const EVENT_IMPACT: u32 = 1
+pub const EVENT_BREAK: u32 = 2
+pub const EVENT_MAGNET: u32 = 3
+pub const EVENT_TOOL: u32 = 4
+pub const EVENT_WIN: u32 = 5
+pub const EVENT_TARGET: u32 = 6
+pub const EVENT_RUMBLE: u32 = 7
+pub const EVENT_FEET: u32 = 8
+
+const MAX_EVENTS: u64 = 20
+const MAX_PARTICLES: u64 = 420
+
+/// Input of one frame, after the bridge merged the devices.
+@derive(Copy)
+pub struct Controls {
+    steer: f32 = 0.0
+    throttle: f32 = 0.0
+    brake: bool = false
+    /// Turn and raise of the arm, in radians for this step.
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    /// Change of the chain length for this step.
+    reel: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Event { kind: u32 = 0, strength: f32 = 0.0, material: u32 = 0, pan: f32 = 0.0 }
+
+@derive(Copy)
+pub struct Particle {
+    p: V3 = V3 {}
+    v: V3 = V3 {}
+    age: f32 = 0.0
+    life: f32 = 1.0
+    size: f32 = 0.1
+    color: V3 = V3 {}
+    /// Dust floats and grows; debris falls.
+    debris: bool = false
+}
+
+pub struct Game {
+    world: World = World {}
+    truck: Truck = Truck {}
+    level: u32 = 0
+    decos: Vec<Deco> = []
+    particles: Vec<Particle> = []
+    events: Vec<Event> = []
+    /// Previous positions and orientations, for the interpolation of the drawing.
+    before_p: Vec<V3> = []
+    before_q: Vec<Quat> = []
+    pending: f32 = 0.0
+    time: f32 = 0.0
+    hits: u32 = 0
+    cooldown: f32 = 0.0
+    targets: u32 = 0
+    fallen: u32 = 0
+    stars: u32 = 0
+    slow: f32 = 0.0
+    random: u32 = 2463534242
+    camera: V3 = V3 {}
+    /// The point of the truck that the camera follows, behind a slack.
+    anchor: V3 = V3 {}
+    orbit: f32 = 0.0
+    broken: u64 = 0
+    stretch: f32 = 0.0
+    flipped: f32 = 0.0
+}
+
+@overflow(wrap)
+pub fn Game.rand(mut g: Game) -> f32 {
+    let x = g.random
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    g.random = x
+    (x >> 8).to_f32() / 16777216.0
+}
+
+fn truck_start(level: u32) -> V3 {
+    if level == LEVEL_BRIDGE { v3(0.0, 0.0, -4.5) } else { v3(-0.6, 0.0, -0.5) }
+}
+
+pub fn new_game(level: u32, method: u32) -> Game {
+    let g = Game { level }
+    g.world.method = method
+    build_level(mut g.world, level, mut g.decos)
+    if !g.lab() { g.truck = build_truck(mut g.world, truck_start(level), 0.0) }
+    for i in 0..g.world.bodies.len() {
+        if g.world.bodies[i].role == ROLE_TARGET { g.targets += 1 }
+    }
+    if !g.lab() { g.anchor = truck_start(level) }
+    g.camera = g.focus()
+    g.remember()
+    g
+}
+
+/// A scene of the laboratory has no truck and no targets.
+pub fn Game.lab(g: Game) -> bool { g.level >= SCENE_PENDULUM }
+
+/// The point that the camera frames: between the truck and the middle of the stage.
+fn Game.focus(g: Game) -> V3 {
+    if g.level == SCENE_PENDULUM { return v3(0.0, 3.6, 0.0) }
+    if g.level == SCENE_CARDS { return v3(-0.8, 1.7, 0.0) }
+    if g.level == SCENE_MAIL { return v3(0.0, 2.6, 0.0) }
+    if g.level == SCENE_SPRINGS { return v3(0.0, 3.4, 0.0) }
+    let stage = v3(0.0, 2.4, if g.level == LEVEL_BRIDGE { 8.0 } else { 7.0 })
+    v3(g.anchor.x, 1.55, g.anchor.z).lerp(stage, 0.4)
+}
+
+/// Moves the camera by the real time of a frame, so slow motion does not make it stutter.
+/// It never shakes or zooms, and it ignores the small motions of the truck.
+pub fn Game.aim(mut g: Game, dt: f32) {
+    if !g.lab() {
+        let p = g.world.bodies[g.truck.chassis.to_u64()].p
+        let away = v3(p.x - g.anchor.x, 0.0, p.z - g.anchor.z)
+        let d = away.length()
+        if d > CAMERA_SLACK { g.anchor = g.anchor.add(away.scale((d - CAMERA_SLACK) / d)) }
+    }
+    g.camera = g.camera.lerp(g.focus(), 1.0 - std.f32.exp(-CAMERA_RATE * dt))
+}
+
+pub fn Game.remember(mut g: Game) {
+    while g.before_p.len() < g.world.bodies.len() {
+        let b = g.world.bodies[g.before_p.len()]
+        g.before_p.push(b.p)
+        g.before_q.push(b.q)
+    }
+    for i in 0..g.world.bodies.len() {
+        g.before_p[i] = g.world.bodies[i].p
+        g.before_q[i] = g.world.bodies[i].q
+    }
+}
+
+pub fn Game.emit(mut g: Game, kind: u32, strength: f32, material: u32, at: V3) {
+    if g.events.len() >= MAX_EVENTS { return }
+    let pan = std.f32.clamp((g.camera.x - at.x) / 12.0, -1.0, 1.0)
+    g.events.push(Event { kind, strength, material, pan })
+}
+
+fn Game.spawn_particle(mut g: Game, move p: Particle) {
+    if g.particles.len() < MAX_PARTICLES { g.particles.push(p) }
+}
+
+fn Game.burst(mut g: Game, at: V3, strength: f32, color: V3) {
+    let count = std.f32.clamp(strength * 2.0, 2.0, 14.0).to_u64()
+    for _ in 0..count {
+        let dir = v3(g.rand() - 0.5, g.rand() * 0.6, g.rand() - 0.5)
+        let dust = Particle { p: at.add(dir.scale(0.5)), v: dir.scale(1.2 + strength * 0.25), life: 0.7 + g.rand() * 0.8, size: 0.18 + g.rand() * 0.22, color: v3(0.86, 0.76, 0.62) }
+        g.spawn_particle(dust)
+    }
+    if strength > 3.0 {
+        for _ in 0..count / 2 {
+            let dir = v3(g.rand() - 0.5, g.rand(), g.rand() - 0.5)
+            let chip = Particle { p: at, v: dir.scale(2.0 + strength * 0.4), life: 0.9 + g.rand(), size: 0.04 + g.rand() * 0.06, color, debris: true }
+            g.spawn_particle(chip)
+        }
+    }
+}
+
+fn Game.feel(mut g: Game) {
+    let count = g.world.impacts.len()
+    let loudest: u64 = 0
+    for i in 0..count {
+        let hit = g.world.impacts[i]
+        let a = g.world.bodies[hit.a.to_u64()]
+        let b = g.world.bodies[hit.b.to_u64()]
+        let mass: f32 = if a.mass <= 0.0 { b.mass } else if b.mass <= 0.0 { a.mass } else { a.mass * b.mass / (a.mass + b.mass) }
+        let impulse = mass * hit.speed
+        if impulse < 40.0 { continue }
+        let heavy = a.role == ROLE_BALL || b.role == ROLE_BALL
+        let material: u32 = if a.mass > 0.0 && a.role != ROLE_BALL { a.material } else { b.material }
+        let color: V3 = if a.mass > 0.0 && a.role != ROLE_BALL { a.color } else { b.color }
+        if loudest < 5 {
+            loudest += 1
+            g.emit(EVENT_IMPACT, impulse, material, hit.at)
+            g.burst(hit.at, std.f32.min(impulse / 250.0, 8.0), color)
+        }
+        if heavy || a.role == ROLE_TRUCK || b.role == ROLE_TRUCK {
+            let strength = std.f32.clamp(impulse / 3000.0, 0.0, 1.0)
+            if strength > 0.08 {
+                g.emit(EVENT_RUMBLE, strength, material, hit.at)
+            }
+        }
+        // One swing that hurts the structure is one hit, however many blocks it touches.
+        let striker: bool = heavy || a.role == ROLE_TRUCK || b.role == ROLE_TRUCK
+        let victim: Body = if a.role == ROLE_BALL || a.role == ROLE_TRUCK { b } else { a }
+        if striker && victim.mass > 0.0 && victim.role != ROLE_TRUCK && victim.role != ROLE_CHAIN && victim.role != ROLE_BALL && victim.role != ROLE_PROP && victim.group != 2 && hit.speed > 1.6 {
+            if g.cooldown <= 0.0 && g.stars == 0 { g.hits += 1 }
+            g.cooldown = 0.9
+        }
+    }
+    let broken: u64 = 0
+    for i in 0..g.world.joints.len() {
+        if g.world.joints[i].broken { broken += 1 }
+    }
+    if broken > g.broken {
+        let j = g.world.joints[g.world.joints.len() - 1]
+        for i in 0..g.world.joints.len() {
+            if g.world.joints[i].broken { j = g.world.joints[i] }
+        }
+        let at = g.world.bodies[j.b.to_u64()].p
+        g.emit(EVENT_BREAK, (broken - g.broken).to_u32().to_f32(), MAT_STONE, at)
+        g.burst(at, 4.0, rgb(0xd9c3a0))
+    }
+    g.broken = broken
+}
+
+fn Game.score(mut g: Game) {
+    let fallen: u32 = 0
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.role != ROLE_TARGET { continue }
+        if !b.down && (b.home.y - b.p.y > 0.6 || b.p.sub(b.home).length() > 1.4) {
+            g.world.bodies[i].down = true
+            g.world.bodies[i].color = rgb(0x9aa39a)
+            g.emit(EVENT_TARGET, 1.0, MAT_GOLD, b.p)
+            g.burst(b.p, 3.0, rgb(0xffd75e))
+        }
+        if g.world.bodies[i].down { fallen += 1 }
+    }
+    g.fallen = fallen
+    if g.stars == 0 && g.targets > 0 && fallen == g.targets {
+        let par: u32 = if g.level == LEVEL_BRIDGE { 3 } else { 2 }
+        g.stars = if g.hits <= par { 3 } else if g.hits <= par * 2 + 1 { 2 } else { 1 }
+        g.slow = 1.8
+        g.emit(EVENT_WIN, g.stars.to_f32(), 0, g.camera)
+    }
+}
+
+fn Game.animate(mut g: Game) {
+    let i: u64 = 0
+    while i < g.particles.len() {
+        let p = g.particles[i]
+        p.age += STEP
+        if p.age >= p.life {
+            g.particles[i] = g.particles[g.particles.len() - 1]
+            g.particles.truncate(g.particles.len() - 1)
+            continue
+        }
+        if p.debris {
+            p.v.y -= GRAVITY * STEP
+            if p.p.y < p.size && p.v.y < 0.0 {
+                p.v = v3(p.v.x * 0.6, -p.v.y * 0.35, p.v.z * 0.6)
+            }
+        } else {
+            p.v = p.v.scale(0.94).add(v3(0.0, 0.35 * STEP, 0.0))
+            p.size += 0.35 * STEP
+        }
+        p.p = p.p.add(p.v.scale(STEP))
+        g.particles[i] = p
+        i += 1
+    }
+    g.cooldown -= STEP
+
+    if g.lab() { return }
+
+    // Sum of the gaps of the chain, over its length: the stretch that the screen reports.
+    let total: f32 = 0.0
+    for n in 0..LINKS {
+        let joint = g.truck.link_joints[n].to_u64()
+        total += g.world.joint_gap(joint)
+    }
+    g.stretch = total / g.truck.length
+
+    let chassis = g.world.bodies[g.truck.chassis.to_u64()]
+    let lost = chassis.q.rotate(v3(0.0, 1.0, 0.0)).y < 0.25 || chassis.p.y < -1.0
+    g.flipped = if lost { g.flipped + STEP } else { 0.0 }
+    for n in 0..g.world.bodies.len() {
+        if g.world.bodies[n].p.y < -25.0 { g.world.bodies[n].active = false }
+    }
+}
+
+/// One fixed step of the rules and of the physics.
+pub fn Game.tick(mut g: Game, c: Controls) {
+    g.remember()
+    if !g.lab() {
+        let z = g.world.bodies[g.truck.chassis.to_u64()].p.z
+        // The river of the bridge has no ground for the feet.
+        g.truck.stabilize(mut g.world, c, g.level != LEVEL_BRIDGE || z < -0.9 || z > 10.9)
+        g.truck.control(mut g.world, c)
+        if g.truck.cue != 0 {
+            g.emit(EVENT_FEET, g.truck.cue.to_f32(), MAT_METAL, g.camera)
+            g.truck.cue = 0
+        }
+    }
+    // The balls of the cards scene roll after the house settled.
+    if g.level == SCENE_CARDS && g.time < 2.5 && g.time + STEP >= 2.5 { g.world.throw_ball(g.level) }
+    g.world.step()
+    g.time += STEP
+    g.feel()
+    g.score()
+    g.animate()
+}
+
+pub fn Game.use_magnet(mut g: Game) {
+    if g.lab() {
+        g.world.throw_ball(g.level)
+        g.remember()
+        g.emit(EVENT_MAGNET, 1.0, MAT_METAL, g.camera)
+    } else if g.truck.magnet(mut g.world) {
+        g.emit(EVENT_MAGNET, 1.0, MAT_METAL, g.camera)
+    }
+}
+
+pub fn Game.switch_tool(mut g: Game) {
+    if g.lab() { return }
+    g.truck.next_tool(mut g.world)
+    g.emit(EVENT_TOOL, g.truck.tool.to_f32(), MAT_METAL, g.camera)
+}
+
+/// Sandbox only: a block, a hanging chain or a house of cards ahead of the truck.
+pub fn Game.spawn(mut g: Game, what: u32) {
+    if g.level != LEVEL_SANDBOX || g.world.bodies.len() > 320 { return }
+    let chassis = g.world.bodies[g.truck.chassis.to_u64()]
+    let ahead = chassis.p.add(chassis.q.rotate(v3(0.0, 0.0, 6.0)))
+    let at = v3(ahead.x + g.rand() - 0.5, 0.0, ahead.z + g.rand() - 0.5)
+    if what == 1 {
+        let h = 0.25 + g.rand() * 0.25
+        g.world.add_block(at.add(v3(0.0, 4.0, 0.0)), v3(h, h, h), 300.0, palette(g.world.bodies.len()), MAT_WOOD)
+    } else if what == 2 {
+        // Without its first joint the chain falls free.
+        let first = g.world.joints.len()
+        let _ = g.world.add_chain(at.add(v3(0.0, 4.0, 0.0)), v3(1.0, 0.0, 0.0), 8, 2.4, 250.0, 1000.0, 4 + (g.world.bodies.len() % 1000).to_u32())
+        g.world.joints[first].active = false
+    } else if what == 3 {
+        g.world.add_cards(at, 3)
+    }
+    g.remember()
+}

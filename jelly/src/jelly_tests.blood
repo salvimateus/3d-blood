@@ -1,0 +1,166 @@
+namespace jelly
+
+fn alone(shape: u32, height: f32) -> World {
+    let w = World.new(0.3, 0.12)
+    let _ = w.add_shape(shape, v3(0.0, height, 0.0), 0.0)
+    w
+}
+
+fn momentum(w: World) -> V3 {
+    let sum = V3 {}
+    for i in 0..w.mass.len() { sum = sum.add(load3(w.v, i).scale(w.mass[i])) }
+    sum
+}
+
+fn run(mut w: World, frames: u32) {
+    for _i in 0..frames { w.frame() }
+}
+
+/// Largest change of the distance between two corners of a tetrahedron, against a copy of the rest positions.
+fn distortion(w: World, rest: [f32]) -> f32 {
+    let worst: f32 = 0.0
+    let pairs: [u64; 12] = [0, 1, 0, 2, 0, 3, 1, 2, 1, 3, 2, 3]
+    for t in 0..w.tet_count() {
+        for e in 0..6 {
+            let a = w.tets[t * 4 + pairs[e * 2]].to_u64()
+            let b = w.tets[t * 4 + pairs[e * 2 + 1]].to_u64()
+            let now = load3(w.x, a).sub(load3(w.x, b)).length()
+            let before = load3(rest, a).sub(load3(rest, b)).length()
+            worst = std.f32.max(worst, std.f32.abs(now - before) / before)
+        }
+    }
+    worst
+}
+
+test "element force and Hessian block agree with finite differences of its energy" {
+    let base: [V3; 4] = [v3(0.0, 0.0, 0.0), v3(1.0, 0.1, 0.0), v3(0.2, 0.9, 0.1), v3(0.1, 0.2, 1.1)]
+    let bent: [V3; 4] = [v3(0.05, -0.04, 0.02), v3(1.2, 0.2, -0.1), v3(0.1, 0.7, 0.15), v3(0.25, 0.1, 0.9)]
+    let rest = rest_shape(base[0], base[1], base[2], base[3])
+    let mu: f32 = 3.0
+    let lambda: f32 = 7.0
+    for corner in 0..4 {
+        let x: Vec<f32> = []
+        let indices: Vec<u32> = []
+        for i in 0..4 {
+            x.push(bent[i].x)
+            x.push(bent[i].y)
+            x.push(bent[i].z)
+        }
+        for i in 0..4 {
+            for _lane in 0..4 { indices.push(i.to_u32()) }
+        }
+        let constants: Vec<f32> = []
+        for part in 0..5 {
+            let g = if part < 4 { rest.gradient[part] } else { rest.gradient[corner] }
+            for axis in 0..3 {
+                let value = if axis == 0 { g.x } else if axis == 1 { g.y } else { g.z }
+                // Only the first lane carries the tetrahedron.
+                for lane in 0..4 { constants.push(if lane == 0 { value } else { 0.0 }) }
+            }
+        }
+        for lane in 0..4 { constants.push(if lane == 0 { rest.volume } else { 0.0 }) }
+        let local = elastic(x, x, indices, constants, 0, 1, mu, lambda, 0.0)
+
+        let step: f32 = 0.01
+        let offsets: [V3; 3] = [v3(step, 0.0, 0.0), v3(0.0, step, 0.0), v3(0.0, 0.0, step)]
+        let force: [f32; 3] = [local.force.x, local.force.y, local.force.z]
+        let here = energy(rest, bent, mu, lambda)
+        for axis in 0..3 {
+            let plus: [V3; 4] = [bent[0], bent[1], bent[2], bent[3]]
+            let minus: [V3; 4] = [bent[0], bent[1], bent[2], bent[3]]
+            plus[corner] = plus[corner].add(offsets[axis])
+            minus[corner] = minus[corner].sub(offsets[axis])
+            let up = energy(rest, plus, mu, lambda)
+            let down = energy(rest, minus, mu, lambda)
+            assert std.f32.abs((down - up) / (2.0 * step) - force[axis]) < 0.01
+            let curvature = (up - 2.0 * here + down) / (step * step)
+            let column = local.hessian.apply(offsets[axis].scale(1.0 / step))
+            let diagonal = if axis == 0 { column.x } else if axis == 1 { column.y } else { column.z }
+            assert std.f32.abs(curvature - diagonal) < 0.05 + 0.01 * std.f32.abs(diagonal)
+        }
+    }
+}
+
+test "a jelly in free space keeps its momentum" {
+    let w = alone(SHAPE_SPHERE, 2.0)
+    w.gravity = 0.0
+    w.drag_factor = 1.0
+    w.iterations = 40
+    // Squash it, so that the elastic forces work while it travels.
+    for i in 0..w.mass.len() {
+        let p = load3(w.x, i)
+        store3(mut w.x, i, v3(p.x * 1.2, p.y, p.z))
+    }
+    w.launch(0, v3(0.6, 0.3, -0.4))
+    let before = momentum(w)
+    run(mut w, 30)
+    let after = momentum(w)
+    assert after.sub(before).length() < 0.03 * before.length()
+}
+
+test "a released jelly falls with the acceleration of gravity" {
+    // Also guards the initial guess: a stiff body must not hang in the air.
+    let w = alone(SHAPE_SMALL_CUBE, 4.0)
+    w.drag_factor = 1.0
+    let start = w.center(0).y
+    run(mut w, 24)
+    let t: f32 = 24.0 * FRAME
+    let expected = 0.5 * w.gravity * t * t
+    assert std.f32.abs((start - w.center(0).y) - expected) < 0.1 * expected
+}
+
+test "a squashed jelly returns to its rest shape" {
+    let w = alone(SHAPE_SPHERE, 2.0)
+    w.gravity = 0.0
+    let rest: Vec<f32> = w.x.clone()
+    for i in 0..w.mass.len() {
+        let p = load3(w.x, i)
+        store3(mut w.x, i, v3(p.x * 1.3, 2.0 + (p.y - 2.0) * 0.7, p.z))
+    }
+    assert distortion(w, rest) > 0.2
+    run(mut w, 240)
+    assert distortion(w, rest) < 0.02
+}
+
+test "a heavy block rests on a soft jelly without passing through it" {
+    let w = alone(SHAPE_CUBE, 0.03)
+    let half = v3(0.34, 0.26, 0.34)
+    w.stiffness = 4.0
+    w.add_block(v3(0.0, 1.42, 0.0), half, 40.0)
+    assert w.block.mass > 5.0 * w.bodies[0].mass && w.block.mass > 500.0 * w.mass[0]
+    run(mut w, 300)
+    // The jelly carries it: the block stays well above the table.
+    assert w.block.p.y - half.y > 0.25
+    let back = w.block.q.conj()
+    for i in 0..w.mass.len() {
+        let local = back.rotate(load3(w.x, i).sub(w.block.p))
+        let depth = std.f32.min(std.f32.min(half.x - std.f32.abs(local.x), half.y - std.f32.abs(local.y)), half.z - std.f32.abs(local.z))
+        assert depth < 0.06
+    }
+    assert w.all_finite() && w.worst_volume() > 0.05
+}
+
+test "a violent drag leaves no NaN and no inverted element" {
+    let w = World.new(0.3, 0.12)
+    w.set_table()
+    run(mut w, 30)
+    let grabbed = w.grab_at(v3(-0.45, 0.55, 9.0), v3(0.0, 0.0, -1.0))
+    assert grabbed.hit
+    for i in 0..180 {
+        // The target jumps between far corners, through the table and through the other jellies.
+        let k = (i / 9) % 4
+        let target = if k == 0 { v3(3.4, 0.1, 3.4) } else if k == 1 { v3(-3.4, 4.5, -3.4) } else if k == 2 { v3(0.4, 0.0, -0.3) } else { v3(-1.7, 0.2, -0.6) }
+        w.drag(target)
+        w.frame()
+        assert w.all_finite()
+    }
+    w.release()
+    run(mut w, 240)
+    assert w.all_finite()
+    assert w.worst_volume() > 0.05
+    assert w.resets == 0
+    for i in 0..w.mass.len() {
+        let p = load3(w.x, i)
+        assert std.f32.abs(p.x) < TABLE_HALF + 0.2 && std.f32.abs(p.z) < TABLE_HALF + 0.2 && p.y > -0.2 && p.y < 7.0
+    }
+}

@@ -1,0 +1,413 @@
+/// State of the whole table: vertices and tetrahedra of all jellies, the metal block, the contacts and the pointer.
+namespace jelly
+
+@derive(Copy)
+pub struct Body {
+    shape: u32
+    vertex0: u64
+    vertex1: u64
+    tet0: u64
+    tet1: u64
+    surface0: u64
+    surface1: u64
+    tri0: u64
+    tri1: u64
+    skin0: u64
+    skin1: u64
+    index0: u64
+    index1: u64
+    mu: f32
+    lambda: f32
+    mass: f32
+    low: V3
+    high: V3
+}
+
+/// The metal block, the one rigid body (AVBD section 4).
+@derive(Copy)
+pub struct Block {
+    active: bool = false
+    p: V3 = V3 {}
+    q: Quat = Quat {}
+    v: V3 = V3 {}
+    w: V3 = V3 {}
+    pt: V3 = V3 {}
+    qt: Quat = Quat {}
+    py: V3 = V3 {}
+    qy: Quat = Quat {}
+    vprev: V3 = V3 {}
+    half: V3 = V3 {}
+    mass: f32 = 1.0
+    inertia: V3 = V3 {}
+}
+
+/// A raised disc that does not move: plate or cake stand.
+@derive(Copy)
+pub struct Disc {
+    x: f32
+    z: f32
+    radius: f32
+    height: f32
+}
+
+pub const SIDE_NONE: u32 = 0
+pub const SIDE_STATIC: u32 = 1
+
+/// One contact. The relative position is d = sum w_i x_i + sign (p + R r) - q, along a normal and two tangents.
+/// The soft corners cover a vertex on one side and a triangle on the other.
+@derive(Copy)
+pub struct Contact {
+    key: u64
+    count: u32 = 0
+    v0: u32 = 0
+    v1: u32 = 0
+    v2: u32 = 0
+    v3: u32 = 0
+    w0: f32 = 0.0
+    w1: f32 = 0.0
+    w2: f32 = 0.0
+    w3: f32 = 0.0
+    /// +1 or -1 when the block is one side, 0 when it is not.
+    sign: f32 = 0.0
+    r: V3 = V3 {}
+    q: V3 = V3 {}
+    n: V3 = V3 {}
+    t: V3 = V3 {}
+    b: V3 = V3 {}
+    d0: V3 = V3 {}
+    c0: V3 = V3 {}
+    lambda: V3 = V3 {}
+    k: V3 = V3 {}
+    friction: f32 = 0.5
+    limit: f32 = 1000.0
+    /// Largest pulling force of a contact with the table while the jelly is held. Zero for every other contact.
+    adhesion: f32 = 0.0
+    stick: bool = false
+}
+
+/// The pointer: an AVBD hard constraint between a surface point and the ray.
+@derive(Copy)
+pub struct Grab {
+    active: bool = false
+    body: u64 = 0
+    block: bool = false
+    /// The corners of the tetrahedron that holds the grabbed point, and its barycentric weights.
+    v0: u64 = 0
+    v1: u64 = 0
+    v2: u64 = 0
+    v3: u64 = 0
+    w0: f32 = 0.0
+    w1: f32 = 0.0
+    w2: f32 = 0.0
+    w3: f32 = 0.0
+    r: V3 = V3 {}
+    target: V3 = V3 {}
+    lambda: V3 = V3 {}
+    k: V3 = V3 {}
+    limit: f32 = 100.0
+    /// Adhesion of each table contact of the held jelly.
+    glue: f32 = 0.0
+}
+
+pub struct World {
+    x: Vec<f32>
+    xt: Vec<f32>
+    y: Vec<f32>
+    v: Vec<f32>
+    vprev: Vec<f32>
+    mass: Vec<f32>
+    home: Vec<u32>
+    color: Vec<u32>
+    order: Vec<u32>
+    tets: Vec<u32>
+    dm: Vec<f32>
+    tet_volume: Vec<f32>
+    tet_body: Vec<u32>
+    group_start: Vec<u64>
+    group_index: Vec<u32>
+    group_data: Vec<f32>
+    /// Where the volume of a tetrahedron sits in `group_data`, four per tetrahedron.
+    slots: Vec<u64>
+    /// Share of the material stiffness that each tetrahedron has reached (AVBD Eq. 16).
+    share: Vec<f32>
+    ramp: bool = true
+    surface: Vec<u32>
+    tris: Vec<u32>
+    skin_tet: Vec<u32>
+    skin_weight: Vec<f32>
+    skin_rest: Vec<f32>
+    skin_indices: Vec<u32>
+    bodies: Vec<Body>
+    discs: Vec<Disc>
+    block: Block
+    contacts: Vec<Contact>
+    previous: Vec<Contact>
+    lookup: Map<u64, u32>
+    touch_start: Vec<u32>
+    touch: Vec<u32>
+    impulse: Vec<f32>
+    impact_at: Vec<V3>
+    history: Vec<f32>
+    grab: Grab
+    /// Weight of each vertex in the finger patch, and its offset from the grabbed point.
+    hold: Vec<f32>
+    hold_offset: Vec<f32>
+    scratch: Scratch
+    gravity: f32 = 14.0
+    stiffness: f32 = 1.0
+    method: u32 = 0
+    substeps: u64 = 2
+    iterations: u64 = 5
+    damping: f32 = 0.006
+    chebyshev: f32 = 0.0
+    drag_factor: f32 = 0.999
+    tet_cell: f32 = 0.25
+    skin_cell: f32 = 0.075
+    time: f32 = 0.0
+    resets: u32 = 0
+    inversions: u32 = 0
+}
+
+pub fn World.new(tet_cell: f32, skin_cell: f32) -> World {
+    World {
+        x: [], xt: [], y: [], v: [], vprev: [], mass: [], home: [], color: [], order: [],
+        tets: [], dm: [], tet_volume: [], tet_body: [], group_start: [0], group_index: [], group_data: [], slots: [], share: [],
+        surface: [], tris: [], skin_tet: [], skin_weight: [], skin_rest: [], skin_indices: [],
+        bodies: [], discs: [], block: Block {}, contacts: [], previous: [], lookup: Map.new(),
+        touch_start: [], touch: [], impulse: [], impact_at: [], history: [], grab: Grab {}, hold: [], hold_offset: [], scratch: Scratch.new(),
+        tet_cell, skin_cell
+    }
+}
+
+pub fn World.vertex_count(w: World) -> u64 { w.mass.len() }
+pub fn World.tet_count(w: World) -> u64 { w.tet_volume.len() }
+
+/// Greedy coloring: no tetrahedron has two vertices of one color (VBD section 3.6).
+fn color_vertices(mut w: World, first: u64, model_tets: [u32]) {
+    let count = w.mass.len() - first
+    let near: Vec<u64> = Vec.filled<u64>(count, 0)
+    let start: Vec<u64> = Vec.filled<u64>(count + 1, 0)
+    for i in 0..model_tets.len() { start[model_tets[i].to_u64() + 1] += 1 }
+    for i in 0..count { start[i + 1] += start[i] }
+    let list: Vec<u64> = Vec.filled<u64>(model_tets.len(), 0)
+    for i in 0..model_tets.len() {
+        let v = model_tets[i].to_u64()
+        list[start[v] + near[v]] = i / 4
+        near[v] += 1
+    }
+    let colors: Vec<u32> = Vec.filled<u32>(count, 99)
+    for v in 0..count {
+        let used: u64 = 0
+        for e in start[v]..start[v + 1] {
+            for k in 0..4 {
+                let c = colors[model_tets[list[e] * 4 + k].to_u64()]
+                if c < 64 { used = used | (1 << c.to_u64()) }
+            }
+        }
+        let c: u64 = 0
+        while (used >> c) & 1 == 1 && c < 63 { c += 1 }
+        colors[v] = c.to_u32()
+    }
+    for v in 0..count { w.color.push(colors[v]) }
+    w.order.clear()
+    for c in 0..64 {
+        for v in 0..w.color.len() {
+            if w.color[v] == c.to_u32() { w.order.push(v.to_u32()) }
+        }
+    }
+}
+
+/// Appends the groups of four tetrahedra around each new vertex.
+fn group_vertices(mut w: World, first: u64, tet0: u64) {
+    let count = w.mass.len() - first
+    let around: Vec<Vec<u64>> = []
+    for _v in 0..count {
+        let list: Vec<u64> = []
+        around.push(move list)
+    }
+    for t in tet0..w.tet_count() {
+        for k in 0..4 { around[w.tets[t * 4 + k].to_u64() - first].push(t * 4 + k) }
+    }
+    for v in 0..count {
+        let total = around[v].len()
+        let groups = (total + 3) / 4
+        for g in 0..groups {
+            let entries: [u64; 4] = [0; 4]
+            let used: [bool; 4] = [false; 4]
+            for lane in 0..4 {
+                if g * 4 + lane < total {
+                    entries[lane] = around[v][g * 4 + lane]
+                    used[lane] = true
+                }
+            }
+            for corner in 0..4 {
+                for lane in 0..4 {
+                    let id = if used[lane] { w.tets[entries[lane] / 4 * 4 + corner] } else { (first + v).to_u32() }
+                    w.group_index.push(id)
+                }
+            }
+            let rows: [Rest4; 4] = [Rest4 {}; 4]
+            for lane in 0..4 {
+                if !used[lane] { continue }
+                let t = entries[lane] / 4
+                let shape = rest_shape(
+                    load3(w.x, w.tets[t * 4].to_u64()), load3(w.x, w.tets[t * 4 + 1].to_u64()),
+                    load3(w.x, w.tets[t * 4 + 2].to_u64()), load3(w.x, w.tets[t * 4 + 3].to_u64()))
+                rows[lane] = Rest4 {
+                    g0: shape.gradient[0], g1: shape.gradient[1], g2: shape.gradient[2], g3: shape.gradient[3],
+                    self_g: shape.gradient[entries[lane] % 4], volume: shape.volume
+                }
+            }
+            for part in 0..5 {
+                for axis in 0..3 {
+                    for lane in 0..4 {
+                        let r = rows[lane]
+                        let g = if part == 0 { r.g0 } else if part == 1 { r.g1 } else if part == 2 { r.g2 } else if part == 3 { r.g3 } else { r.self_g }
+                        w.group_data.push(if axis == 0 { g.x } else if axis == 1 { g.y } else { g.z })
+                    }
+                }
+            }
+            for lane in 0..4 {
+                if used[lane] {
+                    let corner = entries[lane] % 4
+                    w.slots[entries[lane] / 4 * 4 + corner] = w.group_data.len()
+                }
+                w.group_data.push(rows[lane].volume)
+            }
+        }
+        w.group_start.push(w.group_start[w.group_start.len() - 1] + groups)
+    }
+}
+
+@derive(Copy)
+struct Rest4 {
+    g0: V3 = V3 {}
+    g1: V3 = V3 {}
+    g2: V3 = V3 {}
+    g3: V3 = V3 {}
+    self_g: V3 = V3 {}
+    volume: f32 = 0.0
+}
+
+/// Adds a jelly at a position. Returns false when the table is full.
+pub fn World.add(mut w: World, shape: u32, at: V3, turn: f32, mu: f32, lambda: f32) -> bool {
+    if w.bodies.len() >= MAX_BODIES { return false }
+    let model = build_model(shape, w.tet_cell, w.skin_cell)
+    let vertex0 = w.mass.len()
+    let tet0 = w.tet_count()
+    if vertex0 + model.rest.len() / 3 > MAX_SIM_VERTS { return false }
+    if w.skin_tet.len() + model.skin_tet.len() > MAX_RENDER_VERTS { return false }
+    if w.skin_indices.len() + model.skin_indices.len() > MAX_RENDER_INDICES { return false }
+    let id = w.bodies.len().to_u32()
+    let cos = std.f32.cos(turn)
+    let sin = std.f32.sin(turn)
+    for i in 0..model.rest.len() / 3 {
+        let p = load3(model.rest, i)
+        let q = v3(at.x + p.x * cos - p.z * sin, at.y + p.y, at.z + p.x * sin + p.z * cos)
+        for axis in 0..3 {
+            let value = if axis == 0 { q.x } else if axis == 1 { q.y } else { q.z }
+            w.x.push(value)
+            w.xt.push(value)
+            w.y.push(value)
+            w.v.push(0.0)
+            w.vprev.push(0.0)
+        }
+        w.mass.push(0.0)
+        w.home.push(id)
+        w.hold.push(0.0)
+        for _k in 0..3 { w.hold_offset.push(0.0) }
+    }
+    let mass: f32 = 0.0
+    for t in 0..model.tets.len() / 4 {
+        let ids: [u64; 4] = [0; 4]
+        for k in 0..4 {
+            ids[k] = vertex0 + model.tets[t * 4 + k].to_u64()
+            w.tets.push(ids[k].to_u32())
+        }
+        let a = load3(w.x, ids[0])
+        let b = load3(w.x, ids[1])
+        let c = load3(w.x, ids[2])
+        let d = load3(w.x, ids[3])
+        let rest = rest_shape(a, b, c, d)
+        for k in 1..4 {
+            w.dm.push(rest.gradient[k].x)
+            w.dm.push(rest.gradient[k].y)
+            w.dm.push(rest.gradient[k].z)
+        }
+        w.tet_volume.push(rest.volume)
+        w.share.push(1.0)
+        for _k in 0..4 { w.slots.push(0) }
+        w.tet_body.push(id)
+        mass += rest.volume
+        // Density 1, lumped evenly on the corners.
+        for k in 0..4 { w.mass[ids[k]] += rest.volume * 0.25 }
+    }
+    let surface0 = w.surface.len()
+    for i in 0..model.surface.len() { w.surface.push(model.surface[i] + vertex0.to_u32()) }
+    let tri0 = w.tris.len() / 3
+    for i in 0..model.tris.len() { w.tris.push(model.tris[i] + vertex0.to_u32()) }
+    let skin0 = w.skin_tet.len()
+    for i in 0..model.skin_tet.len() {
+        w.skin_tet.push(model.skin_tet[i] + tet0.to_u32())
+        for k in 0..3 {
+            w.skin_weight.push(model.skin_weight[i * 3 + k])
+            w.skin_rest.push(model.skin_rest[i * 3 + k])
+        }
+    }
+    let index0 = w.skin_indices.len()
+    for i in 0..model.skin_indices.len() { w.skin_indices.push(model.skin_indices[i] + skin0.to_u32()) }
+    color_vertices(mut w, vertex0, model.tets)
+    group_vertices(mut w, vertex0, tet0)
+    w.bodies.push(Body {
+        shape, vertex0, vertex1: w.mass.len(), tet0, tet1: w.tet_count(), surface0, surface1: w.surface.len(),
+        tri0, tri1: w.tris.len() / 3, skin0, skin1: w.skin_tet.len(),
+        index0, index1: w.skin_indices.len(), mu, lambda, mass, low: at, high: at
+    })
+    true
+}
+
+pub fn World.add_block(mut w: World, at: V3, half: V3, density: f32) {
+    let mass = density * 8.0 * half.x * half.y * half.z
+    let k = mass / 3.0
+    w.block = Block {
+        active: true, p: at, q: Quat {}, v: V3 {}, w: V3 {}, pt: at, qt: Quat {}, py: at, qy: Quat {}, vprev: V3 {},
+        half, mass,
+        inertia: v3(k * (half.y * half.y + half.z * half.z), k * (half.x * half.x + half.z * half.z), k * (half.x * half.x + half.y * half.y))
+    }
+}
+
+/// Gives a jelly a velocity, for throws from the code and for tests.
+pub fn World.launch(mut w: World, body: u64, velocity: V3) {
+    let b = w.bodies[body]
+    for i in b.vertex0..b.vertex1 { store3(mut w.v, i, velocity) }
+}
+
+pub fn World.center(w: World, body: u64) -> V3 {
+    let b = w.bodies[body]
+    let sum = V3 {}
+    let total: f32 = 0.0
+    for i in b.vertex0..b.vertex1 {
+        sum = sum.add(load3(w.x, i).scale(w.mass[i]))
+        total += w.mass[i]
+    }
+    sum.scale(1.0 / total)
+}
+
+/// Lowest ratio of current to rest volume over all tetrahedra. Zero or less means an inverted element.
+pub fn World.worst_volume(w: World) -> f32 {
+    let worst: f32 = 1.0
+    for t in 0..w.tet_count() {
+        let det = tet_det(
+            load3(w.x, w.tets[t * 4].to_u64()), load3(w.x, w.tets[t * 4 + 1].to_u64()),
+            load3(w.x, w.tets[t * 4 + 2].to_u64()), load3(w.x, w.tets[t * 4 + 3].to_u64()))
+        worst = std.f32.min(worst, det / (6.0 * w.tet_volume[t]))
+    }
+    worst
+}
+
+pub fn World.all_finite(w: World) -> bool {
+    for i in 0..w.x.len() {
+        if !finite(w.x[i]) || !finite(w.v[i]) { return false }
+    }
+    !w.block.active || (finite(w.block.p.x + w.block.p.y + w.block.p.z) && finite(w.block.v.x + w.block.v.y + w.block.v.z))
+}

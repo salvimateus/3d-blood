@@ -1,0 +1,124 @@
+namespace crane
+
+fn settle(mut g: Game, steps: u64, c: Controls) {
+    for _ in 0..steps { g.tick(c) }
+}
+
+test "every stage stands still with the truck parked" {
+    for level in [0u32, 1u32, 2u32, 3u32] {
+        let g = new_game(level, 0)
+        settle(mut g, 300, Controls {})
+        let chassis = g.world.bodies[g.truck.chassis.to_u64()]
+        let up = chassis.q.rotate(v3(0.0, 1.0, 0.0)).y
+        dbg("level=$level hits=${g.hits} fallen=${g.fallen}/${g.targets} broken=${g.broken} up=$up y=${chassis.p.y} speed=${chassis.v.length()} stretch=${g.stretch * 100.0} bodies=${g.world.bodies.len()}")
+        assert(g.fallen == 0)
+        assert(g.broken == 0)
+        assert(up > 0.98)
+        assert(chassis.v.length() < 0.2)
+        assert(g.stretch < 0.03)
+    }
+}
+
+test "the truck drives forward, turns and brakes" {
+    let g = new_game(0, 0)
+    settle(mut g, 60, Controls {})
+    let start = g.world.bodies[g.truck.chassis.to_u64()].p
+    settle(mut g, 90, Controls { throttle: -1.0 })
+    let back = g.world.bodies[g.truck.chassis.to_u64()].p
+    dbg("reverse dz=${back.z - start.z} dx=${back.x - start.x}")
+    assert(back.z < start.z - 2.0)
+    settle(mut g, 120, Controls { brake: true })
+    assert(g.world.bodies[g.truck.chassis.to_u64()].v.length() < 0.5)
+    settle(mut g, 90, Controls { throttle: 1.0, steer: 1.0 })
+    let forward = g.world.bodies[g.truck.chassis.to_u64()].q.rotate(v3(0.0, 0.0, 1.0))
+    dbg("turned forward=${forward.x} ${forward.z}")
+    assert(forward.x < -0.2)
+}
+
+test "the truck crosses the rope bridge" {
+    let g = new_game(1, 0)
+    settle(mut g, 60, Controls {})
+    let lowest: f32 = 100.0
+    for _ in 0..420 {
+        g.tick(Controls { throttle: 0.6 })
+        let p = g.world.bodies[g.truck.chassis.to_u64()].p
+        lowest = std.f32.min(lowest, p.y)
+        if p.z > 11.5 { break }
+    }
+    let p = g.world.bodies[g.truck.chassis.to_u64()].p
+    dbg("bridge x=${p.x} y=${p.y} z=${p.z} lowest=$lowest")
+    assert(p.z > 9.5)
+    assert(lowest > -0.6)
+}
+
+test "the magnet releases and catches the ball, and the tools cycle without a blow-up" {
+    let g = new_game(3, 0)
+    settle(mut g, 60, Controls {})
+    g.use_magnet()
+    settle(mut g, 20, Controls {})
+    g.use_magnet()
+    settle(mut g, 120, Controls {})
+    assert(g.world.joints[g.truck.ball_joint.to_u64()].active)
+    for _ in 0..3 {
+        g.switch_tool()
+        settle(mut g, 120, Controls {})
+        g.use_magnet()
+        settle(mut g, 30, Controls { yaw: 0.02, pitch: -0.01, reel: 0.02 })
+        g.use_magnet()
+        settle(mut g, 30, Controls {})
+    }
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        assert(std.f32.is_finite(b.p.x + b.p.y + b.p.z))
+    }
+}
+
+test "the claw grabs a block and the arm lifts it" {
+    let g = new_game(3, 0)
+    g.switch_tool()
+    settle(mut g, 180, Controls {})
+    let claw = g.world.bodies[g.truck.claw.to_u64()].p
+    let id = g.world.add_block(v3(claw.x, 0.3, claw.z), v3(0.3, 0.3, 0.3), 300.0, rgb(0x808080), MAT_WOOD)
+    g.remember()
+    settle(mut g, 30, Controls { reel: 0.01 })
+    settle(mut g, 60, Controls {})
+    g.use_magnet()
+    assert(g.truck.grab != NONE)
+    settle(mut g, 120, Controls { pitch: 0.008 })
+    let height = g.world.bodies[id.to_u64()].p.y
+    dbg("claw lifted the block to $height")
+    assert(height > 0.8)
+    g.use_magnet()
+    settle(mut g, 120, Controls {})
+    assert(g.world.bodies[id.to_u64()].p.y < height - 0.3)
+}
+
+test "a swing of the ball knocks the targets of the tower down" {
+    let g = new_game(0, 0)
+    // Drive up to the tower, then sweep the arm from side to side with a longer chain.
+    settle(mut g, 60, Controls {})
+    settle(mut g, 130, Controls { throttle: 0.8, reel: 0.006 })
+    settle(mut g, 90, Controls { brake: true })
+    settle(mut g, 50, Controls { yaw: 0.03 })
+    for i in 0..6 {
+        let turn: f32 = if i % 2 == 0 { -0.035 } else { 0.035 }
+        settle(mut g, 90, Controls { yaw: turn, throttle: 0.15 })
+    }
+    dbg("hits=${g.hits} fallen=${g.fallen}/${g.targets} stretch=${g.stretch * 100.0}")
+    assert(g.fallen > 0 && g.hits > 0)
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        assert(std.f32.is_finite(b.p.x + b.p.y + b.p.z) && b.v.length() <= MAX_SPEED * 1.01)
+    }
+}
+
+test "a house of cards stands on friction" {
+    let w = World.new()
+    w.add_static(v3(0.0, -1.0, 0.0), v3(40.0, 1.0, 40.0), rgb(0x808080), MAT_STONE)
+    w.add_cards(V3 {}, 3)
+    for _ in 0..600 { w.step() }
+    let worst: f32 = 0.0
+    for i in 1..w.bodies.len() { worst = std.f32.max(worst, w.bodies[i].p.sub(w.bodies[i].home).length()) }
+    dbg("cards moved=$worst")
+    assert(worst < 0.25)
+}

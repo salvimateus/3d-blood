@@ -1,0 +1,505 @@
+/// Discrete collision detection: body boxes, then a spatial hash of the tetrahedra and surface triangles of a body.
+namespace jelly
+
+const GRID_MAX: u64 = 20
+
+pub struct Grid {
+    low: V3
+    scale: f32 = 1.0
+    nx: u64 = 1
+    ny: u64 = 1
+    nz: u64 = 1
+    start: Vec<u32>
+    items: Vec<u32>
+    boxes: Vec<f32>
+}
+
+pub struct Scratch {
+    tets: Grid
+    tris: Grid
+    positions: Vec<f32>
+}
+
+pub fn Scratch.new() -> Scratch {
+    Scratch { tets: Grid { low: V3 {}, start: [], items: [], boxes: [] }, tris: Grid { low: V3 {}, start: [], items: [], boxes: [] }, positions: [] }
+}
+
+@inline fn cell_of(x: f32, low: f32, scale: f32, n: u64) -> u64 {
+    let c = (x - low) * scale
+    if !(c > 0.0) { return 0 }
+    std.num.min(c.to_u64(), n - 1)
+}
+
+/// Bins items with `corners` vertices each by their box, inflated by `pad`.
+fn fill_grid(mut g: Grid, x: [f32], items: [u32], corners: u64, first: u64, last: u64, low: V3, high: V3, cell: f32, pad: f32) {
+    g.low = low
+    g.scale = 1.0 / cell
+    g.nx = std.num.clamp(((high.x - low.x) / cell).to_u64() + 1, 1, GRID_MAX)
+    g.ny = std.num.clamp(((high.y - low.y) / cell).to_u64() + 1, 1, GRID_MAX)
+    g.nz = std.num.clamp(((high.z - low.z) / cell).to_u64() + 1, 1, GRID_MAX)
+    let cells = g.nx * g.ny * g.nz
+    g.start.clear()
+    for _i in 0..cells + 1 { g.start.push(0) }
+    g.boxes.clear()
+    for i in first..last {
+        let a = load3(x, items[i * corners].to_u64())
+        let lo = a
+        let hi = a
+        for k in 1..corners {
+            let p = load3(x, items[i * corners + k].to_u64())
+            lo = lo.min(p)
+            hi = hi.max(p)
+        }
+        g.boxes.push(cell_of(lo.x - pad, low.x, g.scale, g.nx).to_f32())
+        g.boxes.push(cell_of(hi.x + pad, low.x, g.scale, g.nx).to_f32())
+        g.boxes.push(cell_of(lo.y - pad, low.y, g.scale, g.ny).to_f32())
+        g.boxes.push(cell_of(hi.y + pad, low.y, g.scale, g.ny).to_f32())
+        g.boxes.push(cell_of(lo.z - pad, low.z, g.scale, g.nz).to_f32())
+        g.boxes.push(cell_of(hi.z + pad, low.z, g.scale, g.nz).to_f32())
+    }
+    for pass in 0..2 {
+        for i in 0..last - first {
+            let o = i * 6
+            for z in g.boxes[o + 4].to_u64()..g.boxes[o + 5].to_u64() + 1 {
+                for y in g.boxes[o + 2].to_u64()..g.boxes[o + 3].to_u64() + 1 {
+                    for cx in g.boxes[o].to_u64()..g.boxes[o + 1].to_u64() + 1 {
+                        let c = (z * g.ny + y) * g.nx + cx
+                        if pass == 0 {
+                            g.start[c] += 1
+                        } else {
+                            g.start[c] -= 1
+                            g.items[g.start[c].to_u64()] = (first + i).to_u32()
+                        }
+                    }
+                }
+            }
+        }
+        if pass == 0 {
+            // Running sums give the end of each cell; the second pass counts back down to its start.
+            let total: u32 = 0
+            for c in 0..cells {
+                total += g.start[c]
+                g.start[c] = total
+            }
+            g.start[cells] = total
+            g.items.clear()
+            for _i in 0..total.to_u64() { g.items.push(0) }
+        }
+    }
+}
+
+@inline fn grid_cell(g: Grid, p: V3) -> u64 {
+    (cell_of(p.z, g.low.z, g.scale, g.nz) * g.ny + cell_of(p.y, g.low.y, g.scale, g.ny)) * g.nx + cell_of(p.x, g.low.x, g.scale, g.nx)
+}
+
+/// Barycentric weights of the point of the triangle abc closest to p (Ericson, Real-Time Collision Detection 5.1.5).
+pub fn closest_on_triangle(p: V3, a: V3, b: V3, c: V3) -> V3 {
+    let ab = b.sub(a)
+    let ac = c.sub(a)
+    let ap = p.sub(a)
+    let d1 = ab.dot(ap)
+    let d2 = ac.dot(ap)
+    if d1 <= 0.0 && d2 <= 0.0 { return v3(1.0, 0.0, 0.0) }
+    let bp = p.sub(b)
+    let d3 = ab.dot(bp)
+    let d4 = ac.dot(bp)
+    if d3 >= 0.0 && d4 <= d3 { return v3(0.0, 1.0, 0.0) }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let t = d1 / std.f32.max(d1 - d3, 0.000000001)
+        return v3(1.0 - t, t, 0.0)
+    }
+    let cp = p.sub(c)
+    let d5 = ab.dot(cp)
+    let d6 = ac.dot(cp)
+    if d6 >= 0.0 && d5 <= d6 { return v3(0.0, 0.0, 1.0) }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let t = d2 / std.f32.max(d2 - d6, 0.000000001)
+        return v3(1.0 - t, 0.0, t)
+    }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let t = (d4 - d3) / std.f32.max(d4 - d3 + d5 - d6, 0.000000001)
+        return v3(0.0, 1.0 - t, t)
+    }
+    let s = 1.0 / std.f32.max(va + vb + vc, 0.000000001)
+    v3(1.0 - (vb + vc) * s, vb * s, vc * s)
+}
+
+/// Current relative position of the two sides of a contact.
+pub fn relative(c: Contact, x: [f32], block_p: V3, block_q: Quat) -> V3 {
+    let d = V3 {}
+    if c.count > 0 { d = load3(x, c.v0.to_u64()).scale(c.w0) }
+    if c.count > 1 { d = d.add(load3(x, c.v1.to_u64()).scale(c.w1)) }
+    if c.count > 2 { d = d.add(load3(x, c.v2.to_u64()).scale(c.w2)) }
+    if c.count > 3 { d = d.add(load3(x, c.v3.to_u64()).scale(c.w3)) }
+    if c.sign != 0.0 { d = d.add(block_p.add(block_q.rotate(c.r)).scale(c.sign)) }
+    d.sub(c.q)
+}
+
+/// Relative velocity of the two sides.
+fn velocity(c: Contact, v: [f32], block: Block) -> V3 {
+    let d = V3 {}
+    if c.count > 0 { d = load3(v, c.v0.to_u64()).scale(c.w0) }
+    if c.count > 1 { d = d.add(load3(v, c.v1.to_u64()).scale(c.w1)) }
+    if c.count > 2 { d = d.add(load3(v, c.v2.to_u64()).scale(c.w2)) }
+    if c.count > 3 { d = d.add(load3(v, c.v3.to_u64()).scale(c.w3)) }
+    if c.sign != 0.0 { d = d.add(block.v.scale(c.sign)) }
+    d
+}
+
+/// Completes a contact with its frame and the values of the previous step (AVBD Eq. 19), then keeps it.
+fn commit(mut w: World, input: Contact) {
+    let c = input
+    c.t = if std.f32.abs(c.n.y) < 0.9 { c.n.cross(v3(0.0, 1.0, 0.0)).unit() } else { c.n.cross(v3(1.0, 0.0, 0.0)).unit() }
+    c.b = c.n.cross(c.t)
+    c.k = v3(K_START, K_START, K_START)
+    let found = w.lookup.lookup(c.key)
+    if found is .Some(index) {
+        let old = w.previous[index.to_u64()]
+        if old.n.dot(c.n) > 0.6 {
+            let slide = old.t.scale(old.lambda.y).add(old.b.scale(old.lambda.z))
+            c.lambda = v3(old.lambda.x, slide.dot(c.t), slide.dot(c.b)).scale(ALPHA * GAMMA)
+            c.k = v3(clampf(old.k.x * GAMMA, K_START, K_MAX), clampf(old.k.y * GAMMA, K_START, K_MAX), clampf(old.k.z * GAMMA, K_START, K_MAX))
+            // Static friction keeps the anchor on the table instead of following the contact.
+            if old.stick && c.sign == 0.0 && c.count == 1 {
+                let slip = old.q.sub(c.q)
+                if slip.length() < 0.08 { c.q = v3(if std.f32.abs(c.n.x) > 0.7 { c.q.x } else { old.q.x }, if std.f32.abs(c.n.y) > 0.7 { c.q.y } else { old.q.y }, if std.f32.abs(c.n.z) > 0.7 { c.q.z } else { old.q.z }) }
+            }
+            if old.stick && c.count == 4 && old.count == 4 && c.v1 == old.v1 && c.v2 == old.v2 && c.v3 == old.v3 {
+                c.w1 = old.w1
+                c.w2 = old.w2
+                c.w3 = old.w3
+            }
+        }
+    }
+    let heaviest: f32 = if c.count > 0 { w.bodies[w.home[c.v0.to_u64()].to_u64()].mass } else { 0.0 }
+    if c.sign != 0.0 { heaviest = std.f32.max(heaviest, w.block.mass) }
+    c.limit = LAMBDA_WEIGHTS * heaviest * std.f32.max(w.gravity, 8.0)
+    // The table and the walls have no momentum to give, so their bound is wide.
+    if c.sign == 0.0 && c.count == 1 { c.limit *= 100.0 }
+    if w.grab.active && !w.grab.block && found is .Some(_) && c.sign == 0.0 && c.count == 1 && w.home[c.v0.to_u64()].to_u64() == w.grab.body {
+        c.adhesion = w.grab.glue
+    }
+    c.d0 = relative(c, w.x, w.block.p, w.block.q)
+    c.c0 = v3(c.n.dot(c.d0) - MARGIN, c.t.dot(c.d0), c.b.dot(c.d0))
+    if found is .None {
+        let approach = 0.0 - velocity(c, w.v, w.block).dot(c.n)
+        if approach > 2.0 && w.impact_at.len() < 16 {
+            w.impact_at.push(load3(w.x, c.v0.to_u64()))
+            w.impulse.push(approach)
+        }
+    }
+    w.contacts.push(c)
+}
+
+/// Contacts of one point with the table, the invisible walls and the discs.
+fn static_contacts(mut w: World, p: V3, base: Contact, id: u64) {
+    let reach = MARGIN + CONTACT_REACH
+    let c = base
+    c.friction = FRICTION_TABLE
+    if p.y < reach {
+        c.key = id * 4096 + 1
+        c.n = v3(0.0, 1.0, 0.0)
+        c.q = v3(p.x, 0.0, p.z)
+        commit(mut w, c)
+    }
+    for side in 0..4 {
+        let sign: f32 = if side % 2 == 0 { 1.0 } else { -1.0 }
+        let coordinate = if side < 2 { p.x } else { p.z }
+        if coordinate * sign + TABLE_HALF < reach {
+            c.key = id * 4096 + 2 + side
+            c.n = if side < 2 { v3(sign, 0.0, 0.0) } else { v3(0.0, 0.0, sign) }
+            c.q = if side < 2 { v3(0.0 - sign * TABLE_HALF, p.y, p.z) } else { v3(p.x, p.y, 0.0 - sign * TABLE_HALF) }
+            commit(mut w, c)
+        }
+    }
+    for i in 0..w.discs.len() {
+        let disc = w.discs[i]
+        let dx = p.x - disc.x
+        let dz = p.z - disc.z
+        let radial = std.f32.sqrt(dx * dx + dz * dz)
+        if radial > disc.radius + reach || p.y > disc.height + reach { continue }
+        let above = p.y - disc.height
+        let beside = radial - disc.radius
+        c.key = id * 4096 + 10 + i
+        if above > beside {
+            c.n = v3(0.0, 1.0, 0.0)
+            c.q = v3(p.x, disc.height, p.z)
+        } else {
+            let out = v3(dx, 0.0, dz).unit()
+            c.n = out
+            c.q = v3(disc.x + out.x * disc.radius, p.y, disc.z + out.z * disc.radius)
+        }
+        commit(mut w, c)
+    }
+}
+
+/// Signed distance to the block, with the closest surface point and normal in its frame.
+fn box_point(p: V3, half: V3) -> (f32, V3, V3) {
+    let q = v3(clampf(p.x, 0.0 - half.x, half.x), clampf(p.y, 0.0 - half.y, half.y), clampf(p.z, 0.0 - half.z, half.z))
+    let out = p.sub(q)
+    let distance = out.length()
+    if distance > 0.000001 { return (distance, q, out.scale(1.0 / distance)) }
+    let fx = half.x - std.f32.abs(p.x)
+    let fy = half.y - std.f32.abs(p.y)
+    let fz = half.z - std.f32.abs(p.z)
+    if fy <= fx && fy <= fz {
+        let s: f32 = if p.y < 0.0 { -1.0 } else { 1.0 }
+        return (0.0 - fy, v3(p.x, s * half.y, p.z), v3(0.0, s, 0.0))
+    }
+    if fx <= fz {
+        let s: f32 = if p.x < 0.0 { -1.0 } else { 1.0 }
+        return (0.0 - fx, v3(s * half.x, p.y, p.z), v3(s, 0.0, 0.0))
+    }
+    let s: f32 = if p.z < 0.0 { -1.0 } else { 1.0 }
+    (0.0 - fz, v3(p.x, p.y, s * half.z), v3(0.0, 0.0, s))
+}
+
+@derive(Copy)
+struct Hit {
+    found: bool = false
+    distance: f32 = 1000000.0
+    tri: u64 = 0
+    weights: V3 = V3 {}
+}
+
+@inline fn try_triangle(mut hit: Hit, x: [f32], tris: [u32], t: u64, p: V3, facing: V3) {
+    let a = load3(x, tris[t * 3].to_u64())
+    let b = load3(x, tris[t * 3 + 1].to_u64())
+    let c = load3(x, tris[t * 3 + 2].to_u64())
+    let weights = closest_on_triangle(p, a, b, c)
+    let q = a.scale(weights.x).add(b.scale(weights.y)).add(c.scale(weights.z))
+    let distance = p.sub(q).length()
+    if distance >= hit.distance { return }
+    if facing.dot(facing) > 0.0 && b.sub(a).cross(c.sub(a)).unit().dot(facing) < 0.25 { return }
+    hit = Hit { found: true, distance, tri: t, weights }
+}
+
+/// Tests one point against the body whose grids are built, and returns the contact geometry on the body side.
+fn against_body(w: World, body: Body, p: V3, previous_normal: V3) -> (bool, Hit, V3) {
+    let reach = MARGIN + CONTACT_REACH
+    let none = (false, Hit {}, V3 {})
+    if p.x < body.low.x - reach || p.y < body.low.y - reach || p.z < body.low.z - reach { return none }
+    if p.x > body.high.x + reach || p.y > body.high.y + reach || p.z > body.high.z + reach { return none }
+    let inside = false
+    let tc = grid_cell(w.scratch.tets, p)
+    for i in w.scratch.tets.start[tc].to_u64()..w.scratch.tets.start[tc + 1].to_u64() {
+        let t = w.scratch.tets.items[i].to_u64()
+        let b = barycentric(p, load3(w.x, w.tets[t * 4].to_u64()), load3(w.x, w.tets[t * 4 + 1].to_u64()), load3(w.x, w.tets[t * 4 + 2].to_u64()), load3(w.x, w.tets[t * 4 + 3].to_u64()))
+        if b.x >= 0.0 && b.y >= 0.0 && b.z >= 0.0 && b.x + b.y + b.z <= 1.0 {
+            inside = true
+            break
+        }
+    }
+    let hit = Hit {}
+    if inside {
+        for t in body.tri0..body.tri1 { try_triangle(mut hit, w.x, w.tris, t, p, V3 {}) }
+    } else {
+        let sc = grid_cell(w.scratch.tris, p)
+        hit.distance = reach
+        for i in w.scratch.tris.start[sc].to_u64()..w.scratch.tris.start[sc + 1].to_u64() {
+            try_triangle(mut hit, w.x, w.tris, w.scratch.tris.items[i].to_u64(), p, V3 {})
+        }
+    }
+    if !hit.found { return none }
+    let t = hit.tri
+    let a = load3(w.x, w.tris[t * 3].to_u64())
+    let b = load3(w.x, w.tris[t * 3 + 1].to_u64())
+    let c = load3(w.x, w.tris[t * 3 + 2].to_u64())
+    let face = b.sub(a).cross(c.sub(a)).unit()
+    let q = a.scale(hit.weights.x).add(b.scale(hit.weights.y)).add(c.scale(hit.weights.z))
+    let n = if inside { q.sub(p) } else { p.sub(q) }
+    let length = n.length()
+    n = if length < 0.001 { face } else { n.scale(1.0 / length) }
+    // A vertex that went deep must leave by the side it entered, not by the closest one.
+    if inside && n.dot(previous_normal) < 0.0 {
+        let again = Hit {}
+        for u in body.tri0..body.tri1 { try_triangle(mut again, w.x, w.tris, u, p, previous_normal) }
+        if again.found {
+            hit = again
+            n = previous_normal
+        }
+    }
+    (true, hit, n)
+}
+
+fn previous_normal(w: World, key: u64) -> V3 {
+    let found = w.lookup.lookup(key)
+    if found is .Some(index) { return w.previous[index.to_u64()].n }
+    V3 {}
+}
+
+fn set_triangle(w: World, mut c: Contact, hit: Hit, first: u32) {
+    let v0 = w.tris[hit.tri * 3]
+    let v1 = w.tris[hit.tri * 3 + 1]
+    let v2 = w.tris[hit.tri * 3 + 2]
+    if first == 0 {
+        c.v0 = v0
+        c.v1 = v1
+        c.v2 = v2
+        c.w0 = 0.0 - hit.weights.x
+        c.w1 = 0.0 - hit.weights.y
+        c.w2 = 0.0 - hit.weights.z
+        c.count = 3
+    } else {
+        c.v1 = v0
+        c.v2 = v1
+        c.v3 = v2
+        c.w1 = 0.0 - hit.weights.x
+        c.w2 = 0.0 - hit.weights.y
+        c.w3 = 0.0 - hit.weights.z
+        c.count = 4
+    }
+}
+
+/// Points on the surface of the block, on a grid of 5 by 3 by 5.
+pub fn block_point(half: V3, i: u64) -> (bool, V3) {
+    let x = i % 5
+    let y = (i / 5) % 3
+    let z = i / 15
+    let on = x == 0 || x == 4 || y == 0 || y == 2 || z == 0 || z == 4
+    (on, v3((x.to_f32() * 0.5 - 1.0) * half.x, (y.to_f32() - 1.0) * half.y, (z.to_f32() * 0.5 - 1.0) * half.z))
+}
+
+pub fn World.body_bounds(mut w: World) {
+    for i in 0..w.bodies.len() {
+        let body = w.bodies[i]
+        let low = load3(w.x, body.vertex0)
+        let high = low
+        for v in body.vertex0..body.vertex1 {
+            let p = load3(w.x, v)
+            low = low.min(p)
+            high = high.max(p)
+        }
+        w.bodies[i].low = low
+        w.bodies[i].high = high
+    }
+}
+
+fn overlaps(a: V3, b: V3, c: V3, d: V3, pad: f32) -> bool {
+    a.x - pad < d.x && c.x - pad < b.x && a.y - pad < d.y && c.y - pad < b.y && a.z - pad < d.z && c.z - pad < b.z
+}
+
+/// Rebuilds the contact list from the positions at the start of the step.
+pub fn World.detect(mut w: World) {
+    w.previous.clear()
+    w.lookup.clear()
+    for i in 0..w.contacts.len() {
+        w.lookup.insert(w.contacts[i].key, i.to_u32())
+        w.previous.push(w.contacts[i])
+    }
+    w.contacts.clear()
+    w.body_bounds()
+    let reach = MARGIN + CONTACT_REACH
+    let block = w.block
+    let radius = block.half.length()
+    let around = v3(radius, radius, radius)
+
+    for i in 0..w.bodies.len() {
+        let body = w.bodies[i]
+        for s in body.surface0..body.surface1 {
+            let v = w.surface[s]
+            let p = load3(w.x, v.to_u64())
+            let c = Contact { key: 0, count: 1, v0: v, w0: 1.0, r: V3 {}, q: V3 {}, n: V3 {}, t: V3 {}, b: V3 {}, d0: V3 {}, c0: V3 {}, lambda: V3 {}, k: V3 {} }
+            static_contacts(mut w, p, c, v.to_u64())
+        }
+    }
+    if block.active {
+        for s in 0..75 {
+            let (on, local) = block_point(block.half, s)
+            if !on { continue }
+            let p = block.p.add(block.q.rotate(local))
+            let c = Contact { key: 0, sign: 1.0, r: local, q: V3 {}, n: V3 {}, t: V3 {}, b: V3 {}, d0: V3 {}, c0: V3 {}, lambda: V3 {}, k: V3 {} }
+            static_contacts(mut w, p, c, 1_000_000 + s)
+        }
+    }
+
+    for j in 0..w.bodies.len() {
+        let target = w.bodies[j]
+        let near_block = block.active && overlaps(target.low, target.high, block.p.sub(around), block.p.add(around), reach)
+        let near = near_block
+        for i in 0..w.bodies.len() {
+            if i != j && overlaps(target.low, target.high, w.bodies[i].low, w.bodies[i].high, reach) { near = true }
+        }
+        if !near { continue }
+        let pad = v3(reach, reach, reach)
+        let cell = std.f32.max(w.tet_cell, 2.0 * reach)
+        fill_grid(mut w.scratch.tets, w.x, w.tets, 4, target.tet0, target.tet1, target.low.sub(pad), target.high.add(pad), cell, 0.001)
+        fill_grid(mut w.scratch.tris, w.x, w.tris, 3, target.tri0, target.tri1, target.low.sub(pad), target.high.add(pad), cell, reach)
+
+        for i in 0..w.bodies.len() {
+            if i == j { continue }
+            let body = w.bodies[i]
+            if !overlaps(target.low, target.high, body.low, body.high, reach) { continue }
+            for s in body.surface0..body.surface1 {
+                let v = w.surface[s]
+                let p = load3(w.x, v.to_u64())
+                let key = v.to_u64() * 4096 + 100 + j
+                let (found, hit, n) = against_body(w, target, p, previous_normal(w, key))
+                if !found { continue }
+                let c = Contact { key, v0: v, w0: 1.0, r: V3 {}, q: V3 {}, n, t: V3 {}, b: V3 {}, d0: V3 {}, c0: V3 {}, lambda: V3 {}, k: V3 {}, friction: FRICTION_JELLY }
+                set_triangle(w, mut c, hit, 1)
+                commit(mut w, c)
+            }
+        }
+
+        if near_block {
+            for s in 0..75 {
+                let (on, local) = block_point(block.half, s)
+                if !on { continue }
+                let p = block.p.add(block.q.rotate(local))
+                let key = (1_000_000 + s) * 4096 + 100 + j
+                let (found, hit, n) = against_body(w, target, p, previous_normal(w, key))
+                if !found { continue }
+                let c = Contact { key, sign: 1.0, r: local, q: V3 {}, n, t: V3 {}, b: V3 {}, d0: V3 {}, c0: V3 {}, lambda: V3 {}, k: V3 {}, friction: FRICTION_JELLY }
+                set_triangle(w, mut c, hit, 0)
+                commit(mut w, c)
+            }
+            // Vertices of the jelly against the faces of the block.
+            let back = block.q.conj()
+            for s in target.surface0..target.surface1 {
+                let v = w.surface[s]
+                let local = back.rotate(load3(w.x, v.to_u64()).sub(block.p))
+                let (distance, point, normal) = box_point(local, block.half)
+                if distance > reach { continue }
+                let c = Contact { key: v.to_u64() * 4096 + 99, count: 1, v0: v, w0: 1.0, sign: -1.0, r: point, q: V3 {}, n: block.q.rotate(normal), t: V3 {}, b: V3 {}, d0: V3 {}, c0: V3 {}, lambda: V3 {}, k: V3 {}, friction: FRICTION_JELLY }
+                commit(mut w, c)
+            }
+        }
+    }
+    w.index_contacts()
+}
+
+/// For every vertex, the contacts that move it. An entry is contact * 4 + corner.
+pub fn World.index_contacts(mut w: World) {
+    let count = w.mass.len()
+    w.touch_start.clear()
+    for _i in 0..count + 1 { w.touch_start.push(0) }
+    for pass in 0..2 {
+        for i in 0..w.contacts.len() {
+            let c = w.contacts[i]
+            let corners: [u32; 4] = [c.v0, c.v1, c.v2, c.v3]
+            for k in 0..c.count.to_u64() {
+                let v = corners[k].to_u64()
+                if pass == 0 {
+                    w.touch_start[v] += 1
+                } else {
+                    w.touch_start[v] -= 1
+                    w.touch[w.touch_start[v].to_u64()] = (i * 4 + k).to_u32()
+                }
+            }
+        }
+        if pass == 0 {
+            let total: u32 = 0
+            for v in 0..count {
+                total += w.touch_start[v]
+                w.touch_start[v] = total
+            }
+            w.touch_start[count] = total
+            w.touch.clear()
+            for _i in 0..total.to_u64() { w.touch.push(0) }
+        }
+    }
+}

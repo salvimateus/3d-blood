@@ -1,0 +1,531 @@
+/// Jellies: rounded tetrahedral lattices, their contacts with rigid bodies, the ground and each other.
+namespace sling
+
+@derive(Copy)
+struct Rest4 {
+    g0: V3 = V3 {}
+    g1: V3 = V3 {}
+    g2: V3 = V3 {}
+    g3: V3 = V3 {}
+    self_g: V3 = V3 {}
+    volume: f32 = 0.0
+}
+
+/// Greedy coloring: no tetrahedron has two vertices of one color (VBD section 3.6).
+fn color_vertices(mut w: World, first: u64, model: [u32]) {
+    let count = w.vmass.len() - first
+    let near: Vec<u64> = Vec.filled<u64>(count, 0)
+    let start: Vec<u64> = Vec.filled<u64>(count + 1, 0)
+    for i in 0..model.len() { start[model[i].to_u64() + 1] += 1 }
+    for i in 0..count { start[i + 1] += start[i] }
+    let list: Vec<u64> = Vec.filled<u64>(model.len(), 0)
+    for i in 0..model.len() {
+        let v = model[i].to_u64()
+        list[start[v] + near[v]] = i / 4
+        near[v] += 1
+    }
+    let colors: Vec<u32> = Vec.filled<u32>(count, 99)
+    for v in 0..count {
+        let used: u64 = 0
+        for e in start[v]..start[v + 1] {
+            for k in 0..4 {
+                let c = colors[model[list[e] * 4 + k].to_u64()]
+                if c < 64 { used = used | (1 << c.to_u64()) }
+            }
+        }
+        let c: u64 = 0
+        while (used >> c) & 1 == 1 && c < 63 { c += 1 }
+        colors[v] = c.to_u32()
+    }
+    for v in 0..count { w.color.push(colors[v]) }
+    w.vorder.clear()
+    for c in 0..64 {
+        for v in 0..w.color.len() {
+            if w.color[v] == c.to_u32() { w.vorder.push(v.to_u32()) }
+        }
+    }
+}
+
+/// Appends the groups of four tetrahedra around each new vertex, for the SIMD evaluation.
+fn group_vertices(mut w: World, first: u64, tet0: u64) {
+    let count = w.vmass.len() - first
+    let around: Vec<Vec<u64>> = []
+    for _v in 0..count {
+        let list: Vec<u64> = []
+        around.push(move list)
+    }
+    for t in tet0..w.tet_volume.len() {
+        for k in 0..4 { around[w.tets[t * 4 + k].to_u64() - first].push(t * 4 + k) }
+    }
+    for v in 0..count {
+        let total = around[v].len()
+        let groups = (total + 3) / 4
+        for g in 0..groups {
+            let entries: [u64; 4] = [0; 4]
+            let used: [bool; 4] = [false; 4]
+            for lane in 0..4 {
+                if g * 4 + lane < total {
+                    entries[lane] = around[v][g * 4 + lane]
+                    used[lane] = true
+                }
+            }
+            for corner in 0..4 {
+                for lane in 0..4 {
+                    let id = if used[lane] { w.tets[entries[lane] / 4 * 4 + corner] } else { (first + v).to_u32() }
+                    w.group_index.push(id)
+                }
+            }
+            let rows: [Rest4; 4] = [Rest4 {}; 4]
+            for lane in 0..4 {
+                if !used[lane] { continue }
+                let t = entries[lane] / 4
+                let shape = rest_shape(
+                    load3(w.x, w.tets[t * 4].to_u64()), load3(w.x, w.tets[t * 4 + 1].to_u64()),
+                    load3(w.x, w.tets[t * 4 + 2].to_u64()), load3(w.x, w.tets[t * 4 + 3].to_u64()))
+                rows[lane] = Rest4 {
+                    g0: shape.gradient[0], g1: shape.gradient[1], g2: shape.gradient[2], g3: shape.gradient[3],
+                    self_g: shape.gradient[entries[lane] % 4], volume: shape.volume
+                }
+            }
+            for part in 0..5 {
+                for axis in 0..3 {
+                    for lane in 0..4 {
+                        let r = rows[lane]
+                        let g = if part == 0 { r.g0 } else if part == 1 { r.g1 } else if part == 2 { r.g2 } else if part == 3 { r.g3 } else { r.self_g }
+                        w.group_data.push(g.get(axis))
+                    }
+                }
+            }
+            for lane in 0..4 { w.group_data.push(rows[lane].volume) }
+        }
+        w.group_start.push(w.group_start[w.group_start.len() - 1] + groups)
+    }
+}
+
+fn lattice(first: u64, cells: [u64; 3], at: [u64; 3]) -> u32 {
+    (first + at[0] + (cells[0] + 1) * (at[1] + (cells[1] + 1) * at[2])).to_u32()
+}
+
+/// Adds a jelly box of `nx` by `ny` by `nz` cells. `round` is the radius of its edges.
+pub fn World.add_jelly(mut w: World, at: V3, half: V3, nx: u64, ny: u64, nz: u64, round: f32, mu: f32, color: V3) -> u64 {
+    let vertex0 = w.vmass.len()
+    let tet0 = w.tet_volume.len()
+    let surface0 = w.surface.len()
+    let tri0 = w.tris.len() / 3
+    let inner = v3(std.f32.max(half.x - round, 0.0), std.f32.max(half.y - round, 0.0), std.f32.max(half.z - round, 0.0))
+    let id = w.soft.len().to_u32()
+    for k in 0..nz + 1 {
+        for j in 0..ny + 1 {
+            for i in 0..nx + 1 {
+                let p = v3(
+                    (i.to_u32().to_f32() / nx.to_u32().to_f32() * 2.0 - 1.0) * half.x,
+                    (j.to_u32().to_f32() / ny.to_u32().to_f32() * 2.0 - 1.0) * half.y,
+                    (k.to_u32().to_f32() / nz.to_u32().to_f32() * 2.0 - 1.0) * half.z)
+                let core = v3(clampf(p.x, -inner.x, inner.x), clampf(p.y, -inner.y, inner.y), clampf(p.z, -inner.z, inner.z))
+                let d = p.sub(core)
+                let length = d.length()
+                if length > 0.0001 {
+                    let reach = std.f32.max(std.f32.abs(d.x), std.f32.max(std.f32.abs(d.y), std.f32.abs(d.z)))
+                    p = core.add(d.scale(reach / length))
+                }
+                let q = p.add(at)
+                for axis in 0..3 {
+                    let value = q.get(axis)
+                    w.x.push(value)
+                    w.xt.push(value)
+                    w.yt.push(value)
+                    w.vel.push(0.0)
+                    w.vprev.push(0.0)
+                    w.rest.push(p.get(axis))
+                }
+                w.vmass.push(0.0)
+                w.home.push(id)
+            }
+        }
+    }
+    let cells: [u64; 3] = [nx, ny, nz]
+    // Six tetrahedra around the main diagonal of each cell.
+    let paths: [u64; 18] = [0, 1, 2, 0, 2, 1, 1, 0, 2, 1, 2, 0, 2, 0, 1, 2, 1, 0]
+    let local: Vec<u32> = []
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                for t in 0..6 {
+                    let at3: [u64; 3] = [i, j, k]
+                    let ids: [u32; 4] = [0; 4]
+                    ids[0] = lattice(vertex0, cells, at3)
+                    for step in 0..3 {
+                        at3[paths[t * 3 + step]] += 1
+                        ids[step + 1] = lattice(vertex0, cells, at3)
+                    }
+                    if tet_det(load3(w.x, ids[0].to_u64()), load3(w.x, ids[1].to_u64()), load3(w.x, ids[2].to_u64()), load3(w.x, ids[3].to_u64())) < 0.0 {
+                        let swap = ids[2]
+                        ids[2] = ids[3]
+                        ids[3] = swap
+                    }
+                    for c in 0..4 {
+                        w.tets.push(ids[c])
+                        local.push(ids[c] - vertex0.to_u32())
+                    }
+                    let rest = rest_shape(load3(w.x, ids[0].to_u64()), load3(w.x, ids[1].to_u64()), load3(w.x, ids[2].to_u64()), load3(w.x, ids[3].to_u64()))
+                    w.tet_volume.push(rest.volume)
+                    for c in 0..4 { w.vmass[ids[c].to_u64()] += rest.volume * 0.25 }
+                }
+            }
+        }
+    }
+    let on: Vec<u32> = Vec.filled<u32>(w.vmass.len() - vertex0, 0)
+    for side in 0..6 {
+        let axis = side / 2
+        let u = (axis + 1) % 3
+        let v = (axis + 2) % 3
+        let far = side % 2 == 1
+        for a in 0..cells[u] {
+            for b in 0..cells[v] {
+                let at3: [u64; 3] = [0, 0, 0]
+                at3[axis] = if far { cells[axis] } else { 0 }
+                at3[u] = a
+                at3[v] = b
+                let p00 = lattice(vertex0, cells, at3)
+                at3[u] = a + 1
+                let p10 = lattice(vertex0, cells, at3)
+                at3[v] = b + 1
+                let p11 = lattice(vertex0, cells, at3)
+                at3[u] = a
+                let p01 = lattice(vertex0, cells, at3)
+                let quad: [u32; 6] = [p00, p10, p11, p00, p11, p01]
+                if !far {
+                    quad[1] = p11
+                    quad[2] = p10
+                    quad[4] = p01
+                    quad[5] = p11
+                }
+                for n in 0..6 {
+                    w.tris.push(quad[n])
+                    on[quad[n].to_u64() - vertex0] = 1
+                }
+            }
+        }
+    }
+    for i in 0..on.len() {
+        if on[i] == 1 { w.surface.push((vertex0 + i).to_u32()) }
+    }
+    color_vertices(mut w, vertex0, local.view_of())
+    group_vertices(mut w, vertex0, tet0)
+    w.soft.push(SoftBody {
+        vertex0, vertex1: w.vmass.len(), tet0, tet1: w.tet_volume.len(), surface0, surface1: w.surface.len(),
+        tri0, tri1: w.tris.len() / 3, mu, lambda: mu * 6.0, color, low: at.sub(half), high: at.add(half)
+    })
+    w.soft.len() - 1
+}
+
+pub fn tet_det(a: V3, b: V3, c: V3, d: V3) -> f32 { b.sub(a).dot(c.sub(a).cross(d.sub(a))) }
+
+pub fn World.soft_mass(w: World, s: u64) -> f32 {
+    let body = w.soft[s]
+    let total: f32 = 0.0
+    for i in body.vertex0..body.vertex1 { total += w.vmass[i] }
+    total
+}
+
+pub fn World.soft_center(w: World, s: u64) -> V3 {
+    let body = w.soft[s]
+    let sum = V3 {}
+    for i in body.vertex0..body.vertex1 { sum = sum.add(load3(w.x, i)) }
+    sum.scale(1.0 / (body.vertex1 - body.vertex0).to_u32().to_f32())
+}
+
+fn closest_on_triangle(p: V3, a: V3, b: V3, c: V3) -> V3 {
+    let ab = b.sub(a)
+    let ac = c.sub(a)
+    let ap = p.sub(a)
+    let d1 = ab.dot(ap)
+    let d2 = ac.dot(ap)
+    if d1 <= 0.0 && d2 <= 0.0 { return v3(1.0, 0.0, 0.0) }
+    let bp = p.sub(b)
+    let d3 = ab.dot(bp)
+    let d4 = ac.dot(bp)
+    if d3 >= 0.0 && d4 <= d3 { return v3(0.0, 1.0, 0.0) }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let t = d1 / std.f32.max(d1 - d3, 0.000000001)
+        return v3(1.0 - t, t, 0.0)
+    }
+    let cp = p.sub(c)
+    let d5 = ab.dot(cp)
+    let d6 = ac.dot(cp)
+    if d6 >= 0.0 && d5 <= d6 { return v3(0.0, 0.0, 1.0) }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let t = d2 / std.f32.max(d2 - d6, 0.000000001)
+        return v3(1.0 - t, 0.0, t)
+    }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let t = (d4 - d3) / std.f32.max(d4 - d3 + d5 - d6, 0.000000001)
+        return v3(0.0, 1.0 - t, t)
+    }
+    let s = 1.0 / std.f32.max(va + vb + vc, 0.000000001)
+    v3(1.0 - (vb + vc) * s, vb * s, vc * s)
+}
+
+/// Current relative position of the two sides of a soft contact.
+pub fn relative(c: SContact, x: [f32], bodies: [Body]) -> V3 {
+    let d = V3 {}
+    for i in 0..c.count.to_u64() { d = d.add(load3(x, c.v[i].to_u64()).scale(c.w[i])) }
+    if c.body != NONE {
+        let b = bodies[c.body.to_u64()]
+        d = d.add(b.p.add(b.q.rotate(c.r)).scale(c.sign))
+    }
+    d.sub(c.q)
+}
+
+/// Completes a contact with its frame and the forces of the previous step (AVBD Eq. 19), then keeps it.
+fn World.commit(mut w: World, input: SContact) {
+    let c = input
+    c.t = if std.f32.abs(c.n.y) < 0.9 { c.n.cross(v3(0.0, 1.0, 0.0)).normal() } else { c.n.cross(v3(1.0, 0.0, 0.0)).normal() }
+    c.b = c.n.cross(c.t)
+    c.k = v3(SOFT_K_START, SOFT_K_START, SOFT_K_START)
+    if w.slookup.lookup(c.key) is .Some(index) {
+        let old = w.sprevious[index.to_u64()]
+        if old.n.dot(c.n) > 0.6 {
+            let slide = old.t.scale(old.lambda.y).add(old.b.scale(old.lambda.z))
+            c.lambda = v3(old.lambda.x, slide.dot(c.t), slide.dot(c.b)).scale(ALPHA * GAMMA)
+            c.k = v3(clampf(old.k.x * GAMMA, SOFT_K_START, SOFT_K_MAX), clampf(old.k.y * GAMMA, SOFT_K_START, SOFT_K_MAX), clampf(old.k.z * GAMMA, SOFT_K_START, SOFT_K_MAX))
+            // Static friction keeps the anchor on the ground.
+            if old.stick && c.body == NONE && c.count == 1 {
+                if old.q.sub(c.q).length() < 0.08 { c.q = v3(old.q.x, c.q.y, old.q.z) }
+            }
+            if old.stick && c.body != NONE && old.r.sub(c.r).length() < 0.08 { c.r = old.r }
+        }
+    }
+    let heavy: f32 = if c.body != NONE { w.bodies[c.body.to_u64()].mass } else { 0.0 }
+    c.limit = std.f32.max(LAMBDA_WEIGHTS * heavy * GRAVITY, 40.0)
+    c.d0 = relative(c, w.x, w.bodies.view_of())
+    c.c0 = v3(c.n.dot(c.d0) - SOFT_MARGIN, c.t.dot(c.d0), c.b.dot(c.d0))
+    w.scontacts.push(c)
+}
+
+/// Signed distance of a point to a rigid body, with the closest point of its surface and the normal in its frame.
+fn surface_point(body: Body, p: V3, before: V3) -> (f32, V3, V3) {
+    if body.shape != SHAPE_BOX {
+        let reach = if body.shape == SHAPE_CAPSULE { std.f32.max(body.half.z - 0.6 * body.half.x, 0.0) } else { 0.0 }
+        let on = v3(0.0, 0.0, clampf(p.z, -reach, reach))
+        let out = p.sub(on)
+        let n = out.normal()
+        return (out.length() - body.half.x, on.add(n.scale(body.half.x)), n)
+    }
+    let half = body.half
+    let q = v3(clampf(p.x, -half.x, half.x), clampf(p.y, -half.y, half.y), clampf(p.z, -half.z, half.z))
+    let out = p.sub(q)
+    let distance = out.length()
+    if distance > 0.000001 { return (distance, q, out.scale(1.0 / distance)) }
+    // Inside: leave through the face that the vertex was outside of, else through the nearest one.
+    let gap = v3(half.x - std.f32.abs(p.x), half.y - std.f32.abs(p.y), half.z - std.f32.abs(p.z))
+    let axis: u64 = if gap.x <= gap.y && gap.x <= gap.z { 0 } else if gap.y <= gap.z { 1 } else { 2 }
+    for i in 0..3 {
+        if std.f32.abs(before.get(i)) > half.get(i) { axis = i }
+    }
+    let from = if std.f32.abs(before.get(axis)) > half.get(axis) { before.get(axis) } else { p.get(axis) }
+    let s: f32 = if from < 0.0 { -1.0 } else { 1.0 }
+    let n = v3(if axis == 0 { s } else { 0.0 }, if axis == 1 { s } else { 0.0 }, if axis == 2 { s } else { 0.0 })
+    let on = v3(if axis == 0 { s * half.x } else { p.x }, if axis == 1 { s * half.y } else { p.y }, if axis == 2 { s * half.z } else { p.z })
+    (p.sub(on).dot(n), on, n)
+}
+
+fn overlaps(a: V3, b: V3, c: V3, d: V3, pad: f32) -> bool {
+    a.x - pad < d.x && c.x - pad < b.x && a.y - pad < d.y && c.y - pad < b.y && a.z - pad < d.z && c.z - pad < b.z
+}
+
+fn World.soft_bounds(mut w: World) {
+    for s in 0..w.soft.len() {
+        let body = w.soft[s]
+        if !body.active { continue }
+        let low = load3(w.x, body.vertex0)
+        let high = low
+        for v in body.vertex0..body.vertex1 {
+            let p = load3(w.x, v)
+            low = low.min(p)
+            high = high.max(p)
+        }
+        w.soft[s].low = low
+        w.soft[s].high = high
+    }
+}
+
+fn World.soft_speed(w: World, s: u64) -> f32 {
+    let body = w.soft[s]
+    let sum = V3 {}
+    for i in body.vertex0..body.vertex1 { sum = sum.add(load3(w.vel, i)) }
+    sum.length() / (body.vertex1 - body.vertex0).to_u32().to_f32()
+}
+
+/// Rebuilds the soft contacts from the positions at the start of the step. Call after the rigid broad phase.
+pub fn World.detect_soft(mut w: World) {
+    if w.soft.len() == 0 { return }
+    w.sprevious.clear()
+    w.slookup = Map.new()
+    for i in 0..w.scontacts.len() {
+        w.slookup.insert(w.scontacts[i].key, i.to_u32())
+        w.sprevious.push(w.scontacts[i])
+    }
+    w.scontacts.clear()
+    w.soft_bounds()
+    let reach = SOFT_MARGIN + SOFT_REACH
+
+    for s in 0..w.soft.len() {
+        let soft = w.soft[s]
+        if !soft.active { continue }
+        let speed = w.soft_speed(s)
+        let stirring = speed > WAKE_SPEED || soft.shot && !soft.asleep
+        // Bodies near this jelly. The ground is the plane y = 0.
+        let near: Vec<u32> = []
+        for j in 1..w.bodies.len() {
+            let b = w.bodies[j]
+            if !b.active { continue }
+            let grow: f32 = if b.kind == KIND_SHOT { b.v.length() * STEP } else { 0.0 }
+            if !overlaps(soft.low, soft.high, w.min[j], w.max[j], reach + grow) { continue }
+            near.push(j.to_u32())
+            if soft.asleep && b.stirs() {
+                w.soft[s].asleep = false
+                w.soft[s].still = 0
+            }
+        }
+        if w.soft[s].asleep {
+            for i in 0..w.sprevious.len() {
+                let c = w.sprevious[i]
+                if w.home[c.v[0].to_u64()].to_u64() == s { w.scontacts.push(c) }
+            }
+            continue
+        }
+        for n in soft.surface0..soft.surface1 {
+            let v = w.surface[n]
+            let p = load3(w.x, v.to_u64())
+            if p.y < reach {
+                let c = SContact { key: v.to_u64() * 8192 + 1, count: 1, friction: 0.7 }
+                c.v[0] = v
+                c.w[0] = 1.0
+                c.n = v3(0.0, 1.0, 0.0)
+                c.q = v3(p.x, 0.0, p.z)
+                if soft.sticky > 0 { c.adhesion = 0.25 }
+                w.commit(c)
+            }
+        }
+        for k in 0..near.len() {
+            let j = near[k]
+            let body = w.bodies[j.to_u64()]
+            let back = body.q.conj()
+            let low = w.min[j.to_u64()]
+            let high = w.max[j.to_u64()]
+            let grow: f32 = if body.kind == KIND_SHOT { body.v.length() * STEP } else { 0.0 }
+            let touched = false
+            for n in soft.surface0..soft.surface1 {
+                let v = w.surface[n]
+                let p = load3(w.x, v.to_u64())
+                let pad = reach + grow
+                if p.x < low.x - pad || p.x > high.x + pad || p.y < low.y - pad || p.y > high.y + pad || p.z < low.z - pad || p.z > high.z + pad { continue }
+                let local = back.rotate(p.sub(body.p))
+                let before = body.q0.conj().rotate(load3(w.x, v.to_u64()).sub(load3(w.vel, v.to_u64()).scale(2.0 * STEP)).sub(body.p0))
+                let (distance, point, normal) = surface_point(body, local, before)
+                if distance > pad { continue }
+                let c = SContact { key: v.to_u64() * 8192 + 100 + j.to_u64(), count: 1, body: j, sign: -1.0, r: point, friction: std.f32.sqrt(body.friction * 0.7) }
+                c.v[0] = v
+                c.w[0] = 1.0
+                c.n = body.q.rotate(normal)
+                if soft.sticky > 0 && body.mass >= 0.0 { c.adhesion = 0.25 }
+                touched = true
+                w.commit(c)
+            }
+            if touched {
+                if stirring && body.asleep { w.wake(j) }
+                if soft.shot && body.mass > 0.0 { w.soft[s].touched = true }
+            }
+        }
+        for o in 0..w.soft.len() {
+            let other = w.soft[o]
+            if o == s || !other.active || !overlaps(soft.low, soft.high, other.low, other.high, reach) { continue }
+            for n in soft.surface0..soft.surface1 {
+                w.against_jelly(w.surface[n], o)
+            }
+        }
+    }
+}
+
+fn World.against_jelly(mut w: World, v: u32, o: u64) {
+    let other = w.soft[o]
+    let reach = SOFT_MARGIN + SOFT_REACH
+    let p = load3(w.x, v.to_u64())
+    if p.x < other.low.x - reach || p.x > other.high.x + reach || p.y < other.low.y - reach || p.y > other.high.y + reach || p.z < other.low.z - reach || p.z > other.high.z + reach { return }
+    let best: f32 = 1.0e9
+    let tri: u64 = 0
+    let weights = V3 {}
+    for t in other.tri0..other.tri1 {
+        let a = load3(w.x, w.tris[t * 3].to_u64())
+        let b = load3(w.x, w.tris[t * 3 + 1].to_u64())
+        let c = load3(w.x, w.tris[t * 3 + 2].to_u64())
+        let bary = closest_on_triangle(p, a, b, c)
+        let d = p.sub(a.scale(bary.x).add(b.scale(bary.y)).add(c.scale(bary.z)))
+        if d.dot(d) < best {
+            best = d.dot(d)
+            tri = t
+            weights = bary
+        }
+    }
+    let a = load3(w.x, w.tris[tri * 3].to_u64())
+    let b = load3(w.x, w.tris[tri * 3 + 1].to_u64())
+    let c = load3(w.x, w.tris[tri * 3 + 2].to_u64())
+    let face = b.sub(a).cross(c.sub(a)).normal()
+    let q = a.scale(weights.x).add(b.scale(weights.y)).add(c.scale(weights.z))
+    let height = p.sub(q).dot(face)
+    if height > reach || height < -0.6 { return }
+    if height > 0.0 && best > reach * reach { return }
+    let contact = SContact { key: v.to_u64() * 8192 + 8000 + o, count: 4, friction: 0.6, n: face }
+    contact.v[0] = v
+    contact.w[0] = 1.0
+    for i in 0..3 {
+        contact.v[i + 1] = w.tris[tri * 3 + i]
+        contact.w[i + 1] = -weights.get(i)
+    }
+    w.commit(contact)
+}
+
+/// Pushes collapsed or inverted tetrahedra halfway to a rotated copy of their rest shape.
+pub fn World.recover(mut w: World) {
+    for t in 0..w.tet_volume.len() {
+        let ids: [u64; 4] = [w.tets[t * 4].to_u64(), w.tets[t * 4 + 1].to_u64(), w.tets[t * 4 + 2].to_u64(), w.tets[t * 4 + 3].to_u64()]
+        let a = load3(w.x, ids[0])
+        let e1 = load3(w.x, ids[1]).sub(a)
+        let e2 = load3(w.x, ids[2]).sub(a)
+        let e3 = load3(w.x, ids[3]).sub(a)
+        let det = e1.dot(e2.cross(e3))
+        if det >= 0.08 * 6.0 * w.tet_volume[t] { continue }
+        let r0 = load3(w.rest, ids[0])
+        let r1 = load3(w.rest, ids[1]).sub(r0)
+        let r2 = load3(w.rest, ids[2]).sub(r0)
+        let r3 = load3(w.rest, ids[3]).sub(r0)
+        // A frame of the deformed element, made orthonormal and right handed.
+        let inverse = 1.0 / r1.dot(r2.cross(r3))
+        let g1 = r2.cross(r3).scale(inverse)
+        let g2 = r3.cross(r1).scale(inverse)
+        let g3 = r1.cross(r2).scale(inverse)
+        let c0 = e1.scale(g1.x).add(e2.scale(g2.x)).add(e3.scale(g3.x))
+        let c1 = e1.scale(g1.y).add(e2.scale(g2.y)).add(e3.scale(g3.y))
+        let u = c0.normal()
+        let n = c1.sub(u.scale(u.dot(c1))).normal()
+        let m = u.cross(n)
+        let shape: [V3; 4] = [V3 {}, r1, r2, r3]
+        let now: [V3; 4] = [a, a.add(e1), a.add(e2), a.add(e3)]
+        let center = now[0].add(now[1]).add(now[2]).add(now[3]).scale(0.25)
+        let middle = r1.add(r2).add(r3).scale(0.25)
+        for k in 0..4 {
+            let r = shape[k].sub(middle)
+            let target = center.add(u.scale(r.x)).add(n.scale(r.y)).add(m.scale(r.z))
+            // The start of the step moves too, so that the correction adds no velocity.
+            let correction = target.sub(now[k]).scale(0.3)
+            let moved = now[k].add(correction)
+            let start = load3(w.xt, ids[k]).add(correction)
+            store3(mut w.x, ids[k], moved)
+            store3(mut w.xt, ids[k], start)
+        }
+    }
+}

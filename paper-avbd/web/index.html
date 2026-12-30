@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Guindaste de Demolição: física AVBD</title>
+<meta name="description" content="Jogo de demolição com um caminhão guindaste e uma bola de aço, em física de corpos rígidos AVBD.">
+<link rel="icon" href="data:,">
+<style>
+  @layer reset, base, ui;
+  @layer reset { :where(html, body, h1, h2, p, ul) { margin: 0; padding: 0; } }
+  @layer base {
+    html, body { height: 100%; overflow: hidden; background: #d8b494; font: 0.875rem/1.35 system-ui, sans-serif; color: #2b211b; }
+    canvas { display: block; width: 100%; height: 100dvh; touch-action: none; user-select: none; }
+    canvas:focus-visible { outline: 3px solid #5a2d0c; outline-offset: -4px; }
+    h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    button { font: inherit; font-weight: 600; color: inherit; background: #fff7ec; border: 1px solid #7a5638; border-radius: 0.6rem; padding: 0.35rem 0.65rem; cursor: pointer; touch-action: manipulation; }
+    button:hover { background: #fff; }
+    button:active { transform: translateY(1px); }
+    button:focus-visible { outline: 3px solid #5a2d0c; outline-offset: 2px; }
+    button[aria-pressed="true"] { background: #4a2a14; color: #fff; }
+    [hidden] { display: none !important; }
+  }
+  @layer ui {
+    .card { background: rgb(255 247 236 / 0.93); border-radius: 0.8rem; box-shadow: 0 0.3rem 1rem rgb(60 35 15 / 0.22); }
+    .goal { position: fixed; top: 0.6rem; left: 0.6rem; padding: 0.5rem 0.8rem; min-width: 11rem; }
+    .goal h2 { font-size: 1rem; }
+    .goal p { font-variant-numeric: tabular-nums; }
+    .goal { max-width: min(26rem, calc(100% - 1.2rem)); }
+    .bench { position: fixed; left: 0.6rem; bottom: 3.6rem; display: grid; gap: 0.35rem; padding: 0.5rem; }
+    .bench div { display: flex; gap: 0.3rem; }
+    body.lab .numbers { top: 9rem; }
+    body.lab .pad, body.lab [data-do="tool"], body.lab [data-do="method"] { display: none; }
+    body.lab.touch .bench { bottom: 0.6rem; }
+    body.lab.touch .hints { display: none; }
+    .bar { position: fixed; top: 0.6rem; right: 0.6rem; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.35rem; max-width: min(36rem, calc(100% - 14rem)); }
+    .numbers { position: fixed; top: 6.6rem; left: 0.6rem; padding: 0.4rem 0.8rem; font-size: 0.75rem; font-variant-numeric: tabular-nums; white-space: pre; pointer-events: none; }
+    .hints { position: fixed; bottom: 0.6rem; left: 50%; translate: -50% 0; width: max-content; max-width: calc(100% - 1.2rem); padding: 0.35rem 0.8rem; text-align: center; pointer-events: none; }
+    .notice { position: fixed; bottom: 3.6rem; left: 50%; translate: -50% 0; width: max-content; max-width: calc(100% - 1.2rem); padding: 0.35rem 0.8rem; pointer-events: none; }
+    .win { position: fixed; top: 38%; left: 50%; translate: -50% -50%; padding: 1.2rem 1.8rem; text-align: center; display: grid; gap: 0.6rem; justify-items: center; }
+    .win h2 { font-size: 1.4rem; }
+    .stars { font-size: 2.2rem; color: #9a5b00; letter-spacing: 0.2rem; }
+    .status { position: fixed; inset: 0; display: grid; place-items: center; padding: 1.5rem; text-align: center; font-size: 1.1rem; pointer-events: none; }
+    .pad { position: fixed; bottom: 0.6rem; display: grid; gap: 0.4rem; }
+    .pad.left { left: 0.6rem; }
+    .pad.right { right: 0.6rem; grid-template-columns: repeat(2, 1fr); }
+    .pad button { min-width: 3.6rem; min-height: 2.8rem; user-select: none; }
+    .stick { width: 7.5rem; aspect-ratio: 1; border-radius: 50%; background: rgb(255 247 236 / 0.6); border: 2px solid #7a5638; position: relative; touch-action: none; }
+    .stick span { position: absolute; inset: 32%; border-radius: 50%; background: #7a5638; pointer-events: none; }
+    body.touch .hints { bottom: auto; top: 6.6rem; font-size: 0.75rem; }
+    body.touch .numbers { display: none; }
+    body.touch .notice { bottom: 9.5rem; }
+    @media (width < 40rem) {
+      .bar { top: auto; bottom: 9.4rem; left: 0.4rem; right: 0.4rem; max-width: none; justify-content: center; }
+      .bar button { padding: 0.25rem 0.45rem; font-size: 0.75rem; }
+      .goal { font-size: 0.75rem; min-width: 8rem; }
+      .goal h2 { font-size: 0.85rem; }
+      body.touch .hints { display: none; }
+      body.touch .notice { bottom: 13.5rem; }
+      body.touch .numbers { display: none; }
+      .stick { width: 6.5rem; }
+      body.lab .bar { bottom: 10.6rem; }
+      .bench button { padding: 0.25rem 0.45rem; font-size: 0.75rem; }
+      body.lab .goal { right: 0.6rem; max-width: none; }
+      body.lab .hints { display: none; }
+      .pad button { min-width: 3.2rem; min-height: 2.5rem; font-size: 0.75rem; }
+    }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 1ms !important; animation-duration: 1ms !important; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Guindaste de Demolição</h1>
+  <canvas tabindex="0" role="img" aria-label="Maquete em 3D com um caminhão guindaste, uma bola de demolição presa a uma corrente e blocos para derrubar."></canvas>
+
+  <section class="card goal" aria-live="polite">
+    <h2 data-stage>Torre</h2>
+    <p data-targets>Alvos 0/0</p>
+    <p data-hits>Golpes 0</p>
+  </section>
+
+  <nav class="bar" aria-label="Fases e opções">
+    <button type="button" data-level="0">1 Torre</button>
+    <button type="button" data-level="1">2 Ponte</button>
+    <button type="button" data-level="2">3 Casa</button>
+    <button type="button" data-level="3">Livre</button>
+    <button type="button" data-do="lab" data-level="4">Laboratório</button>
+    <button type="button" data-do="restart">Reiniciar</button>
+    <button type="button" data-do="method" aria-pressed="false">Comparar método</button>
+    <button type="button" data-do="numbers" aria-pressed="false">Medidas</button>
+    <button type="button" data-do="mute" aria-pressed="false">Som</button>
+    <button type="button" data-do="pause" aria-pressed="false">Pausa</button>
+    <button type="button" data-spawn="1" hidden>+ Bloco</button>
+    <button type="button" data-spawn="2" hidden>+ Corrente</button>
+    <button type="button" data-spawn="3" hidden>+ Cartas</button>
+  </nav>
+
+  <section class="card bench" aria-label="Controles do laboratório" data-lab hidden>
+    <div role="group" aria-label="Cena">
+      <button type="button" data-scene="0">Pêndulo</button>
+      <button type="button" data-scene="1">Cartas</button>
+      <button type="button" data-scene="2">Malha</button>
+      <button type="button" data-scene="3">Molas</button>
+    </div>
+    <div role="group" aria-label="Método">
+      <button type="button" data-solver="0">AVBD</button>
+      <button type="button" data-solver="1">Impulsos</button>
+      <button type="button" data-solver="2">VBD</button>
+    </div>
+    <div role="group" aria-label="Iterações">
+      <button type="button" data-iterations="1">1</button>
+      <button type="button" data-iterations="5">5</button>
+      <button type="button" data-iterations="10">10</button>
+      <button type="button" data-iterations="100">100</button>
+    </div>
+    <button type="button" data-do="magnet">Lançar</button>
+  </section>
+
+  <p class="card numbers" data-numbers hidden></p>
+  <p class="card notice" data-notice role="status" hidden></p>
+  <p class="card hints" data-hints></p>
+
+  <section class="card win" data-win hidden>
+    <h2>Fase concluída!</h2>
+    <p class="stars" data-stars></p>
+    <p data-summary></p>
+    <div>
+      <button type="button" data-do="next">Próxima fase</button>
+      <button type="button" data-do="restart">Jogar de novo</button>
+    </div>
+  </section>
+
+  <div class="pad left" data-touch hidden>
+    <div class="stick" data-stick aria-label="Alavanca para dirigir"><span></span></div>
+  </div>
+  <div class="pad right" data-touch hidden>
+    <button type="button" data-hold="longer">Corrente +</button>
+    <button type="button" data-hold="shorter">Corrente −</button>
+    <button type="button" data-do="tool">Ferramenta</button>
+    <button type="button" data-hold="brake">Freio</button>
+    <button type="button" data-do="magnet">Ímã</button>
+  </div>
+
+  <p class="status" data-status role="status">Preparando a maquete…</p>
+</main>
+<!--SCRIPT-->
+</body>
+</html>

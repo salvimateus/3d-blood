@@ -1,0 +1,205 @@
+/// The common solver of the comparison: sequential impulses with warm starting, Baumgarte
+/// stabilization and soft constraints (Catto), over the same bodies, contacts and rows.
+namespace crane
+
+@derive(Copy)
+struct Mass { inv: f32 = 0.0, tensor: M3 = M3 {} }
+
+@derive(Copy)
+struct Impulse {
+    row: Row = Row {}
+    a: u32 = 0
+    b: u32 = 0
+    effective: f32 = 0.0
+    bias: f32 = 0.0
+    gamma: f32 = 0.0
+    total: f32 = 0.0
+}
+
+fn inverse_mass(b: Body) -> Mass {
+    if b.mass <= 0.0 || !b.active { return Mass {} }
+    let r = rotation(b.q)
+    let local = diag(1.0 / b.inertia.x, 1.0 / b.inertia.y, 1.0 / b.inertia.z)
+    Mass { inv: 1.0 / b.mass, tensor: r.mul(local).mul(r.transpose()) }
+}
+
+fn World.push_impulse(mut w: World, masses: [Mass], a: u32, b: u32, row: Row, total: f32) {
+    if a != NONE {
+        let m = masses[a.to_u64()]
+        let i = a.to_u64()
+        w.bodies[i].v = w.bodies[i].v.sub(row.jla.scale(m.inv * total))
+        w.bodies[i].w = w.bodies[i].w.sub(m.tensor.apply(row.jaa).scale(total))
+    }
+    let m = masses[b.to_u64()]
+    let k = b.to_u64()
+    w.bodies[k].v = w.bodies[k].v.sub(row.jlb.scale(m.inv * total))
+    w.bodies[k].w = w.bodies[k].w.sub(m.tensor.apply(row.jab).scale(total))
+}
+
+fn prepare(masses: [Mass], a: u32, b: u32, row: Row, total: f32, dt: f32) -> Impulse {
+    let k: f32 = 0.0
+    if a != NONE {
+        let m = masses[a.to_u64()]
+        k += m.inv * row.jla.dot(row.jla) + row.jaa.dot(m.tensor.apply(row.jaa))
+    }
+    let m = masses[b.to_u64()]
+    k += m.inv * row.jlb.dot(row.jlb) + row.jab.dot(m.tensor.apply(row.jab))
+    let out = Impulse { row, a, b, total }
+    if row.hard() {
+        if row.rate != 0.0 || row.lo > -1.0e29 { out.bias = -row.rate } else { out.bias = row.c * SI_BETA / dt }
+    } else {
+        let denominator = row.damp + dt * row.stiff
+        out.gamma = 1.0 / (dt * denominator)
+        out.bias = row.c * row.stiff / denominator
+    }
+    out.effective = if k + out.gamma > 1.0e-12 { 1.0 / (k + out.gamma) } else { 0.0 }
+    out
+}
+
+fn World.speed(w: World, s: Impulse) -> f32 {
+    let cdot: f32 = 0.0
+    if s.a != NONE {
+        let i = s.a.to_u64()
+        cdot += s.row.jla.dot(w.bodies[i].v) + s.row.jaa.dot(w.bodies[i].w)
+    }
+    let k = s.b.to_u64()
+    cdot + s.row.jlb.dot(w.bodies[k].v) + s.row.jab.dot(w.bodies[k].w)
+}
+
+/// One velocity iteration of a scalar row, with its bounds in impulse units.
+fn World.relax(mut w: World, masses: [Mass], mut s: Impulse, lo: f32, hi: f32) -> f32 {
+    let error = w.speed(s) + s.bias - s.gamma * s.total
+    let next = std.f32.clamp(s.total + error * s.effective, lo, hi)
+    let delta = next - s.total
+    s.total = next
+    w.push_impulse(masses, s.a, s.b, s.row, delta)
+    error
+}
+
+pub fn World.step_impulses(mut w: World) {
+    let masses: Vec<Mass> = Vec.with_capacity(w.bodies.len())
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        w.bodies[i].p0 = b.p
+        w.bodies[i].q0 = b.q
+        w.bodies[i].dl = V3 {}
+        w.bodies[i].da = V3 {}
+        masses.push(inverse_mass(b))
+        if b.mass > 0.0 && b.active { w.bodies[i].v = b.v.add(v3(0.0, -GRAVITY * w.dt, 0.0)) }
+    }
+
+    let joints: Vec<Impulse> = []
+    let slots: Vec<u32> = []
+    for i in 0..w.joints.len() {
+        let j = w.joints[i]
+        if !j.active || j.broken { continue }
+        let rows: [Row; 6] = [Row {}; 6]
+        joint_rows(j, w.body_or_anchor(j.a), w.bodies[j.b.to_u64()], w.dt, mut rows)
+        for n in 0..6 {
+            if !rows[n].used { continue }
+            let s = prepare(masses.view_of(), j.a, j.b, rows[n], j.lam[n] * w.dt, w.dt)
+            w.push_impulse(masses.view_of(), j.a, j.b, rows[n], s.total)
+            joints.push(s)
+            slots.push((i * 6 + n).to_u32())
+        }
+    }
+
+    let contacts: Vec<Impulse> = []
+    for i in 0..w.manifolds.len() {
+        let m = w.manifolds[i]
+        for n in 0..m.count.to_u64() {
+            let p = m.points[n]
+            for d in 0..3 {
+                let normal: V3 = if d == 0 { m.basis.r0 } else if d == 1 { m.basis.r1 } else { m.basis.r2 }
+                let ja: V3 = if d == 0 { p.aa.r0 } else if d == 1 { p.aa.r1 } else { p.aa.r2 }
+                let jb: V3 = if d == 0 { p.ab.r0 } else if d == 1 { p.ab.r1 } else { p.ab.r2 }
+                let row = Row { jla: normal, jaa: ja, jlb: normal.neg(), jab: jb, used: true }
+                let s = prepare(masses.view_of(), m.a, m.b, row, p.lam.get(d) * w.dt, w.dt)
+                if d == 0 {
+                    // Penetration beyond the slop is pushed out; a gap may close within one step.
+                    let c = p.c0.x
+                    s.bias = if c > 0.0 { c / w.dt } else { SI_BETA / w.dt * std.f32.min(c + SI_SLOP, 0.0) }
+                }
+                w.push_impulse(masses.view_of(), m.a, m.b, row, s.total)
+                contacts.push(s)
+            }
+        }
+    }
+
+    w.stats.residual.clear()
+    w.stats.peak.clear()
+    for _ in 0..w.iterations {
+        let sum: f32 = 0.0
+        let peak: f32 = 0.0
+        let rows: f32 = joints.len().to_u32().to_f32()
+        for i in 0..joints.len() {
+            let s = joints[i]
+            let error = w.relax(masses.view_of(), mut s, s.row.lo * w.dt, s.row.hi * w.dt)
+            joints[i] = s
+            sum += error * error
+            peak = std.f32.max(peak, std.f32.abs(error))
+        }
+        let at: u64 = 0
+        for i in 0..w.manifolds.len() {
+            let m = w.manifolds[i]
+            for _ in 0..m.count.to_u64() {
+                let normal = contacts[at]
+                let error = w.relax(masses.view_of(), mut normal, -1.0e30, 0.0)
+                if normal.total < 0.0 {
+                    sum += error * error
+                    rows += 1.0
+                }
+                contacts[at] = normal
+                let bound = -normal.total * m.friction
+                let t1 = contacts[at + 1]
+                let t2 = contacts[at + 2]
+                let a = t1.total + (w.speed(t1) * t1.effective)
+                let b = t2.total + (w.speed(t2) * t2.effective)
+                let length = std.f32.sqrt(a * a + b * b)
+                if length > bound {
+                    let k = bound / std.f32.max(length, 1.0e-9)
+                    a *= k
+                    b *= k
+                }
+                w.push_impulse(masses.view_of(), t1.a, t1.b, t1.row, a - t1.total)
+                w.push_impulse(masses.view_of(), t2.a, t2.b, t2.row, b - t2.total)
+                t1.total = a
+                t2.total = b
+                contacts[at + 1] = t1
+                contacts[at + 2] = t2
+                at += 3
+            }
+        }
+        if w.measure {
+            // The residual of this solver is a velocity error, in m/s.
+            w.stats.residual.push(std.f32.sqrt(sum / std.f32.max(rows, 1.0)))
+            w.stats.peak.push(peak)
+        }
+    }
+
+    for i in 0..joints.len() {
+        let slot = slots[i].to_u64()
+        w.joints[slot / 6].lam[slot % 6] = joints[i].total / w.dt
+    }
+    let at: u64 = 0
+    for i in 0..w.manifolds.len() {
+        for n in 0..w.manifolds[i].count.to_u64() {
+            w.manifolds[i].points[n].lam = v3(contacts[at].total / w.dt, contacts[at + 1].total / w.dt, contacts[at + 2].total / w.dt)
+            at += 3
+        }
+    }
+    w.break_joints()
+
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.mass <= 0.0 || !b.active { continue }
+        b.pv = b.v
+        b.v = limit(b.v, MAX_SPEED)
+        b.w = limit(b.w, MAX_SPIN)
+        b.p = b.p.add(b.v.scale(w.dt))
+        b.q = b.q.turn(b.w.scale(w.dt))
+        b.dl = b.p.sub(b.p0)
+        b.da = b.q.delta(b.q0)
+        w.bodies[i] = b
+    }
+}

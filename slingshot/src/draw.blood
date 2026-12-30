@@ -1,0 +1,557 @@
+/// Turns the state into instances, jelly vertices, particles and camera matrices for the renderer.
+namespace sling
+
+/// First instance and capacity of each mesh: box, sphere, barrel, tire, tank.
+pub const BOX_AT: u64 = 0
+pub const BOX_MAX: u64 = 2200
+pub const SPHERE_AT: u64 = 2200
+pub const SPHERE_MAX: u64 = 1400
+pub const BARREL_AT: u64 = 3600
+pub const BARREL_MAX: u64 = 64
+pub const TIRE_AT: u64 = 3664
+pub const TIRE_MAX: u64 = 32
+pub const TANK_AT: u64 = 3696
+pub const TANK_MAX: u64 = 64
+pub const INSTANCES: u64 = 3760
+
+/// Materials that exist only on screen.
+const LOOK_EYE: u32 = 20
+const LOOK_DOT: u32 = 21
+const LOOK_FLAT: u32 = 22
+const LOOK_LEAF: u32 = 23
+const LOOK_HILL: u32 = 24
+
+pub const LIGHT_X: f32 = -0.7
+pub const LIGHT_Y: f32 = 0.48
+pub const LIGHT_Z: f32 = 0.4
+
+struct Batch { counts: [u32; 5] = [0; 5] }
+
+fn Batch.put(mut b: Batch, mut out: [f32], mesh: u32, p: V3, q: Quat, half: V3, color: V3, material: u32, glow: f32) {
+    let m = mesh.to_u64()
+    let at: u64 = if mesh == MESH_BOX { BOX_AT } else if mesh == MESH_SPHERE { SPHERE_AT } else if mesh == MESH_BARREL { BARREL_AT } else if mesh == MESH_TIRE { TIRE_AT } else { TANK_AT }
+    let room: u64 = if mesh == MESH_BOX { BOX_MAX } else if mesh == MESH_SPHERE { SPHERE_MAX } else if mesh == MESH_BARREL { BARREL_MAX } else if mesh == MESH_TIRE { TIRE_MAX } else { TANK_MAX }
+    let n = b.counts[m].to_u64()
+    if n >= room { return }
+    let o = (at + n) * 16
+    if o + 16 > out.len() { return }
+    out[o] = p.x
+    out[o + 1] = p.y
+    out[o + 2] = p.z
+    out[o + 3] = material.to_f32()
+    out[o + 4] = q.x
+    out[o + 5] = q.y
+    out[o + 6] = q.z
+    out[o + 7] = q.w
+    out[o + 8] = half.x
+    out[o + 9] = half.y
+    out[o + 10] = half.z
+    out[o + 11] = glow
+    out[o + 12] = color.x
+    out[o + 13] = color.y
+    out[o + 14] = color.z
+    out[o + 15] = 1.0
+    b.counts[m] += 1
+}
+
+/// The rotation that takes the x axis to a unit direction.
+fn along(d: V3) -> Quat {
+    if d.x < -0.999 { return Quat { x: 0.0, y: 1.0, z: 0.0, w: 0.0 } }
+    Quat { x: 0.0, y: -d.z, z: d.y, w: 1.0 + d.x }.normal()
+}
+
+fn Batch.rod(mut b: Batch, mut out: [f32], from: V3, to: V3, thick: f32, color: V3, material: u32) {
+    let d = to.sub(from)
+    let length = d.length()
+    if length < 0.001 { return }
+    b.put(mut out, MESH_BOX, from.add(d.scale(0.5)), along(d.scale(1.0 / length)), v3(length * 0.5, thick, thick), color, material, 0.0)
+}
+
+/// Eyes, brows and a mouth on the side of a body that looks out along `front` in its frame.
+fn Batch.face(mut b: Batch, mut out: [f32], p: V3, q: Quat, r: f32, front: V3, grumpy: bool, robot: bool) {
+    let f = front.normal()
+    let right = v3(0.0, 1.0, 0.0).cross(f).normal()
+    let up = f.cross(right)
+    let turn = q.mul(frame_quat(right, up, f))
+    let dark = v3(0.05, 0.03, 0.04)
+    for side in [-1.0f32, 1.0] {
+        let eye = f.scale(r * 0.86).add(right.scale(side * r * 0.33)).add(up.scale(r * 0.16))
+        if robot {
+            b.put(mut out, MESH_BOX, p.add(q.rotate(eye.add(f.scale(r * 0.16)))), turn, v3(r * 0.2, r * 0.14, r * 0.05), v3(0.3, 1.0, 0.85), LOOK_EYE, 1.0)
+        } else {
+            b.put(mut out, MESH_SPHERE, p.add(q.rotate(eye)), turn, v3(r * 0.27, r * 0.29, r * 0.2), v3(0.98, 0.97, 0.94), LOOK_EYE, 0.0)
+            b.put(mut out, MESH_SPHERE, p.add(q.rotate(eye.add(f.scale(r * 0.17)).add(right.scale(-side * r * 0.05)).sub(up.scale(r * (if grumpy { 0.02 } else { 0.08 }))))), turn, v3(r * 0.12, r * 0.13, r * 0.08), dark, LOOK_EYE, 0.0)
+        }
+        // Grumpy brows meet in the middle; a smug face lifts one.
+        let lean: f32 = if grumpy { side * 0.42 } else if side > 0.0 { -0.28 } else { 0.06 }
+        let lift: f32 = if grumpy { 0.45 } else if side > 0.0 { 0.57 } else { 0.47 }
+        let brow = f.scale(r * 0.98).add(right.scale(side * r * 0.34)).add(up.scale(r * lift))
+        b.put(mut out, MESH_BOX, p.add(q.rotate(brow)), turn.mul(quat_axis(v3(0.0, 0.0, 1.0), lean)), v3(r * 0.27, r * 0.07, r * 0.09), dark, LOOK_FLAT, 0.0)
+    }
+    let mouth = f.scale(r * 0.93).add(up.scale(-r * 0.36)).add(right.scale(if grumpy { 0.0 } else { r * 0.08 }))
+    b.put(mut out, MESH_BOX, p.add(q.rotate(mouth)), turn.mul(quat_axis(v3(0.0, 0.0, 1.0), if grumpy { 0.0 } else { 0.22 })), v3(r * 0.3, r * 0.06, r * 0.1), dark, LOOK_FLAT, 0.0)
+}
+
+fn frame_quat(x: V3, y: V3, z: V3) -> Quat {
+    let trace = x.x + y.y + z.z
+    if trace > 0.0 {
+        let s = std.f32.sqrt(trace + 1.0) * 2.0
+        return Quat { x: (y.z - z.y) / s, y: (z.x - x.z) / s, z: (x.y - y.x) / s, w: 0.25 * s }
+    }
+    if x.x > y.y && x.x > z.z {
+        let s = std.f32.sqrt(1.0 + x.x - y.y - z.z) * 2.0
+        return Quat { x: 0.25 * s, y: (y.x + x.y) / s, z: (z.x + x.z) / s, w: (y.z - z.y) / s }
+    }
+    if y.y > z.z {
+        let s = std.f32.sqrt(1.0 + y.y - x.x - z.z) * 2.0
+        return Quat { x: (y.x + x.y) / s, y: 0.25 * s, z: (z.y + y.z) / s, w: (z.x - x.z) / s }
+    }
+    let s = std.f32.sqrt(1.0 + z.z - x.x - y.y) * 2.0
+    Quat { x: (z.x + x.z) / s, y: (z.y + y.z) / s, z: 0.25 * s, w: (x.y - y.x) / s }
+}
+
+/// The critters: an acorn, an iron pot, a pea pod and its peas, a firework, a jelly cube and a bell.
+fn Batch.critter(mut b: Batch, mut out: [f32], p: V3, q: Quat, radius: f32, kind: u32, color: V3) {
+    let r = radius
+    let ahead = v3(0.72, 0.02, 0.7)
+    if kind == SHOT_PLAIN {
+        b.put(mut out, MESH_SPHERE, p.add(q.rotate(v3(0.0, -r * 0.1, 0.0))), q, v3(r * 0.9, r * 1.02, r * 0.9), color, MAT_CRITTER, 0.0)
+        b.put(mut out, MESH_SPHERE, p.add(q.rotate(v3(0.0, -r * 1.05, 0.0))), q, v3(r * 0.14, r * 0.2, r * 0.14), color.scale(0.75), MAT_CRITTER, 0.0)
+        b.put(mut out, MESH_SPHERE, p.add(q.rotate(v3(0.0, r * 0.62, 0.0))), q, v3(r * 1.08, r * 0.52, r * 1.08), v3(0.46, 0.28, 0.13), MAT_ROPE, 0.0)
+        b.put(mut out, MESH_BOX, p.add(q.rotate(v3(0.0, r * 1.24, 0.0))), q.mul(quat_axis(v3(0.0, 0.0, 1.0), 0.45)), v3(r * 0.09, r * 0.24, r * 0.09), v3(0.3, 0.18, 0.08), MAT_WOOD, 0.0)
+        b.face(mut out, p.add(q.rotate(v3(0.0, -r * 0.2, 0.0))), q, r * 0.92, ahead, true, false)
+    } else if kind == SHOT_IRON {
+        b.put(mut out, MESH_TANK, p, q, v3(r, r * 0.86, r), color, MAT_METAL, 0.0)
+        b.put(mut out, MESH_TIRE, p.add(q.rotate(v3(0.0, r * 0.5, 0.0))), q, v3(r * 1.16, r * 0.11, r * 1.16), color.scale(1.5), MAT_METAL, 0.0)
+        b.put(mut out, MESH_SPHERE, p.add(q.rotate(v3(0.0, r * 0.95, 0.0))), q, v3(r * 0.17, r * 0.15, r * 0.17), v3(0.82, 0.56, 0.2), MAT_METAL, 0.0)
+        for side in [-1.0f32, 1.0] {
+            b.put(mut out, MESH_TIRE, p.add(q.rotate(v3(-side * r * 0.72, r * 0.12, side * r * 0.74))), q.mul(quat_axis(v3(0.707, 0.0, 0.707), 1.5708)), v3(r * 0.3, r * 0.08, r * 0.3), color.scale(1.3), MAT_METAL, 0.0)
+        }
+        b.face(mut out, p.add(q.rotate(v3(0.0, -r * 0.08, 0.0))), q, r, ahead, true, false)
+    } else if kind == SHOT_SPLIT {
+        b.put(mut out, MESH_SPHERE, p, q, v3(r * 1.3, r * 0.76, r * 0.8), color, MAT_CRITTER, 0.0)
+        for n in 0..3 {
+            let along = (n.to_u32().to_f32() - 1.0) * r * 0.7
+            b.put(mut out, MESH_SPHERE, p.add(q.rotate(v3(along, r * 0.55, -r * 0.05))), q, v3(r * 0.4, r * 0.4, r * 0.4), v3(0.66, 0.88, 0.3), MAT_CRITTER, 0.0)
+        }
+        b.put(mut out, MESH_BOX, p.add(q.rotate(v3(-r * 1.38, r * 0.16, 0.0))), q.mul(quat_axis(v3(0.0, 0.0, 1.0), 0.9)), v3(r * 0.08, r * 0.32, r * 0.08), color.scale(0.6), LOOK_FLAT, 0.0)
+        b.face(mut out, p.add(q.rotate(v3(r * 0.14, -r * 0.08, 0.0))), q, r * 0.82, ahead, false, false)
+    } else if kind == SHOT_PEA {
+        b.put(mut out, MESH_SPHERE, p, q, v3(r, r, r), v3(0.6, 0.85, 0.25), MAT_CRITTER, 0.0)
+        b.put(mut out, MESH_BOX, p.add(q.rotate(v3(0.0, r * 1.05, 0.0))), q.mul(quat_axis(v3(0.0, 0.0, 1.0), -0.6)), v3(r * 0.3, r * 0.08, r * 0.18), v3(0.25, 0.55, 0.14), LOOK_FLAT, 0.0)
+        b.face(mut out, p, q, r, ahead, true, false)
+    } else if kind == SHOT_BOMB {
+        b.put(mut out, MESH_TANK, p.add(q.rotate(v3(0.0, r * 0.16, 0.0))), q, v3(r * 0.76, r * 1.12, r * 0.76), color, MAT_CRITTER, 0.0)
+        for band in [-0.62f32, 0.62] {
+            b.put(mut out, MESH_TIRE, p.add(q.rotate(v3(0.0, r * (band + 0.1), 0.0))), q, v3(r * 0.84, r * 0.09, r * 0.84), v3(1.0, 0.78, 0.2), MAT_METAL, 0.0)
+        }
+        for n in 0..3 {
+            let turn = q.mul(quat_axis(v3(0.0, 1.0, 0.0), n.to_u32().to_f32() * 2.0944 + 2.4))
+            b.put(mut out, MESH_BOX, p.add(turn.rotate(v3(r * 0.86, -r * 0.75, 0.0))), turn.mul(quat_axis(v3(0.0, 0.0, 1.0), 0.55)), v3(r * 0.14, r * 0.38, r * 0.05), v3(0.92, 0.3, 0.55), LOOK_FLAT, 0.0)
+        }
+        b.put(mut out, MESH_BOX, p.add(q.rotate(v3(0.0, -r * 1.4, 0.0))), q, v3(r * 0.06, r * 0.45, r * 0.06), v3(0.6, 0.42, 0.2), MAT_WOOD, 0.0)
+        b.put(mut out, MESH_SPHERE, p.add(q.rotate(v3(0.0, -r * 1.9, 0.0))), q, v3(r * 0.15, r * 0.2, r * 0.15), v3(1.0, 0.62, 0.15), LOOK_DOT, 2.0)
+        b.face(mut out, p, q, r * 0.78, ahead, false, false)
+    } else if kind == SHOT_JELLY {
+        b.put(mut out, MESH_BOX, p, q, v3(r, r, r), color, MAT_ICE, 0.25)
+        b.face(mut out, p, q, r, ahead, true, false)
+    } else {
+        b.put(mut out, MESH_TANK, p.add(q.rotate(v3(0.0, r * 0.06, 0.0))), q, v3(r * 0.82, r * 0.94, r * 0.82), color, MAT_METAL, 0.0)
+        b.put(mut out, MESH_TIRE, p.add(q.rotate(v3(0.0, -r * 0.72, 0.0))), q, v3(r * 1.2, r * 0.19, r * 1.2), color.scale(1.1), MAT_METAL, 0.0)
+        b.put(mut out, MESH_TIRE, p.add(q.rotate(v3(0.0, r * 1.14, 0.0))), q.mul(quat_axis(v3(0.707, 0.0, -0.707), 1.5708)), v3(r * 0.27, r * 0.08, r * 0.27), color.scale(0.8), MAT_METAL, 0.0)
+        b.put(mut out, MESH_SPHERE, p.add(q.rotate(v3(0.0, -r * 1.02, 0.0))), q, v3(r * 0.24, r * 0.24, r * 0.24), v3(0.45, 0.3, 0.14), MAT_METAL, 0.0)
+        b.face(mut out, p.add(q.rotate(v3(0.0, -r * 0.02, 0.0))), q, r * 0.85, ahead, false, false)
+    }
+}
+
+fn Game.draw_world(g: Game, alpha: f32, mut b: Batch, mut out: [f32]) {
+    for i in 0..g.world.bodies.len() {
+        let body = g.world.bodies[i]
+        if !body.active { continue }
+        let p = body.p
+        let q = body.q
+        if !body.resting() {
+            p = body.p0.lerp(body.p, alpha)
+        }
+        if body.kind == KIND_SHOT {
+            b.critter(mut out, p, q, body.half.x, body.variant, body.color)
+            continue
+        }
+        if body.kind == KIND_TARGET {
+            if body.variant == 4 {
+                b.put(mut out, MESH_BOX, p, q, body.half, body.color, MAT_ROBOT, 0.0)
+                b.face(mut out, p.add(q.rotate(v3(0.0, body.half.y * 0.18, 0.0))), q, body.half.x * 0.98, v3(-0.0, 0.0, 1.0), false, true)
+                b.put(mut out, MESH_BOX, p.add(q.rotate(v3(0.0, body.half.y + 0.14, 0.0))), q, v3(0.025, 0.14, 0.025), v3(0.3, 0.33, 0.38), MAT_METAL, 0.0)
+                b.put(mut out, MESH_SPHERE, p.add(q.rotate(v3(0.0, body.half.y + 0.3, 0.0))), q, v3(0.08, 0.08, 0.08), v3(1.0, 0.25, 0.2), LOOK_DOT, 1.6)
+            } else {
+                let r = body.half.x
+                b.put(mut out, MESH_SPHERE, p, q, v3(r, r, r), body.color, MAT_VEG, 0.0)
+                b.face(mut out, p, q, r, v3(-0.45, 0.05, 0.9), false, false)
+                for n in 0..3 {
+                    let turn = quat_axis(v3(0.0, 1.0, 0.0), n.to_u32().to_f32() * 2.1).mul(quat_axis(v3(0.0, 0.0, 1.0), -0.9))
+                    b.put(mut out, MESH_BOX, p.add(q.rotate(v3(0.0, r * 0.95, 0.0).add(turn.rotate(v3(0.0, r * 0.22, 0.0))))), q.mul(turn), v3(r * 0.09, r * 0.28, r * 0.17), v3(0.24, 0.55, 0.16), MAT_VEG, 0.0)
+                }
+            }
+            continue
+        }
+        let material: u32 = if body.material == MAT_GROUND && body.mass <= 0.0 && i > 0 { MAT_WOOD } else { body.material }
+        let half = body.half
+        if body.mesh == MESH_TIRE {
+            b.put(mut out, MESH_TIRE, p, q, half, body.color, material, 0.0)
+        } else if body.shape == SHAPE_CAPSULE {
+            b.put(mut out, MESH_BARREL, p, q, half, body.color, material, 0.0)
+        } else if body.shape == SHAPE_SPHERE {
+            b.put(mut out, MESH_SPHERE, p, q, half, body.color, material, 0.0)
+        } else {
+            let glow: f32 = if body.fuse > 0 { 1.0 } else { 0.0 }
+            b.put(mut out, body.mesh, p, q, half, body.color, material, glow)
+        }
+    }
+    // The face of the thrown jelly floats just inside it.
+    if g.jelly is .Some(s) {
+        if g.world.soft[s].active {
+            let center = g.world.soft_center(s)
+            b.face(mut out, center, Quat {}, 0.66, v3(0.72, 0.02, 0.7), true, false)
+        }
+    }
+    for i in 0..g.world.joints.len() {
+        let j = g.world.joints[i]
+        if j.broken || !j.seen { continue }
+        let other = g.world.bodies[j.b.to_u64()]
+        if !other.active { continue }
+        let to = other.p.add(other.q.rotate(j.rb))
+        let from: V3 = if j.a == NONE { j.ra } else { g.world.bodies[j.a.to_u64()].p.add(g.world.bodies[j.a.to_u64()].q.rotate(j.ra)) }
+        // The link runs between the centres, through the joint.
+        let start: V3 = if j.a == NONE { from } else if g.world.bodies[j.a.to_u64()].shape == SHAPE_SPHERE { g.world.bodies[j.a.to_u64()].p } else { from }
+        let end: V3 = if other.shape == SHAPE_SPHERE { other.p } else { to }
+        b.rod(mut out, start, end, 0.04, v3(0.3, 0.3, 0.32), MAT_METAL)
+    }
+}
+
+/// A number from 0 to 1 that is always the same for the same seed.
+@overflow(wrap)
+fn chance(seed: u64) -> f32 {
+    (((seed * 2654435761 + 12345) >> 7) % 1000).to_u32().to_f32() * 0.001
+}
+
+fn pine(mut b: Batch, mut out: [f32], x: f32, z: f32, size: f32, shade: f32) {
+    b.put(mut out, MESH_BOX, v3(x, size * 0.5, z), Quat {}, v3(size * 0.13, size * 0.5, size * 0.13), v3(0.28, 0.16, 0.08), MAT_WOOD, 0.0)
+    for n in 0..4 {
+        let t = n.to_u32().to_f32()
+        let r = size * (0.78 - t * 0.16)
+        b.put(mut out, MESH_SPHERE, v3(x, size * (1.0 + t * 0.55), z), Quat {}, v3(r, r * 0.62, r), v3(0.1 + shade * 0.1, 0.3 + shade * 0.08, 0.12), LOOK_LEAF, 0.0)
+    }
+}
+
+fn oak(mut b: Batch, mut out: [f32], x: f32, z: f32, size: f32, shade: f32) {
+    b.put(mut out, MESH_BOX, v3(x, size * 0.8, z), Quat {}, v3(size * 0.16, size * 0.8, size * 0.16), v3(0.33, 0.2, 0.1), MAT_WOOD, 0.0)
+    let color = if shade > 0.72 { v3(0.78, 0.45, 0.1) } else { v3(0.2 + shade * 0.3, 0.42, 0.09) }
+    b.put(mut out, MESH_SPHERE, v3(x, size * 2.0, z), Quat {}, v3(size, size * 0.85, size), color, LOOK_LEAF, 0.0)
+    b.put(mut out, MESH_SPHERE, v3(x - size * 0.75, size * 1.6, z + size * 0.2), Quat {}, v3(size * 0.65, size * 0.55, size * 0.65), color.scale(0.9), LOOK_LEAF, 0.0)
+    b.put(mut out, MESH_SPHERE, v3(x + size * 0.7, size * 1.7, z - size * 0.1), Quat {}, v3(size * 0.7, size * 0.6, size * 0.7), color.scale(1.08), LOOK_LEAF, 0.0)
+}
+
+/// A windmill and a few houses on a far hill, for the sense of size.
+fn village(mut b: Batch, mut out: [f32], time: f32) {
+    let at = v3(-17.0, 7.0, -40.0)
+    // The mounds that carry the mill and the houses.
+    b.put(mut out, MESH_SPHERE, v3(-17.0, -1.0, -41.0), Quat {}, v3(8.0, 9.0, 4.0), v3(0.3, 0.46, 0.14), LOOK_HILL, 0.0)
+    b.put(mut out, MESH_SPHERE, v3(33.5, -1.0, -43.0), Quat {}, v3(16.0, 6.6, 5.0), v3(0.28, 0.42, 0.13), LOOK_HILL, 0.0)
+    b.put(mut out, MESH_TANK, at.add(v3(0.0, 3.4, 0.0)), Quat {}, v3(1.7, 3.8, 1.7), v3(0.9, 0.82, 0.66), MAT_STONE, 0.0)
+    b.put(mut out, MESH_SPHERE, at.add(v3(0.0, 7.1, 0.0)), Quat {}, v3(1.9, 1.3, 1.9), v3(0.6, 0.2, 0.14), LOOK_FLAT, 0.0)
+    let hub = at.add(v3(0.0, 6.2, 1.95))
+    for n in 0..4 {
+        let turn = quat_axis(v3(0.0, 0.0, 1.0), n.to_u32().to_f32() * 1.5707963 + time * 0.5)
+        b.put(mut out, MESH_BOX, hub.add(turn.rotate(v3(0.0, 2.2, 0.0))), turn, v3(0.12, 2.2, 0.08), v3(0.4, 0.25, 0.12), MAT_WOOD, 0.0)
+        b.put(mut out, MESH_BOX, hub.add(turn.rotate(v3(0.5, 2.6, 0.0))), turn, v3(0.45, 1.6, 0.04), v3(0.93, 0.88, 0.76), LOOK_FLAT, 0.0)
+    }
+    for i in 0..7 {
+        let h = chance(i + 900)
+        let x = 24.0 + i.to_u32().to_f32() * 3.1
+        let y = 5.2 + h * 1.4
+        let z = -39.0 - chance(i + 950) * 4.0
+        b.put(mut out, MESH_BOX, v3(x, y, z), Quat {}, v3(1.1, 1.0 + h, 1.0), v3(0.92, 0.8, 0.62), LOOK_FLAT, 0.0)
+        for side in [-1.0f32, 1.0] {
+            b.put(mut out, MESH_BOX, v3(x + side * 0.58, y + 1.35 + h, z), quat_axis(v3(0.0, 0.0, 1.0), -side * 0.7), v3(0.85, 0.12, 1.15), v3(0.68, 0.24, 0.14), LOOK_FLAT, 0.0)
+        }
+    }
+}
+
+/// Hills, woods and a village behind the field. They are only seen, never touched.
+fn scenery(mut b: Batch, mut out: [f32], time: f32) {
+    let identity = Quat {}
+    for i in 0..13 {
+        let h = chance(i + 3)
+        let x = -82.0 + i.to_u32().to_f32() * 13.5 + h * 8.0
+        let near: bool = i % 2 == 0
+        let z: f32 = if near { -40.0 - h * 8.0 } else { -60.0 - h * 8.0 }
+        let height: f32 = if near { 5.0 + h * 5.0 } else { 10.0 + h * 10.0 }
+        let color: V3 = if near { v3(0.27, 0.43, 0.13) } else { v3(0.34, 0.36, 0.45) }
+        b.put(mut out, MESH_SPHERE, v3(x, -1.0, z), identity, v3(9.0 + h * 8.0, height, 7.0), color, LOOK_HILL, 0.0)
+        b.put(mut out, MESH_SPHERE, v3(x + 6.0 + h * 5.0, -1.0, z + 3.0), identity, v3(7.0, height * (0.45 + chance(i + 41) * 0.4), 6.0), color.scale(1.12), LOOK_HILL, 0.0)
+    }
+    for i in 0..56 {
+        let h = chance(i + 101)
+        let k = chance(i + 517)
+        let x = -60.0 + i.to_u32().to_f32() * 2.25 + h * 2.0
+        let z = -15.0 - k * 17.0
+        if chance(i + 733) < 0.55 { pine(mut b, mut out, x, z, 0.9 + h * 1.3, k) } else { oak(mut b, mut out, x, z, 0.7 + h * 0.8, chance(i + 77)) }
+    }
+    // Rocks and tufts near the field.
+    for i in 0..30 {
+        let h = chance(i + 211)
+        let x = -34.0 + i.to_u32().to_f32() * 2.3 + h * 2.0
+        let front: bool = i % 3 == 0
+        let z: f32 = if front { 12.0 + chance(i + 307) * 7.0 } else { -10.0 - chance(i + 309) * 5.0 }
+        if i % 2 == 0 {
+            b.put(mut out, MESH_SPHERE, v3(x, 0.05, z), identity, v3(0.3 + h * 0.5, 0.25 + h * 0.3, 0.3 + h * 0.4), v3(0.55, 0.52, 0.48), MAT_STONE, 0.0)
+        } else {
+            b.put(mut out, MESH_SPHERE, v3(x, 0.1, z), identity, v3(0.45 + h * 0.4, 0.3 + h * 0.2, 0.45), v3(0.22, 0.46, 0.1), LOOK_LEAF, 0.0)
+        }
+    }
+    village(mut b, mut out, time)
+}
+
+fn Game.draw_sling(g: Game, mut b: Batch, mut out: [f32]) {
+    let wood = v3(0.5, 0.28, 0.13)
+    let base = v3(SLING_X + 0.25, 0.0, 0.0)
+    let fork = v3(SLING_X + 0.15, SLING_Y - 1.6, 0.0)
+    b.rod(mut out, base, fork, 0.34, wood, MAT_WOOD)
+    for side in [-1.0f32, 1.0] {
+        let elbow = v3(SLING_X, SLING_Y - 0.6, side * 1.05)
+        b.rod(mut out, fork, elbow, 0.26, wood, MAT_WOOD)
+        b.rod(mut out, elbow, v3(SLING_X, SLING_Y + 0.75, side * 1.2), 0.2, wood.scale(1.15), MAT_WOOD)
+    }
+    b.put(mut out, MESH_BOX, v3(SLING_X + 0.2, 0.2, 0.0), Quat {}, v3(0.9, 0.2, 1.6), v3(0.55, 0.5, 0.45), MAT_STONE, 0.0)
+    let loaded: bool = g.state == STATE_AIM && g.queue.len() > 0
+    let pull: V3 = if loaded && g.aiming { pouch_at(g.aim_px, g.aim_py, g.aim_yaw) } else if loaded { pouch_at(-0.12, -0.06, 0.0) } else { pouch().add(v3(0.25, 0.1, 0.0)) }
+    let strain: f32 = if g.aiming { std.f32.min(std.f32.sqrt(g.aim_px * g.aim_px + g.aim_py * g.aim_py), 1.0) } else { 0.0 }
+    let band = v3(0.28, 0.09, 0.05).lerp(v3(0.75, 0.2, 0.08), strain)
+    for side in [-1.0f32, 1.0] { b.rod(mut out, v3(SLING_X, SLING_Y + 0.65, side * 1.2), pull.add(v3(-0.45, 0.0, side * 0.25)), 0.09 - strain * 0.04, band, LOOK_FLAT) }
+    b.put(mut out, MESH_BOX, pull.add(v3(-0.5, 0.0, 0.0)), Quat {}, v3(0.12, 0.34, 0.4), v3(0.22, 0.12, 0.07), LOOK_FLAT, 0.0)
+
+    if loaded {
+        let kind = g.queue[0]
+        let radius: f32 = if kind == SHOT_IRON { 0.66 } else if kind == SHOT_SPLIT { 0.5 } else { 0.6 }
+        b.critter(mut out, pull, Quat {}, radius, kind, shot_color(kind))
+        // The others wait in a row behind the sling.
+        for n in 1..std.num.min(g.queue.len(), 7) {
+            let other = g.queue[n]
+            let at = v3(SLING_X - 0.9 - n.to_u32().to_f32() * 1.35, 0.65, 0.6)
+            b.critter(mut out, at, Quat {}, 0.5, other, shot_color(other))
+        }
+    }
+    if loaded && g.aiming && strain > 0.05 {
+        let v = launch_velocity(g.aim_px, g.aim_py, g.aim_yaw)
+        for n in 1..27 {
+            let t = n.to_u32().to_f32() * 0.085
+            let p = pull.add(v.scale(t)).add(v3(0.0, -0.5 * GRAVITY * t * (t + STEP), 0.0))
+            if p.y < 0.1 { break }
+            let size = 0.19 - n.to_u32().to_f32() * 0.0045
+            b.put(mut out, MESH_SPHERE, p, Quat {}, v3(size, size, size), v3(1.0, 0.97, 0.86), LOOK_DOT, 0.9)
+        }
+    }
+}
+
+fn Game.draw_debris(g: Game, mut b: Batch, mut out: [f32], mut particles: [f32]) -> u32 {
+    let count: u64 = 0
+    for i in 0..g.sparks.len() {
+        let s = g.sparks[i]
+        let age = 1.0 - s.life / s.total
+        if s.kind == 1 || s.kind == 4 {
+            let spin = quat_axis(v3(0.57, 0.57, 0.57), s.life * 9.0 + i.to_u32().to_f32())
+            let shrink = std.f32.min(s.life * 3.0, 1.0)
+            let half: V3 = if s.kind == 1 { v3(s.size, s.size * 0.22, s.size * 0.25) } else { v3(s.size * 0.7, s.size, s.size * 0.12) }
+            b.put(mut out, MESH_BOX, s.p, spin, half.scale(shrink), s.color, if s.kind == 1 { MAT_WOOD } else { MAT_ICE }, 0.0)
+            continue
+        }
+        if (count + 1) * 12 > particles.len() { continue }
+        let o = count * 12
+        let size: f32 = if s.kind == 0 { s.size * (0.6 + age * 1.6) } else if s.kind == 5 { s.size * std.f32.sqrt(age) } else { s.size }
+        let fade: f32 = if s.kind == 0 { (1.0 - age) * std.f32.min(age * 8.0, 1.0) * 0.55 } else if s.kind == 5 { 1.0 - age } else { std.f32.min(s.life * 3.0, 1.0) }
+        particles[o] = s.p.x
+        particles[o + 1] = s.p.y
+        particles[o + 2] = s.p.z
+        particles[o + 3] = size
+        particles[o + 4] = s.color.x
+        particles[o + 5] = s.color.y
+        particles[o + 6] = s.color.z
+        particles[o + 7] = fade
+        particles[o + 8] = s.kind.to_f32()
+        particles[o + 9] = i.to_u32().to_f32()
+        particles[o + 10] = 0.0
+        particles[o + 11] = 0.0
+        count += 1
+    }
+    count.to_u32()
+}
+
+/// Surface vertices of the jellies: position, normal and colour. Returns how many.
+fn Game.draw_jelly(g: Game, alpha: f32, mut verts: [f32]) -> u32 {
+    let w = g.world.vmass.len()
+    let normals: Vec<V3> = Vec.filled<V3>(w, V3 {})
+    let points: Vec<V3> = Vec.filled<V3>(w, V3 {})
+    for s in 0..g.world.soft.len() {
+        let soft = g.world.soft[s]
+        for i in soft.vertex0..soft.vertex1 {
+            points[i] = if soft.asleep { load3(g.world.x, i) } else { load3(g.world.xt, i).lerp(load3(g.world.x, i), alpha) }
+        }
+        if !soft.active { continue }
+        for t in soft.tri0..soft.tri1 {
+            let a = g.world.tris[t * 3].to_u64()
+            let b = g.world.tris[t * 3 + 1].to_u64()
+            let c = g.world.tris[t * 3 + 2].to_u64()
+            let n = points[b].sub(points[a]).cross(points[c].sub(points[a]))
+            normals[a] = normals[a].add(n)
+            normals[b] = normals[b].add(n)
+            normals[c] = normals[c].add(n)
+        }
+    }
+    let count: u64 = 0
+    for n in 0..g.world.surface.len() {
+        if (count + 1) * 9 > verts.len() { break }
+        let i = g.world.surface[n].to_u64()
+        let soft = g.world.soft[g.world.home[i].to_u64()]
+        let p: V3 = if soft.active { points[i] } else { v3(0.0, -50.0, 0.0) }
+        let normal = normals[i].normal()
+        let o = count * 9
+        verts[o] = p.x
+        verts[o + 1] = p.y
+        verts[o + 2] = p.z
+        verts[o + 3] = normal.x
+        verts[o + 4] = normal.y
+        verts[o + 5] = normal.z
+        verts[o + 6] = soft.color.x
+        verts[o + 7] = soft.color.y
+        verts[o + 8] = soft.color.z
+        count += 1
+    }
+    count.to_u32()
+}
+
+/// Triangles of the jelly surfaces, over the compact list of surface vertices.
+pub fn Game.jelly_indices(g: Game, mut out: [u32]) -> u32 {
+    let at: Vec<u32> = Vec.filled<u32>(g.world.vmass.len(), 0)
+    for n in 0..g.world.surface.len() { at[g.world.surface[n].to_u64()] = n.to_u32() }
+    let count: u64 = 0
+    for i in 0..g.world.tris.len() {
+        if count >= out.len() { break }
+        out[count] = at[g.world.tris[i].to_u64()]
+        count += 1
+    }
+    count.to_u32()
+}
+
+fn cross_column(mut m: [f32], col: u64, a: f32, b: f32, c: f32, d: f32) {
+    m[col * 4] = a
+    m[col * 4 + 1] = b
+    m[col * 4 + 2] = c
+    m[col * 4 + 3] = d
+}
+
+/// The point to look at and the distance that show the whole box, on any shape of screen. The top keeps room for
+/// the bar of the page.
+pub fn fit(low: V3, high: V3, yaw: f32, pitch: f32, aspect: f32) -> (V3, f32) {
+    let back = v3(std.f32.sin(yaw) * std.f32.cos(pitch), std.f32.sin(pitch), std.f32.cos(yaw) * std.f32.cos(pitch))
+    let forward = back.neg()
+    let right = forward.cross(v3(0.0, 1.0, 0.0)).normal()
+    let up = right.cross(forward)
+    let f: f32 = 3.078
+    let across: f32 = 0.96
+    let tall: f32 = 0.84
+    let target = low.add(high).scale(0.5)
+    let distance: f32 = 20.0
+    for _ in 0..4 {
+        distance = 10.0
+        for n in 0..8 {
+            let rel = v3(if n % 2 == 0 { low.x } else { high.x }, if (n / 2) % 2 == 0 { low.y } else { high.y }, if n < 4 { low.z } else { high.z }).sub(target)
+            let depth = rel.dot(forward)
+            distance = std.f32.max(distance, std.f32.abs(rel.dot(right)) * f / (aspect * across) - depth)
+            distance = std.f32.max(distance, std.f32.abs(rel.dot(up)) * f / tall - depth)
+        }
+        // Centre what the screen shows.
+        let least = v3(10.0, 10.0, 0.0)
+        let most = v3(-10.0, -10.0, 0.0)
+        for n in 0..8 {
+            let rel = v3(if n % 2 == 0 { low.x } else { high.x }, if (n / 2) % 2 == 0 { low.y } else { high.y }, if n < 4 { low.z } else { high.z }).sub(target)
+            let depth = distance + rel.dot(forward)
+            let p = v3(rel.dot(right) * f / aspect / depth, rel.dot(up) * f / depth, 0.0)
+            least = least.min(p)
+            most = most.max(p)
+        }
+        target = target.add(right.scale((least.x + most.x) * 0.5 * distance * aspect / f)).add(up.scale((least.y + most.y) * 0.5 * distance / f))
+    }
+    (target, distance)
+}
+
+/// Writes the view of a camera and the light matrix. See render.js for the layout.
+pub fn view(target: V3, yaw: f32, pitch: f32, distance: f32, aspect: f32, time: f32, mut out: [f32]) {
+    if out.len() < 48 { return }
+    let back = v3(std.f32.sin(yaw) * std.f32.cos(pitch), std.f32.sin(pitch), std.f32.cos(yaw) * std.f32.cos(pitch))
+    let eye = target.add(back.scale(distance))
+    if eye.y < 1.0 { eye.y = 1.0 }
+    let forward = target.sub(eye).normal()
+    let right = forward.cross(v3(0.0, 1.0, 0.0)).normal()
+    let up = right.cross(forward)
+    let f: f32 = 3.078
+    let near: f32 = 0.5
+    let far: f32 = 600.0
+    let a = f / aspect
+    let c = (far + near) / (near - far)
+    let d = 2.0 * far * near / (near - far)
+    let axes: [V3; 3] = [v3(right.x, up.x, -forward.x), v3(right.y, up.y, -forward.y), v3(right.z, up.z, -forward.z)]
+    let shift = v3(-right.dot(eye), -up.dot(eye), forward.dot(eye))
+    for col in 0..3 { cross_column(mut out, col, a * axes[col].x, f * axes[col].y, c * axes[col].z, -axes[col].z) }
+    cross_column(mut out, 3, a * shift.x, f * shift.y, c * shift.z + d, -shift.z)
+    out[16] = eye.x
+    out[17] = eye.y
+    out[18] = eye.z
+    out[19] = time
+    out[20] = right.x
+    out[21] = right.y
+    out[22] = right.z
+    out[23] = aspect
+    out[24] = up.x
+    out[25] = up.y
+    out[26] = up.z
+    out[28] = forward.x
+    out[29] = forward.y
+    out[30] = forward.z
+    // An orthographic view from the sun over the field.
+    let l = v3(LIGHT_X, LIGHT_Y, LIGHT_Z).normal()
+    let lr = v3(0.0, 1.0, 0.0).cross(l).normal()
+    let lu = l.cross(lr)
+    let middle = v3(1.0, 4.0, 0.0)
+    let wide: f32 = 30.0
+    let tall: f32 = 20.0
+    let depth: f32 = 60.0
+    let lx: [V3; 3] = [v3(lr.x, lu.x, l.x), v3(lr.y, lu.y, l.y), v3(lr.z, lu.z, l.z)]
+    for col in 0..3 {
+        out[32 + col * 4] = lx[col].x / wide
+        out[32 + col * 4 + 1] = lx[col].y / tall
+        out[32 + col * 4 + 2] = -lx[col].z / depth
+        out[32 + col * 4 + 3] = 0.0
+    }
+    out[44] = -lr.dot(middle) / wide
+    out[45] = -lu.dot(middle) / tall
+    out[46] = l.dot(middle) / depth
+    out[47] = 1.0
+}
+
+pub struct Picture {
+    counts: [u32; 8] = [0; 8]
+}
+
+/// Draws one frame. `counts`: instances per mesh, particles and jelly vertices.
+pub fn Game.draw(g: Game, alpha: f32, aspect: f32, reduced: bool, mut out: [f32], mut verts: [f32], mut particles: [f32], mut camera: [f32], mut counts: [u32]) {
+    let batch = Batch {}
+    scenery(mut batch, mut out, g.clock)
+    g.draw_world(alpha, mut batch, mut out)
+    g.draw_sling(mut batch, mut out)
+    let sparks = g.draw_debris(mut batch, mut out, mut particles)
+    for i in 0..5 { counts[i] = batch.counts[i] }
+    counts[5] = sparks
+    counts[6] = g.draw_jelly(alpha, mut verts)
+    // The picture never shakes: the fall of the blocks is the show.
+    view(g.camera, CAMERA_YAW + g.orbit, CAMERA_PITCH + g.tilt, g.reach * g.zoom, aspect, g.time, mut camera)
+}

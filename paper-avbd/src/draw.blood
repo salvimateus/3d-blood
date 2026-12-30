@@ -1,0 +1,321 @@
+/// The camera and the instances of one frame. An instance has 14 floats:
+/// position, orientation, half sizes, color, material.
+namespace crane
+
+pub const INSTANCE: u64 = 14
+
+struct Batch { count: [u64; 4] = [0; 4] }
+
+fn put(mut out: [f32], mut batch: Batch, mesh: u32, p: V3, q: Quat, half: V3, color: V3, material: u32) {
+    if mesh > 3 { return }
+    let m = mesh.to_u64()
+    let capacity = out.len() / 4 / INSTANCE
+    if batch.count[m] >= capacity { return }
+    let o = (m * capacity + batch.count[m]) * INSTANCE
+    out[o] = p.x
+    out[o + 1] = p.y
+    out[o + 2] = p.z
+    out[o + 3] = q.x
+    out[o + 4] = q.y
+    out[o + 5] = q.z
+    out[o + 6] = q.w
+    out[o + 7] = half.x
+    out[o + 8] = half.y
+    out[o + 9] = half.z
+    out[o + 10] = color.x
+    out[o + 11] = color.y
+    out[o + 12] = color.z
+    out[o + 13] = material.to_f32()
+    batch.count[m] += 1
+}
+
+fn Game.pose(g: Game, body: u32, alpha: f32) -> (V3, Quat) {
+    let i = body.to_u64()
+    let b = g.world.bodies[i]
+    if i >= g.before_p.len() { return (b.p, b.q) }
+    let p = g.before_p[i].lerp(b.p, alpha)
+    let a = g.before_q[i]
+    let s: f32 = if a.x * b.q.x + a.y * b.q.y + a.z * b.q.z + a.w * b.q.w < 0.0 { -1.0 } else { 1.0 }
+    let q = Quat {
+        x: a.x + (s * b.q.x - a.x) * alpha, y: a.y + (s * b.q.y - a.y) * alpha,
+        z: a.z + (s * b.q.z - a.z) * alpha, w: a.w + (s * b.q.w - a.w) * alpha
+    }.normal()
+    (p, q)
+}
+
+const ALONG_Y: Quat = Quat { x: 0.0, y: 0.0, z: 0.70710678, w: 0.70710678 }
+
+/// Parts of the truck that have no physics: cab, lights, counterweight, hubcaps and hydraulics.
+fn Game.truck_parts(g: Game, alpha: f32, mut out: [f32], mut batch: Batch) {
+    let t_chassis = g.truck.chassis
+    let (p, q) = g.pose(t_chassis, alpha)
+    let yellow = rgb(0xf2a91f)
+    let dark = rgb(0x2c2e33)
+    let glass = rgb(0x9fd3e8)
+    let boxes: [(V3, V3, V3, u32); 14] = [
+        (v3(0.0, 0.78, 0.95), v3(0.82, 0.46, 0.55), yellow, MAT_PAINT),
+        (v3(0.0, 0.9, 1.5), v3(0.68, 0.24, 0.02), glass, MAT_GLASS),
+        (v3(0.83, 0.9, 0.95), v3(0.02, 0.24, 0.4), glass, MAT_GLASS),
+        (v3(-0.83, 0.9, 0.95), v3(0.02, 0.24, 0.4), glass, MAT_GLASS),
+        (v3(0.0, 1.3, 0.95), v3(0.9, 0.07, 0.62), rgb(0xf6efe2), MAT_PAINT),
+        (v3(0.0, 0.62, -1.68), v3(1.12, 0.38, 0.36), dark, MAT_METAL),
+        (v3(0.0, -0.18, 2.02), v3(1.24, 0.16, 0.1), dark, MAT_METAL),
+        (v3(0.0, -0.18, -2.02), v3(1.24, 0.16, 0.1), dark, MAT_METAL),
+        (v3(0.0, -0.18, 0.0), v3(1.19, 0.13, 0.46), dark, MAT_METAL),
+        (v3(1.43, 0.4, 1.55), v3(0.28, 0.06, 0.58), dark, MAT_PAINT),
+        (v3(-1.43, 0.4, 1.55), v3(0.28, 0.06, 0.58), dark, MAT_PAINT),
+        (v3(1.43, 0.4, -1.55), v3(0.28, 0.06, 0.58), dark, MAT_PAINT),
+        (v3(-1.43, 0.4, -1.55), v3(0.28, 0.06, 0.58), dark, MAT_PAINT),
+        (v3(0.0, 0.38, -0.55), v3(0.7, 0.1, 0.7), dark, MAT_METAL)]
+    for i in 0..14 {
+        let (local, half, color, material) = boxes[i]
+        put(mut out, mut batch, MESH_BOX, p.add(q.rotate(local)), q, half, color, material)
+    }
+    for x in [-0.62f32, 0.62f32] {
+        put(mut out, mut batch, MESH_SPHERE, p.add(q.rotate(v3(x * 1.2, 0.05, 1.98))), q, v3(0.14, 0.12, 0.07), rgb(0xfff3c4), MAT_GOLD)
+        put(mut out, mut batch, MESH_SPHERE, p.add(q.rotate(v3(x * 1.4, 0.1, -1.98))), q, v3(0.1, 0.08, 0.05), rgb(0xe0483a), MAT_GOLD)
+    }
+    put(mut out, mut batch, MESH_CYLINDER, p.add(q.rotate(v3(0.0, 0.78, -0.55))), q.mul(ALONG_Y), v3(0.45, 0.32, 0.32), yellow, MAT_PAINT)
+
+    let (ap, aq) = g.pose(g.truck.arm, alpha)
+    let half = ARM_LENGTH * 0.5
+    let pivot = ap.add(aq.rotate(v3(0.0, 0.0, -half)))
+    let tip = ap.add(aq.rotate(v3(0.0, 0.0, half)))
+    put(mut out, mut batch, MESH_CYLINDER, pivot, aq, v3(0.3, 0.24, 0.24), dark, MAT_METAL)
+    put(mut out, mut batch, MESH_CYLINDER, tip, aq, v3(0.24, 0.17, 0.17), dark, MAT_METAL)
+    for i in 0..4 {
+        let z = -half + 0.75 + 0.7 * i.to_u32().to_f32()
+        put(mut out, mut batch, MESH_BOX, ap.add(aq.rotate(v3(0.0, 0.0, z))), aq, v3(0.175, 0.195, 0.09), dark, MAT_PAINT)
+    }
+    // The hydraulic piston from the turret to the arm.
+    let low = p.add(q.rotate(v3(0.0, 0.65, 0.05)))
+    let high = ap.add(aq.rotate(v3(0.0, -0.2, -half + 1.3)))
+    let axis = high.sub(low)
+    let length = axis.length()
+    let turn = quat_from_z(axis.normal()).mul(quat_axis(v3(0.0, 1.0, 0.0), -1.5707963))
+    put(mut out, mut batch, MESH_CYLINDER, low.lerp(high, 0.3), turn, v3(length * 0.3, 0.11, 0.11), dark, MAT_METAL)
+    put(mut out, mut batch, MESH_CYLINDER, low.lerp(high, 0.7), turn, v3(length * 0.3, 0.07, 0.07), rgb(0xd7dbe0), MAT_METAL)
+
+    for i in 0..4 {
+        let (wp, wq) = g.pose(g.truck.wheels[i], alpha)
+        put(mut out, mut batch, MESH_CYLINDER, wp, wq, v3(0.27, 0.24, 0.24), rgb(0xd7dbe0), MAT_METAL)
+        put(mut out, mut batch, MESH_BOX, wp, wq, v3(0.285, 0.19, 0.04), yellow, MAT_PAINT)
+        put(mut out, mut batch, MESH_BOX, wp, wq, v3(0.285, 0.04, 0.19), yellow, MAT_PAINT)
+    }
+
+    g.outriggers(p, q, mut out, mut batch)
+
+    // Jaws of the claw and teeth of the blade.
+    if g.truck.tool == TOOL_CLAW {
+        let (cp, cq) = g.pose(g.truck.claw, alpha)
+        let open: f32 = if g.truck.grab == NONE { 0.45 } else { 0.1 }
+        for i in 0..3 {
+            let turn = cq.mul(quat_axis(v3(0.0, 1.0, 0.0), 2.0943951 * i.to_u32().to_f32()))
+            let jaw = turn.mul(quat_axis(v3(0.0, 0.0, 1.0), open))
+            put(mut out, mut batch, MESH_BOX, cp.add(turn.rotate(v3(0.24 + open * 0.2, -0.22, 0.0))), jaw, v3(0.05, 0.2, 0.08), dark, MAT_METAL)
+        }
+    }
+    if g.truck.tool == TOOL_BUMPER {
+        let (bp, bq) = g.pose(g.truck.blade, alpha)
+        for i in 0..5 {
+            let x = -1.2 + 0.6 * i.to_u32().to_f32()
+            put(mut out, mut batch, MESH_BOX, bp.add(bq.rotate(v3(x, 0.0, 0.11))), bq.mul(quat_axis(v3(0.0, 0.0, 1.0), 0.5)), v3(0.09, 0.4, 0.02), rgb(0xf2a91f), MAT_PAINT)
+        }
+    }
+}
+
+/// The four feet: each beam slides out, then its pad goes down to the ground.
+fn Game.outriggers(g: Game, p: V3, q: Quat, mut out: [f32], mut batch: Batch) {
+    let deploy = g.truck.deploy
+    let beam = std.f32.clamp(deploy * 2.0, 0.0, 1.0)
+    let drop = std.f32.clamp(deploy * 2.0 - 1.0, 0.0, 1.0)
+    for i in 0..4 {
+        let sx: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+        let z: f32 = if i < 2 { FOOT_Z } else { -FOOT_Z }
+        let x = sx * (CHASSIS_HALF_X - 0.1 + (FOOT_X - CHASSIS_HALF_X + 0.1) * beam)
+        put(mut out, mut batch, MESH_BOX, p.add(q.rotate(v3((x + sx * 0.7) * 0.5, -0.12, z))), q, v3(std.f32.abs(x - sx * 0.7) * 0.5 + 0.06, 0.09, 0.11), rgb(0x2c2e33), MAT_METAL)
+        let top = p.add(q.rotate(v3(x, 0.02, z)))
+        let low = p.add(q.rotate(v3(x, -0.26 - 0.34 * drop, z)))
+        put(mut out, mut batch, MESH_CYLINDER, top.lerp(low, 0.5), q.mul(ALONG_Y), v3(top.sub(low).length() * 0.5, 0.1, 0.1), rgb(0xd7dbe0), MAT_METAL)
+        put(mut out, mut batch, MESH_CYLINDER, p.add(q.rotate(v3(x, 0.02, z))), q.mul(ALONG_Y), v3(0.14, 0.14, 0.14), rgb(0xf2a91f), MAT_PAINT)
+        put(mut out, mut batch, MESH_CYLINDER, low, q.mul(ALONG_Y), v3(0.05, 0.3, 0.3), rgb(0xf2a91f), MAT_PAINT)
+    }
+}
+
+/// Ropes and stringers of the bridge, between the planks.
+fn Game.bridge_parts(g: Game, alpha: f32, mut out: [f32], mut batch: Batch) {
+    for i in 0..g.world.joints.len() {
+        let j = g.world.joints[i]
+        if j.b.to_u64() >= g.world.bodies.len() || g.world.bodies[j.b.to_u64()].group != 2 { continue }
+        let (bp, bq) = g.pose(j.b, alpha)
+        let x: f32 = if j.rb.x < 0.0 { -2.08 } else { 2.08 }
+        let at = bp.add(bq.rotate(v3(x, 0.0, 0.0)))
+        put(mut out, mut batch, MESH_CYLINDER, at.add(v3(0.0, 0.42, 0.0)), ALONG_Y, v3(0.42, 0.045, 0.045), rgb(0x7a5236), MAT_WOOD)
+        let back: V3 = if j.a == NONE { j.ra } else {
+            let (ap, aq) = g.pose(j.a, alpha)
+            ap.add(aq.rotate(v3(x, 0.0, 0.0)))
+        }
+        if j.a == NONE { continue }
+        let from = back.add(v3(0.0, 0.8, 0.0))
+        let to = at.add(v3(0.0, 0.8, 0.0))
+        let axis = to.sub(from)
+        let turn = quat_from_z(axis.normal()).mul(quat_axis(v3(0.0, 1.0, 0.0), -1.5707963))
+        put(mut out, mut batch, MESH_CYLINDER, from.lerp(to, 0.5), turn, v3(axis.length() * 0.52, 0.04, 0.04), rgb(0xd8b98a), MAT_WOOD)
+    }
+}
+
+/// The springs, as red rods between their anchors.
+fn Game.spring_parts(g: Game, alpha: f32, mut out: [f32], mut batch: Batch) {
+    for i in 0..g.world.joints.len() {
+        let j = g.world.joints[i]
+        if j.kind != JOINT_SPRING { continue }
+        let (ap, aq) = g.pose(j.a, alpha)
+        let (bp, bq) = g.pose(j.b, alpha)
+        let from = ap.add(aq.rotate(j.ra))
+        let to = bp.add(bq.rotate(j.rb))
+        let axis = to.sub(from)
+        let turn = quat_from_z(axis.normal()).mul(quat_axis(v3(0.0, 1.0, 0.0), -1.5707963))
+        let thick: f32 = if j.stiffness > SPRING_WEAK { 0.055 } else { 0.025 }
+        put(mut out, mut batch, MESH_CYLINDER, from.lerp(to, 0.5), turn, v3(axis.length() * 0.5, thick, thick), rgb(0xe0483a), MAT_PAINT)
+    }
+}
+
+/// Column-major product of a perspective or orthographic projection and a view.
+fn write_matrix(mut u: [f32], at: u64, eye: V3, target: V3, sx: f32, sy: f32, a: f32, b: f32, perspective: bool) {
+    let f = target.sub(eye).normal()
+    let r = f.cross(v3(0.0, 1.0, 0.0)).normal()
+    let up = r.cross(f)
+    // Rows of the view matrix.
+    let rows: [(V3, f32); 3] = [(r, -r.dot(eye)), (up, -up.dot(eye)), (f.neg(), f.dot(eye))]
+    for column in 0..4 {
+        let x: f32 = if column < 3 { rows[0].0.get(column) } else { rows[0].1 }
+        let y: f32 = if column < 3 { rows[1].0.get(column) } else { rows[1].1 }
+        let z: f32 = if column < 3 { rows[2].0.get(column) } else { rows[2].1 }
+        let w: f32 = if column < 3 { 0.0 } else { 1.0 }
+        u[at + column * 4] = sx * x
+        u[at + column * 4 + 1] = sy * y
+        u[at + column * 4 + 2] = a * z + b * w
+        u[at + column * 4 + 3] = if perspective { -z } else { w }
+    }
+}
+
+/// The eye of the camera and the point that it looks at.
+fn Game.view(g: Game, aspect: f32) -> (V3, V3) {
+    // A narrow screen needs a longer distance to keep the stage in view.
+    let narrow = std.f32.clamp(1.6 / std.f32.max(aspect, 0.3), 1.0, 1.45)
+    let distance = narrow * (if g.level == SCENE_PENDULUM { 19.0 } else if g.level == SCENE_CARDS { 14.0 } else if g.level == SCENE_MAIL { 15.0 } else if g.level == SCENE_SPRINGS { 16.0 } else { 27.0 })
+    let yaw = g.orbit + (if g.level == SCENE_PENDULUM { 0.1 } else if g.level == SCENE_CARDS { 0.35 } else if g.level == SCENE_SPRINGS { 0.15 } else { 0.62 })
+    let pitch: f32 = if g.level == SCENE_PENDULUM || g.level == SCENE_SPRINGS { 0.16 } else if g.level == SCENE_CARDS { 0.3 } else { 0.52 }
+    // On a tall screen the controls cover the bottom, so the stage moves up.
+    let target: V3 = if aspect < 1.0 { g.camera.add(v3(0.0, if g.lab() { -1.5 } else { -4.0 }, 0.0)) } else { g.camera }
+    // The camera looks from behind and from one side of the truck.
+    let eye = target.add(v3(std.f32.sin(yaw) * std.f32.cos(pitch), std.f32.sin(pitch), -std.f32.cos(yaw) * std.f32.cos(pitch)).scale(distance))
+    (eye, target)
+}
+
+/// Whether a sphere covers the line from the eye to a point.
+fn covers(eye: V3, point: V3, center: V3, radius: f32) -> bool {
+    let line = point.sub(eye)
+    let t = center.sub(eye).dot(line) / std.f32.max(line.dot(line), 0.000001)
+    t > 0.0 && t < 0.97 && eye.add(line.scale(t)).sub(center).length() < radius
+}
+
+/// The truck, its arm and its ball, and the standing targets: a tree must not hide them.
+fn Game.subjects(g: Game) -> Vec<V3> {
+    let list: Vec<V3> = []
+    if g.lab() {
+        list.push(g.camera)
+        return list
+    }
+    let chassis = g.world.bodies[g.truck.chassis.to_u64()]
+    for x in [-1.6f32, 1.6f32] {
+        for z in [-2.0f32, 2.0f32] { list.push(chassis.p.add(chassis.q.rotate(v3(x, 0.4, z)))) }
+    }
+    list.push(chassis.p.add(v3(0.0, 1.2, 0.0)))
+    let arm = g.world.bodies[g.truck.arm.to_u64()]
+    list.push(arm.p.add(arm.q.rotate(v3(0.0, 0.0, ARM_LENGTH * 0.5))))
+    list.push(g.world.bodies[g.truck.ball.to_u64()].p)
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.role == ROLE_TARGET && !b.down { list.push(b.p) }
+    }
+    list
+}
+
+/// Fills the instances, the particles and the camera. `u`: view-projection, light matrix, eye.
+/// `counts`: instances of each mesh, then particles.
+pub fn Game.draw(mut g: Game, alpha: f32, aspect: f32, mut out: [f32], mut particles: [f32], mut u: [f32], mut counts: [u32]) {
+    let batch = Batch {}
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if !b.active || b.mesh > 3 { continue }
+        let (p, q) = g.pose(i.to_u32(), alpha)
+        let half: V3 = if b.mesh == MESH_CYLINDER && b.role == ROLE_TRUCK { v3(0.24, b.half.y, b.half.z) } else { b.half }
+        // The ground is drawn as a slab of grass over a wooden base.
+        if b.mass <= 0.0 && b.material == MAT_GRASS {
+            put(mut out, mut batch, b.mesh, p.add(v3(0.0, b.half.y - 0.25, 0.0)), q, v3(half.x, 0.25, half.z), b.color, b.material)
+            put(mut out, mut batch, b.mesh, p.sub(v3(0.0, 0.25, 0.0)), q, v3(half.x - 0.05, half.y - 0.25, half.z - 0.05), rgb(0xb98a62), MAT_STONE)
+            continue
+        }
+        put(mut out, mut batch, b.mesh, p, q, half, b.color, b.material)
+    }
+    let (from, _) = g.view(aspect)
+    let subjects = g.subjects()
+    for i in 0..g.decos.len() {
+        let d = g.decos[i]
+        let material = d.material
+        if d.reach > 0.0 {
+            for n in 0..subjects.len() {
+                if covers(from, subjects[n], d.focus, d.reach) {
+                    material += MAT_SEE_THROUGH
+                    break
+                }
+            }
+        }
+        put(mut out, mut batch, d.mesh, d.p, d.q, d.half, d.color, material)
+    }
+    if !g.lab() { g.truck_parts(alpha, mut out, mut batch) }
+    if g.level == SCENE_SPRINGS { g.spring_parts(alpha, mut out, mut batch) }
+    if g.level == LEVEL_BRIDGE { g.bridge_parts(alpha, mut out, mut batch) }
+    for i in 0..4 { counts[i] = batch.count[i].to_u32() }
+
+    let n: u64 = 0
+    for i in 0..g.particles.len() {
+        if (n + 1) * 8 > particles.len() { break }
+        let p = g.particles[i]
+        let fade = 1.0 - p.age / p.life
+        let o = n * 8
+        particles[o] = p.p.x
+        particles[o + 1] = p.p.y
+        particles[o + 2] = p.p.z
+        particles[o + 3] = p.size
+        particles[o + 4] = p.color.x
+        particles[o + 5] = p.color.y
+        particles[o + 6] = p.color.z
+        particles[o + 7] = if p.debris { 1.0 + fade } else { fade * 0.55 }
+        n += 1
+    }
+    counts[4] = n.to_u32()
+
+    let (eye, target) = g.view(aspect)
+    let tangent: f32 = 0.265
+    let focal = 1.0 / tangent
+    let near: f32 = 0.5
+    let far: f32 = 140.0
+    let vertical: f32 = if aspect < 1.0 { focal * std.f32.max(aspect, 0.62) } else { focal }
+    write_matrix(mut u, 0, eye, target, vertical / aspect, vertical, (far + near) / (near - far), 2.0 * far * near / (near - far), true)
+
+    let sun = v3(-0.45, 0.82, -0.36).normal()
+    // The shadow map stays put: a map that follows the camera makes the edges crawl.
+    let center = v3(0.0, 0.0, if g.lab() { 0.0 } else { 6.0 })
+    let reach: f32 = 20.0
+    write_matrix(mut u, 16, center.add(sun.scale(40.0)), center, 1.0 / reach, 1.0 / reach, -2.0 / 80.0, -1.0, false)
+    u[32] = eye.x
+    u[33] = eye.y
+    u[34] = eye.z
+    u[35] = g.time
+    u[36] = sun.x
+    u[37] = sun.y
+    u[38] = sun.z
+    u[39] = vertical
+}

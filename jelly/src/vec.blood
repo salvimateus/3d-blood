@@ -1,0 +1,125 @@
+namespace jelly
+
+@derive(Copy)
+pub struct V3 {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+}
+
+@inline pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline pub fn V3.add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+@inline pub fn V3.sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+@inline pub fn V3.scale(a: V3, s: f32) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+@inline pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn V3.length(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+@inline pub fn V3.cross(a: V3, b: V3) -> V3 {
+    V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+@inline pub fn V3.unit(a: V3) -> V3 {
+    let m = a.length()
+    if m < 0.0000001 { v3(0.0, 1.0, 0.0) } else { a.scale(1.0 / m) }
+}
+@inline pub fn V3.min(a: V3, b: V3) -> V3 { v3(std.f32.min(a.x, b.x), std.f32.min(a.y, b.y), std.f32.min(a.z, b.z)) }
+@inline pub fn V3.max(a: V3, b: V3) -> V3 { v3(std.f32.max(a.x, b.x), std.f32.max(a.y, b.y), std.f32.max(a.z, b.z)) }
+
+@inline pub fn load3(a: [f32], i: u64) -> V3 {
+    let o = i * 3
+    V3 { x: a[o], y: a[o + 1], z: a[o + 2] }
+}
+@inline pub fn store3(mut a: [f32], i: u64, v: V3) {
+    let o = i * 3
+    a[o] = v.x
+    a[o + 1] = v.y
+    a[o + 2] = v.z
+}
+
+@inline pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 { std.f32.min(std.f32.max(x, lo), hi) }
+
+@inline pub fn finite(x: f32) -> bool { x - x == 0.0 }
+
+/// Unit quaternion, rotation of the rigid block.
+@derive(Copy)
+pub struct Quat {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+    w: f32 = 1.0
+}
+
+pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+
+pub fn Quat.rotate(q: Quat, v: V3) -> V3 {
+    let u = v3(q.x, q.y, q.z)
+    let t = u.cross(v).scale(2.0)
+    v.add(t.scale(q.w)).add(u.cross(t))
+}
+
+pub fn Quat.conj(q: Quat) -> Quat { Quat { x: 0.0 - q.x, y: 0.0 - q.y, z: 0.0 - q.z, w: q.w } }
+
+pub fn Quat.unit(q: Quat) -> Quat {
+    let m = std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if m < 0.0000001 { return Quat {} }
+    let s = 1.0 / m
+    Quat { x: q.x * s, y: q.y * s, z: q.z * s, w: q.w * s }
+}
+
+/// Small rotation vector that takes `b` to `a`.
+pub fn Quat.minus(a: Quat, b: Quat) -> V3 {
+    let d = a.mul(b.conj())
+    let s: f32 = if d.w < 0.0 { -2.0 } else { 2.0 }
+    v3(d.x * s, d.y * s, d.z * s)
+}
+
+pub fn Quat.plus(q: Quat, w: V3) -> Quat {
+    let d = Quat { x: w.x, y: w.y, z: w.z, w: 0.0 }.mul(q)
+    Quat { x: q.x + 0.5 * d.x, y: q.y + 0.5 * d.y, z: q.z + 0.5 * d.z, w: q.w + 0.5 * d.w }.unit()
+}
+
+/// Symmetric 3x3 matrix.
+@derive(Copy)
+pub struct Sym3 {
+    xx: f32 = 0.0
+    xy: f32 = 0.0
+    xz: f32 = 0.0
+    yy: f32 = 0.0
+    yz: f32 = 0.0
+    zz: f32 = 0.0
+}
+
+@inline pub fn Sym3.diagonal(s: f32) -> Sym3 { Sym3 { xx: s, yy: s, zz: s } }
+
+/// Adds k * a a^T.
+@inline pub fn Sym3.add_outer(mut m: Sym3, a: V3, k: f32) {
+    m.xx += k * a.x * a.x
+    m.xy += k * a.x * a.y
+    m.xz += k * a.x * a.z
+    m.yy += k * a.y * a.y
+    m.yz += k * a.y * a.z
+    m.zz += k * a.z * a.z
+}
+
+@inline pub fn Sym3.apply(m: Sym3, v: V3) -> V3 {
+    v3(m.xx * v.x + m.xy * v.y + m.xz * v.z, m.xy * v.x + m.yy * v.y + m.yz * v.z, m.xz * v.x + m.yz * v.y + m.zz * v.z)
+}
+
+/// Solves m d = f. A matrix that is not positive definite gives no motion.
+@inline pub fn Sym3.solve(m: Sym3, f: V3) -> V3 {
+    let cxx = m.yy * m.zz - m.yz * m.yz
+    let cxy = m.xz * m.yz - m.xy * m.zz
+    let cxz = m.xy * m.yz - m.xz * m.yy
+    let det = m.xx * cxx + m.xy * cxy + m.xz * cxz
+    if !(det > 0.0000000001) || !finite(det) { return V3 {} }
+    let cyy = m.xx * m.zz - m.xz * m.xz
+    let cyz = m.xy * m.xz - m.xx * m.yz
+    let czz = m.xx * m.yy - m.xy * m.xy
+    let s = 1.0 / det
+    v3((cxx * f.x + cxy * f.y + cxz * f.z) * s, (cxy * f.x + cyy * f.y + cyz * f.z) * s, (cxz * f.x + cyz * f.y + czz * f.z) * s)
+}

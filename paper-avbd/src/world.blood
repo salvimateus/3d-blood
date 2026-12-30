@@ -1,0 +1,228 @@
+/// Rigid bodies, joints and contacts, shared by both solvers.
+namespace crane
+
+pub const SHAPE_BOX: u32 = 0
+pub const SHAPE_SPHERE: u32 = 1
+pub const NONE: u32 = 4294967295
+
+pub const JOINT_BALL: u32 = 0
+pub const JOINT_WELD: u32 = 1
+pub const JOINT_WHEEL: u32 = 2
+pub const JOINT_SERVO: u32 = 3
+pub const JOINT_SPRING: u32 = 4
+/// An outrigger: a damped spring from a point of the ground, stiffer sideways.
+pub const JOINT_FOOT: u32 = 5
+
+@derive(Copy)
+pub struct Body {
+    p: V3 = V3 {}
+    q: Quat = Quat {}
+    v: V3 = V3 {}
+    w: V3 = V3 {}
+    /// Velocity of the previous step, for the adaptive initial guess.
+    pv: V3 = V3 {}
+    p0: V3 = V3 {}
+    q0: Quat = Quat {}
+    /// Inertial target (Eq. 2).
+    y: V3 = V3 {}
+    qy: Quat = Quat {}
+    /// Change since the start of the step.
+    dl: V3 = V3 {}
+    da: V3 = V3 {}
+    half: V3 = V3 {}
+    mass: f32 = 0.0
+    inertia: V3 = V3 {}
+    friction: f32 = 0.6
+    shape: u32 = 0
+    /// Bodies of the same non-zero group do not collide with each other.
+    group: u32 = 0
+    active: bool = true
+    // Looks and rules.
+    mesh: u32 = 0
+    color: V3 = V3 {}
+    material: u32 = 0
+    role: u32 = 0
+    home: V3 = V3 {}
+    down: bool = false
+}
+
+@derive(Copy)
+pub struct Joint {
+    kind: u32 = 0
+    /// NONE means that `ra` is a fixed point of the world.
+    a: u32 = 4294967295
+    b: u32 = 0
+    ra: V3 = V3 {}
+    rb: V3 = V3 {}
+    /// Rest orientation of B in the frame of A.
+    rel: Quat = Quat {}
+    active: bool = true
+    /// Force and torque at which the joint breaks; zero means never.
+    fracture: f32 = 0.0
+    broken: bool = false
+    // Wheel.
+    steer: f32 = 0.0
+    speed: f32 = 0.0
+    torque: f32 = 0.0
+    // Servo.
+    stiffness: f32 = 0.0
+    /// Rest length of a spring.
+    rest: f32 = 0.0
+    /// Heaviest mass that the joint carries, for the starting stiffness.
+    load: f32 = 0.0
+    /// Replaces the stabilization of Eq. 18 for this joint; negative keeps the one of the world.
+    alpha: f32 = -1.0
+    k: [f32; 6] = [0.0; 6]
+    lam: [f32; 6] = [0.0; 6]
+    c0: [f32; 6] = [0.0; 6]
+}
+
+@derive(Copy)
+pub struct Contact {
+    ra: V3 = V3 {}
+    rb: V3 = V3 {}
+    /// Constraint along (normal, tangent, tangent) at the start of the step.
+    c0: V3 = V3 {}
+    lam: V3 = V3 {}
+    k: V3 = V3 {}
+    /// Angular Jacobians, one row per direction.
+    aa: M3 = M3 {}
+    ab: M3 = M3 {}
+    stick: bool = false
+}
+
+@derive(Copy)
+pub struct Manifold {
+    a: u32 = 0
+    b: u32 = 0
+    /// Rows: normal from B to A, then two tangents.
+    basis: M3 = M3 {}
+    friction: f32 = 0.5
+    count: u32 = 0
+    points: [Contact; 4] = [Contact {}; 4]
+}
+
+pub struct Stats {
+    contacts: u64 = 0
+    /// Root mean square and maximum constraint violation after each iteration, in metres.
+    residual: Vec<f32> = []
+    peak: Vec<f32> = []
+}
+
+/// A contact that started in this step, with its approach speed.
+@derive(Copy)
+pub struct Impact { a: u32 = 0, b: u32 = 0, speed: f32 = 0.0, at: V3 = V3 {} }
+
+pub struct World {
+    bodies: Vec<Body> = []
+    impacts: Vec<Impact> = []
+    joints: Vec<Joint> = []
+    manifolds: Vec<Manifold> = []
+    previous: Vec<Manifold> = []
+    lookup: Map<u64, u32> = Map.new()
+    /// Sweep order of the broad phase, kept between steps.
+    order: Vec<u32> = []
+    min: Vec<V3> = []
+    max: Vec<V3> = []
+    linked: Vec<u64> = []
+    // Contacts and joints of each body, rebuilt every step.
+    first: Vec<u32> = []
+    items: Vec<u32> = []
+    stats: Stats = Stats {}
+    /// 0 is AVBD, 1 is sequential impulses, 2 is plain VBD (penalty only).
+    method: u32 = 0
+    dt: f32 = STEP
+    substeps: u32 = 1
+    /// Fixed stiffness of the hard constraints under plain VBD.
+    stiffness: f32 = VBD_STIFFNESS
+    iterations: u64 = ITERATIONS
+    alpha: f32 = ALPHA
+    gamma: f32 = GAMMA
+    beta: f32 = BETA_LIN
+    measure: bool = false
+}
+
+pub fn World.new() -> World { World {} }
+
+pub fn World.joint_alpha(w: World, j: Joint) -> f32 { if j.alpha < 0.0 { w.alpha } else { j.alpha } }
+
+pub fn World.add(mut w: World, move body: Body) -> u32 {
+    let b = body
+    b.home = b.p
+    b.p0 = b.p
+    b.q0 = b.q
+    w.bodies.push(b)
+    (w.bodies.len() - 1).to_u32()
+}
+
+/// A box of the given mass; zero mass makes it static.
+pub fn box_body(p: V3, half: V3, mass: f32) -> Body {
+    let k = mass / 3.0
+    Body {
+        p, half, mass, shape: SHAPE_BOX,
+        inertia: v3(k * (half.y * half.y + half.z * half.z), k * (half.x * half.x + half.z * half.z), k * (half.x * half.x + half.y * half.y))
+    }
+}
+
+pub fn ball_body(p: V3, radius: f32, mass: f32) -> Body {
+    let i = 0.4 * mass * radius * radius
+    Body { p, half: v3(radius, radius, radius), mass, inertia: v3(i, i, i), shape: SHAPE_SPHERE, mesh: 1 }
+}
+
+pub fn World.local(w: World, body: u32, point: V3) -> V3 {
+    let b = w.bodies[body.to_u64()]
+    b.q.conj().rotate(point.sub(b.p))
+}
+
+/// Joins two bodies at a point of the world.
+pub fn World.join(mut w: World, kind: u32, a: u32, b: u32, at: V3) -> u32 {
+    let ra: V3 = if a == NONE { at } else { w.local(a, at) }
+    let rb = w.local(b, at)
+    let qa: Quat = if a == NONE { Quat {} } else { w.bodies[a.to_u64()].q }
+    let rel = qa.conj().mul(w.bodies[b.to_u64()].q)
+    w.joints.push(Joint { kind, a, b, ra, rb, rel })
+    (w.joints.len() - 1).to_u32()
+}
+
+pub fn pair_key(a: u32, b: u32) -> u64 {
+    let lo = std.num.min(a, b).to_u64()
+    let hi = std.num.max(a, b).to_u64()
+    lo * 4294967296 + hi
+}
+
+/// Kinetic plus gravitational energy of the moving bodies.
+pub fn World.energy(w: World) -> f32 {
+    let total: f32 = 0.0
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.mass <= 0.0 || !b.active { continue }
+        let local = b.q.conj().rotate(b.w)
+        total += 0.5 * b.mass * b.v.dot(b.v) + 0.5 * local.mul(b.inertia).dot(local) + b.mass * GRAVITY * b.p.y
+    }
+    total
+}
+
+/// A hash of every position, to compare two runs bit by bit.
+@overflow(wrap)
+pub fn World.fingerprint(w: World) -> u64 {
+    let h: u64 = 1469598103934665603
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        for value in [b.p.x, b.p.y, b.p.z, b.q.x, b.q.y, b.q.z, b.q.w] {
+            h = (h ^ (value * 65536.0).to_i64().to_u64()) * 1099511628211
+        }
+    }
+    h
+}
+
+pub fn World.step(mut w: World) {
+    // Plain VBD corrects the whole error in each step.
+    if w.method == 2 { w.alpha = 0.0 }
+    w.dt = STEP / w.substeps.to_f32()
+    for _ in 1..w.substeps {
+        w.detect()
+        if w.method == 1 { w.step_impulses() } else { w.step_avbd() }
+    }
+    w.detect()
+    if w.method == 1 { w.step_impulses() } else { w.step_avbd() }
+}

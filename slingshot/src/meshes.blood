@@ -1,0 +1,116 @@
+/// The unit meshes. A vertex is a core position and a normal; the vertex shader sizes it.
+namespace sling
+
+fn vertex(mut out: Vec<f32>, core: V3, normal: V3) {
+    out.push(core.x)
+    out.push(core.y)
+    out.push(core.z)
+    out.push(normal.x)
+    out.push(normal.y)
+    out.push(normal.z)
+}
+
+fn grid(mut indices: Vec<u32>, first: u32, rows: u32, columns: u32) {
+    for r in 0..rows - 1 {
+        for c in 0..columns - 1 {
+            let a = first + r * columns + c
+            let b = a + columns
+            for i in [a, a + 1, b, a + 1, b + 1, b] { indices.push(i) }
+        }
+    }
+}
+
+/// Rounded box: the core is the corner of the cube, and the normal turns around it.
+fn rounded_box(mut v: Vec<f32>, mut indices: Vec<u32>) {
+    let signs: [f32; 6] = [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]
+    let bends: [f32; 6] = [1.0, 0.41421, 0.0, 0.0, 0.41421, 1.0]
+    for face in 0..6 {
+        let axis = face / 2
+        let side: f32 = if face % 2 == 0 { 1.0 } else { -1.0 }
+        let n: V3 = if axis == 0 { v3(side, 0.0, 0.0) } else if axis == 1 { v3(0.0, side, 0.0) } else { v3(0.0, 0.0, side) }
+        let u: V3 = if axis == 0 { v3(0.0, 0.0, -side) } else if axis == 1 { v3(1.0, 0.0, 0.0) } else { v3(side, 0.0, 0.0) }
+        let w = n.cross(u)
+        let first = (v.len() / 6).to_u32()
+        for r in 0..6 {
+            for c in 0..6 {
+                let core = n.add(u.scale(signs[c])).add(w.scale(signs[r]))
+                let normal = n.add(u.scale(signs[c] * bends[c])).add(w.scale(signs[r] * bends[r])).normal()
+                vertex(mut v, core, normal)
+            }
+        }
+        grid(mut indices, first, 6, 6)
+    }
+}
+
+fn sphere(mut v: Vec<f32>, mut indices: Vec<u32>) {
+    let first = (v.len() / 6).to_u32()
+    for r in 0..13 {
+        let lat = (r.to_u32().to_f32() / 12.0 - 0.5) * 3.14159265
+        for c in 0..21 {
+            let lon = c.to_u32().to_f32() / 20.0 * 6.2831853
+            let p = v3(std.f32.cos(lat) * std.f32.cos(lon), std.f32.sin(lat), -std.f32.cos(lat) * std.f32.sin(lon))
+            vertex(mut v, p, p)
+        }
+    }
+    grid(mut indices, first, 13, 21)
+}
+
+/// A turned profile of (along, radius, normal along, normal out), around the z axis or the y axis.
+fn lathe(mut v: Vec<f32>, mut indices: Vec<u32>, profile: [(f32, f32, f32, f32)], upright: bool) {
+    let first = (v.len() / 6).to_u32()
+    let rows = profile.len()
+    for r in 0..rows {
+        let (along, radius, na, nr) = profile[r]
+        for c in 0..25 {
+            let a = c.to_u32().to_f32() / 24.0 * 6.2831853
+            let cs = std.f32.cos(a)
+            let sn = std.f32.sin(a)
+            if upright {
+                vertex(mut v, v3(radius * cs, along, -radius * sn), v3(nr * cs, na, -nr * sn).normal())
+            } else {
+                vertex(mut v, v3(radius * cs, radius * sn, along), v3(nr * cs, nr * sn, na).normal())
+            }
+        }
+    }
+    grid(mut indices, first, rows.to_u32(), 25)
+}
+
+/// A tire: a tube around a ring. The core is the point of the ring.
+fn torus(mut v: Vec<f32>, mut indices: Vec<u32>) {
+    let first = (v.len() / 6).to_u32()
+    for r in 0..25 {
+        let a = r.to_u32().to_f32() / 24.0 * 6.2831853
+        let out = v3(std.f32.cos(a), 0.0, -std.f32.sin(a))
+        for c in 0..13 {
+            let b = c.to_u32().to_f32() / 12.0 * 6.2831853
+            vertex(mut v, out, out.scale(std.f32.cos(b)).add(v3(0.0, -std.f32.sin(b), 0.0)))
+        }
+    }
+    grid(mut indices, first, 25, 13)
+}
+
+/// Writes all meshes into one buffer pair; `ranges` gets first index and count of each.
+pub fn build_meshes(mut vertices: [f32], mut indices: [u32], mut ranges: [u32]) -> u32 {
+    let v: Vec<f32> = []
+    let list: Vec<u32> = []
+    let barrel: [(f32, f32, f32, f32); 9] = [
+        (-0.93, 0.0, -1.0, 0.0), (-0.93, 0.8, -1.0, 0.0), (-1.0, 0.84, -0.7, 0.7), (-0.95, 0.9, -0.3, 1.0), (0.0, 1.06, 0.0, 1.0),
+        (0.95, 0.9, 0.3, 1.0), (1.0, 0.84, 0.7, 0.7), (0.93, 0.8, 1.0, 0.0), (0.93, 0.0, 1.0, 0.0)]
+    let tank: [(f32, f32, f32, f32); 10] = [
+        (-1.0, 0.0, -1.0, 0.0), (-1.0, 0.92, -1.0, 0.0), (-0.95, 1.0, -0.6, 0.8), (-0.88, 1.0, 0.0, 1.0), (0.62, 1.0, 0.0, 1.0),
+        (0.66, 1.08, 0.3, 1.0), (0.74, 1.02, 0.6, 0.8), (0.86, 0.72, 0.85, 0.5), (0.96, 0.34, 1.0, 0.25), (1.0, 0.0, 1.0, 0.0)]
+    for mesh in 0..5 {
+        let start = list.len()
+        if mesh == 0 { rounded_box(mut v, mut list) }
+        if mesh == 1 { sphere(mut v, mut list) }
+        if mesh == 2 { lathe(mut v, mut list, barrel, false) }
+        if mesh == 3 { torus(mut v, mut list) }
+        if mesh == 4 { lathe(mut v, mut list, tank, true) }
+        ranges[mesh * 2] = start.to_u32()
+        ranges[mesh * 2 + 1] = (list.len() - start).to_u32()
+    }
+    if v.len() > vertices.len() || list.len() > indices.len() { return 0 }
+    for i in 0..v.len() { vertices[i] = v[i] }
+    for i in 0..list.len() { indices[i] = list[i] }
+    v.len().to_u32()
+}

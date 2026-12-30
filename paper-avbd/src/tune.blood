@@ -1,0 +1,67 @@
+/// Every parameter of the solvers, the truck and the scene.
+namespace crane
+
+pub const STEP: f32 = 0.016666667
+pub const GRAVITY: f32 = 9.81
+pub const ITERATIONS: u64 = 10
+
+// AVBD, Eq. 12, 16, 18 and 19.
+pub const ALPHA: f32 = 0.95
+pub const GAMMA: f32 = 0.99
+pub const BETA_LIN: f32 = 1000000.0
+pub const BETA_ANG: f32 = 2000.0
+pub const K_MIN: f32 = 1000.0
+pub const K_MAX: f32 = 1.0e9
+/// A constraint with at least this stiffness is a hard constraint.
+pub const HARD: f32 = 1.0e18
+/// Stiffness that plain VBD uses for every hard constraint, in the comparison.
+pub const VBD_STIFFNESS: f32 = 1.0e6
+
+pub const MARGIN: f32 = 0.003
+/// Tangential error below which a contact keeps its anchors (static friction).
+pub const STICK: f32 = 0.0005
+pub const MAX_SPEED: f32 = 40.0
+pub const MAX_SPIN: f32 = 30.0
+
+// Sequential impulses, the common solver of the comparison.
+pub const SI_BETA: f32 = 0.2
+pub const SI_SLOP: f32 = 0.005
+
+/// Chassis, wheels and arm together weigh about twenty balls, so a swing does not drag the truck.
+pub const CHASSIS_MASS: f32 = 11000.0
+pub const WHEEL_MASS: f32 = 280.0
+pub const WHEEL_RADIUS: f32 = 0.46
+pub const ARM_MASS: f32 = 220.0
+pub const BALL_MASS: f32 = 600.0
+/// The ball is this many times heavier than one link.
+pub const MASS_RATIO: f32 = 1000.0
+pub const BALL_RADIUS: f32 = 0.55
+pub const LINKS: u64 = 9
+pub const CHAIN_MIN: f32 = 1.2
+pub const CHAIN_MAX: f32 = 5.0
+pub const CHAIN_START: f32 = 2.6
+pub const ARM_LENGTH: f32 = 3.6
+/// Largest torque of the hydraulics of the arm, in newton metres.
+pub const ARM_TORQUE: f32 = 60000.0
+
+pub const SUSPENSION_STIFFNESS: f32 = 360000.0
+pub const SUSPENSION_DAMPING: f32 = 36000.0
+pub const MOTOR_SPEED: f32 = 14.0
+pub const MOTOR_TORQUE: f32 = 8000.0
+pub const ROLLING_TORQUE: f32 = 900.0
+pub const BRAKE_TORQUE: f32 = 22000.0
+pub const STEER_ANGLE: f32 = 0.55
+
+/// Largest speed of the hydraulics that turn and raise the arm, in radians per second.
+pub const ARM_YAW_SPEED: f32 = 1.7
+pub const ARM_PITCH_SPEED: f32 = 0.9
+
+// Outriggers: springs from the ground to the chassis while the truck stands.
+pub const FOOT_STIFFNESS: f32 = 300000.0
+pub const FOOT_GRIP: f32 = 1500000.0
+pub const FOOT_DAMPING: f32 = 0.12
+pub const FOOT_TIME: f32 = 0.4
+
+// The camera holds still until the truck leaves this circle, then eases after it.
+pub const CAMERA_SLACK: f32 = 2.5
+pub const CAMERA_RATE: f32 = 2.0

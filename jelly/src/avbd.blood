@@ -1,0 +1,439 @@
+/// One time step of Augmented Vertex Block Descent (Giles, Diaz and Yuksel 2025, Algorithm 1).
+/// The contact handling follows the authors' reference (avbd-demo3d, MIT), see THIRD-PARTY-NOTICES.md.
+namespace jelly
+
+/// Force of a contact in its frame (n, t, b), with the stiffness to use in the Hessian.
+@derive(Copy)
+pub struct Response {
+    force: V3
+    k: V3
+    error: V3
+    bound: f32
+    slip: f32
+    active: bool
+}
+
+/// Regularized constraint (Eq. 18), clamped multipliers (Eq. 13) and friction cone (section 3.3).
+pub fn respond(c: Contact, d: V3) -> Response {
+    let delta = d.sub(c.d0)
+    // A bond that pulls must see the whole gap, or the regularization would let it creep open.
+    let kept: f32 = if c.adhesion > 0.0 && c.c0.x > 0.0 { 1.0 } else { 1.0 - ALPHA }
+    let error = v3(
+        kept * c.c0.x + c.n.dot(delta),
+        (1.0 - ALPHA) * c.c0.y + c.t.dot(delta),
+        (1.0 - ALPHA) * c.c0.z + c.b.dot(delta))
+    let raw = c.k.x * error.x + c.lambda.x
+    let normal = std.f32.max(std.f32.min(raw, c.adhesion), 0.0 - c.limit)
+    let ft = c.k.y * error.y + c.lambda.y
+    let fb = c.k.z * error.z + c.lambda.z
+    let bound = (std.f32.max(0.0 - normal, 0.0) + c.adhesion) * c.friction
+    let slip = std.f32.sqrt(ft * ft + fb * fb)
+    let k = c.k
+    if c.adhesion > 0.0 && raw > c.adhesion && error.x > 0.001 { k.x = std.f32.min(k.x, c.adhesion / error.x) }
+    if slip > bound {
+        let scale = if slip > 0.0 { bound / slip } else { 0.0 }
+        ft *= scale
+        fb *= scale
+        // Stiffness rescaling (Eq. 14): the Hessian follows the clamped friction force.
+        k.y *= scale
+        k.z *= scale
+    }
+    Response { force: v3(normal, ft, fb), k, error, bound, slip, active: normal < 0.0 || error.x <= 0.0 || c.adhesion > 0.0 }
+}
+
+/// Constraint error, clamped force and Hessian stiffness of the pointer constraint.
+fn pull(grab: Grab, d: V3) -> (V3, V3, f32) {
+    let error = d.sub(grab.target)
+    let force = v3(grab.k.x * error.x + grab.lambda.x, grab.k.x * error.y + grab.lambda.y, grab.k.x * error.z + grab.lambda.z)
+    let size = force.length()
+    let k = grab.k.x
+    if size > grab.limit {
+        force = force.scale(grab.limit / size)
+        k *= grab.limit / size
+    }
+    (error, force, k)
+}
+
+pub fn grab_point(grab: Grab, x: [f32], block: Block) -> V3 {
+    if grab.block { return block.p.add(block.q.rotate(grab.r)) }
+    load3(x, grab.v0).scale(grab.w0).add(load3(x, grab.v1).scale(grab.w1)).add(load3(x, grab.v2).scale(grab.w2)).add(load3(x, grab.v3).scale(grab.w3))
+}
+
+/// Newton step of one vertex (Eqs. 4 to 6), with Rayleigh damping (VBD Eq. 10 and 11).
+fn solve_vertex(mut w: World, v: u64, h: f32) {
+    let body = w.bodies[w.home[v].to_u64()]
+    let here = load3(w.x, v)
+    let inertia = w.mass[v] / (h * h)
+    let force = load3(w.y, v).sub(here).scale(inertia)
+    let hessian = Sym3.diagonal(inertia)
+
+    let damp = w.damping / h
+    let local = elastic(w.x, w.xt, w.group_index, w.group_data, w.group_start[v], w.group_start[v + 1], body.mu * w.stiffness, body.lambda * w.stiffness, damp)
+    force = force.add(local.force)
+    let grow = 1.0 + damp
+    hessian.xx += local.hessian.xx * grow
+    hessian.xy += local.hessian.xy * grow
+    hessian.xz += local.hessian.xz * grow
+    hessian.yy += local.hessian.yy * grow
+    hessian.yz += local.hessian.yz * grow
+    hessian.zz += local.hessian.zz * grow
+
+    for e in w.touch_start[v].to_u64()..w.touch_start[v + 1].to_u64() {
+        let entry = w.touch[e].to_u64()
+        let c = w.contacts[entry / 4]
+        let weight = if entry % 4 == 0 { c.w0 } else if entry % 4 == 1 { c.w1 } else if entry % 4 == 2 { c.w2 } else { c.w3 }
+        let r = respond(c, relative(c, w.x, w.block.p, w.block.q))
+        if !r.active { continue }
+        force = force.sub(c.n.scale(r.force.x * weight)).sub(c.t.scale(r.force.y * weight)).sub(c.b.scale(r.force.z * weight))
+        let ww = weight * weight
+        hessian.add_outer(c.n, r.k.x * ww)
+        hessian.add_outer(c.t, r.k.y * ww)
+        hessian.add_outer(c.b, r.k.z * ww)
+    }
+
+    if w.grab.active && !w.grab.block {
+        let weight = if v == w.grab.v0 { w.grab.w0 } else if v == w.grab.v1 { w.grab.w1 } else if v == w.grab.v2 { w.grab.w2 } else if v == w.grab.v3 { w.grab.w3 } else { 0.0 }
+        if weight != 0.0 {
+            let (_error, pulled, k) = pull(w.grab, grab_point(w.grab, w.x, w.block))
+            force = force.sub(pulled.scale(weight))
+            let s = k * weight * weight
+            hessian.xx += s
+            hessian.yy += s
+            hessian.zz += s
+        }
+    }
+
+    // Finite springs of the finger patch. They keep the distance to the held point and not a direction,
+    // so that the body can turn and swing below the pointer.
+    if w.grab.active && !w.grab.block && w.hold[v] > 0.0 {
+        let k = GRAB_PATCH_K * w.hold[v] * w.hold[v]
+        let away = here.sub(w.grab.target)
+        let length = away.length()
+        if length > 0.001 {
+            let n = away.scale(1.0 / length)
+            let stretch = clampf(length - load3(w.hold_offset, v).length(), -0.5, 0.5)
+            force = force.sub(n.scale(k * stretch))
+            hessian.add_outer(n, k)
+        }
+    }
+
+    let step = hessian.solve(force)
+    let length = step.length()
+    if length > MAX_STEP { step = step.scale(MAX_STEP / length) }
+    store3(mut w.x, v, here.add(step))
+}
+
+/// LDL^T solve of a symmetric positive definite 6x6 system.
+pub fn solve6(mut a: [f32], mut f: [f32]) -> bool {
+    for j in 0..6 {
+        let d = a[j * 6 + j]
+        for k in 0..j { d -= a[j * 6 + k] * a[j * 6 + k] * a[k * 6 + k] }
+        if !(d > 0.0000000001) { return false }
+        a[j * 6 + j] = d
+        for i in j + 1..6 {
+            let s = a[i * 6 + j]
+            for k in 0..j { s -= a[i * 6 + k] * a[j * 6 + k] * a[k * 6 + k] }
+            a[i * 6 + j] = s / d
+        }
+    }
+    for i in 0..6 {
+        for k in 0..i { f[i] -= a[i * 6 + k] * f[k] }
+    }
+    for i in 0..6 { f[i] /= a[i * 6 + i] }
+    for n in 0..6 {
+        let i = 5 - n
+        for k in i + 1..6 { f[i] -= a[k * 6 + i] * f[k] }
+    }
+    true
+}
+
+fn stamp(mut a: [f32], mut f: [f32], linear: V3, angular: V3, force: f32, k: f32) {
+    let g: [f32; 6] = [linear.x, linear.y, linear.z, angular.x, angular.y, angular.z]
+    for i in 0..6 {
+        f[i] -= g[i] * force
+        for j in 0..6 { a[i * 6 + j] += k * g[i] * g[j] }
+    }
+}
+
+fn solve_block(mut w: World, h: f32) {
+    let block = w.block
+    let a: [f32; 36] = [0.0; 36]
+    let f: [f32; 6] = [0.0; 6]
+    let m = block.mass / (h * h)
+    let dp = block.py.sub(block.p).scale(m)
+    f[0] = dp.x
+    f[1] = dp.y
+    f[2] = dp.z
+    for i in 0..3 { a[i * 6 + i] = m }
+    let axes: [V3; 3] = [block.q.rotate(v3(1.0, 0.0, 0.0)), block.q.rotate(v3(0.0, 1.0, 0.0)), block.q.rotate(v3(0.0, 0.0, 1.0))]
+    let moments: [f32; 3] = [block.inertia.x, block.inertia.y, block.inertia.z]
+    let turn = block.q.minus(block.qy)
+    for n in 0..3 {
+        let axis = axes[n]
+        let k = moments[n] / (h * h)
+        let g: [f32; 3] = [axis.x, axis.y, axis.z]
+        let angle = axis.dot(turn)
+        for i in 0..3 {
+            f[3 + i] -= k * angle * g[i]
+            for j in 0..3 { a[(3 + i) * 6 + 3 + j] += k * g[i] * g[j] }
+        }
+    }
+    for i in 0..w.contacts.len() {
+        let c = w.contacts[i]
+        if c.sign == 0.0 { continue }
+        let r = respond(c, relative(c, w.x, block.p, block.q))
+        if !r.active { continue }
+        let arm = block.q.rotate(c.r)
+        let directions: [V3; 3] = [c.n.scale(c.sign), c.t.scale(c.sign), c.b.scale(c.sign)]
+        let forces: [f32; 3] = [r.force.x, r.force.y, r.force.z]
+        let stiffness: [f32; 3] = [r.k.x, r.k.y, r.k.z]
+        for n in 0..3 { stamp(mut a, mut f, directions[n], arm.cross(directions[n]), forces[n], stiffness[n]) }
+    }
+    if w.grab.active && w.grab.block {
+        let (_error, pulled, k) = pull(w.grab, grab_point(w.grab, w.x, block))
+        let arm = block.q.rotate(w.grab.r)
+        let axes: [V3; 3] = [v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0)]
+        let forces: [f32; 3] = [pulled.x, pulled.y, pulled.z]
+        for n in 0..3 { stamp(mut a, mut f, axes[n], arm.cross(axes[n]), forces[n], k) }
+    }
+    if !solve6(mut a, mut f) { return }
+    let step = v3(f[0], f[1], f[2])
+    let spin = v3(f[3], f[4], f[5])
+    let length = step.length()
+    if length > MAX_STEP { step = step.scale(MAX_STEP / length) }
+    let angle = spin.length()
+    if angle > 0.25 { spin = spin.scale(0.25 / angle) }
+    w.block.p = block.p.add(step)
+    w.block.q = block.q.plus(spin)
+}
+
+/// Dual update (Eq. 11 and 12) of the contacts and of the pointer.
+fn update_duals(mut w: World) {
+    for i in 0..w.contacts.len() {
+        let c = w.contacts[i]
+        let r = respond(c, relative(c, w.x, w.block.p, w.block.q))
+        c.lambda = r.force
+        if r.force.x < 0.0 || (r.force.x > 0.0 && r.force.x < c.adhesion) { c.k.x = std.f32.min(c.k.x + BETA * std.f32.abs(r.error.x), K_MAX) }
+        if r.slip <= r.bound {
+            c.k.y = std.f32.min(c.k.y + BETA * std.f32.abs(r.error.y), K_MAX)
+            c.k.z = std.f32.min(c.k.z + BETA * std.f32.abs(r.error.z), K_MAX)
+            c.stick = r.error.y * r.error.y + r.error.z * r.error.z < 0.0004
+        } else {
+            c.stick = false
+        }
+        w.contacts[i] = c
+    }
+    if w.grab.active {
+        let (error, force, _k) = pull(w.grab, grab_point(w.grab, w.x, w.block))
+        w.grab.lambda = force
+        if force.length() < w.grab.limit { w.grab.k.x = std.f32.min(w.grab.k.x + BETA * error.length(), GRAB_K_MAX) }
+    }
+}
+
+fn block_contacts(w: World) -> u64 {
+    let count: u64 = 0
+    for i in 0..w.contacts.len() {
+        if w.contacts[i].sign != 0.0 { count += 1 }
+    }
+    count
+}
+
+/// Stiffness ramping (AVBD section 3.4, Eq. 16) carried over to tetrahedra: a material stiffer than RAMP_START
+/// begins each step at that stiffness and grows with its strain, up to its own. The paper gives this rule for
+/// springs; the strain measure here is a choice of this demo. A material softer than RAMP_START is not touched.
+fn set_share(mut w: World, t: u64, share: f32) {
+    w.share[t] = share
+    for k in 0..4 { w.group_data[w.slots[t * 4 + k]] = w.tet_volume[t] * share }
+}
+
+fn lowest_share(w: World, t: u64) -> f32 {
+    std.f32.min(1.0, RAMP_START / (w.bodies[w.tet_body[t].to_u64()].mu * w.stiffness))
+}
+
+fn warm_start_shares(mut w: World) {
+    for t in 0..w.tet_count() {
+        let share: f32 = if w.ramp { std.f32.max(w.share[t] * GAMMA, lowest_share(w, t)) } else { 1.0 }
+        if share != w.share[t] { set_share(mut w, t, share) }
+    }
+}
+
+fn ramp_shares(mut w: World) {
+    if !w.ramp { return }
+    for t in 0..w.tet_count() {
+        let share = w.share[t]
+        if share >= 1.0 { continue }
+        let a = load3(w.x, w.tets[t * 4].to_u64())
+        let e1 = load3(w.x, w.tets[t * 4 + 1].to_u64()).sub(a)
+        let e2 = load3(w.x, w.tets[t * 4 + 2].to_u64()).sub(a)
+        let e3 = load3(w.x, w.tets[t * 4 + 3].to_u64()).sub(a)
+        let g1 = load3(w.dm, t * 3)
+        let g2 = load3(w.dm, t * 3 + 1)
+        let g3 = load3(w.dm, t * 3 + 2)
+        let c0 = e1.scale(g1.x).add(e2.scale(g2.x)).add(e3.scale(g3.x))
+        let c1 = e1.scale(g1.y).add(e2.scale(g2.y)).add(e3.scale(g3.y))
+        let c2 = e1.scale(g1.z).add(e2.scale(g2.z)).add(e3.scale(g3.z))
+        let norm = std.f32.sqrt(c0.dot(c0) + c1.dot(c1) + c2.dot(c2))
+        let strain = std.f32.abs(norm - 1.7320508) + std.f32.abs(c0.dot(c1.cross(c2)) - 1.0)
+        set_share(mut w, t, std.f32.min(1.0, share + RAMP_BETA * strain))
+    }
+}
+
+/// Inertial target y and the adaptive initial guess of VBD section 3.7.
+/// A body that touches nothing falls freely, so its guess is the inertial target itself. The adaptive guess alone
+/// starts from the last acceleration: a stiff body released at rest would hang in the air for many steps, because
+/// vertex by vertex iterations move a stiff body as a whole very slowly.
+fn touching(w: World) -> Vec<u32> {
+    let held: Vec<u32> = Vec.filled<u32>(w.bodies.len(), 0)
+    for v in 0..w.mass.len() {
+        if w.touch_start[v] != w.touch_start[v + 1] { held[w.home[v].to_u64()] = 1 }
+    }
+    if w.grab.active && !w.grab.block { held[w.grab.body] = 1 }
+    held
+}
+
+pub fn World.predict(mut w: World, h: f32) {
+    let g = w.gravity
+    let held = touching(w)
+    for i in 0..w.mass.len() {
+        let x = load3(w.x, i)
+        let v = load3(w.v, i)
+        store3(mut w.xt, i, x)
+        let moved = x.add(v.scale(h))
+        store3(mut w.y, i, v3(moved.x, moved.y - g * h * h, moved.z))
+        let falling: f32 = if held[w.home[i].to_u64()] == 0 { 1.0 } else if g > 0.001 { clampf((load3(w.vprev, i).y - v.y) / (h * g), 0.0, 1.0) } else { 0.0 }
+        store3(mut w.x, i, v3(moved.x, moved.y - falling * g * h * h, moved.z))
+    }
+    if w.block.active {
+        let b = w.block
+        w.block.pt = b.p
+        w.block.qt = b.q
+        let moved = b.p.add(b.v.scale(h))
+        w.block.py = v3(moved.x, moved.y - g * h * h, moved.z)
+        let loose = !(w.grab.active && w.grab.block) && block_contacts(w) == 0
+        let falling: f32 = if loose { 1.0 } else if g > 0.001 { clampf((b.vprev.y - b.v.y) / (h * g), 0.0, 1.0) } else { 0.0 }
+        w.block.p = v3(moved.x, moved.y - falling * g * h * h, moved.z)
+        w.block.qy = b.q.plus(b.w.scale(h))
+        w.block.q = w.block.qy
+    }
+}
+
+/// Velocities from the positions (BDF1).
+pub fn World.finish(mut w: World, h: f32) {
+    let s = 1.0 / h
+    for i in 0..w.mass.len() {
+        let x = load3(w.x, i)
+        let previous = load3(w.xt, i)
+        store3(mut w.vprev, i, load3(w.v, i))
+        let v = x.sub(previous).scale(s * w.drag_factor)
+        let speed = v.length()
+        if speed > MAX_SPEED { v = v.scale(MAX_SPEED / speed) }
+        if finite(speed) {
+            store3(mut w.v, i, v)
+        } else {
+            store3(mut w.x, i, previous)
+            store3(mut w.v, i, V3 {})
+            w.resets += 1
+        }
+    }
+    if w.block.active {
+        let b = w.block
+        w.block.vprev = b.v
+        let v = b.p.sub(b.pt).scale(s * w.drag_factor)
+        let speed = v.length()
+        if speed > MAX_SPEED { v = v.scale(MAX_SPEED / speed) }
+        w.block.v = v
+        w.block.w = b.q.minus(b.qt).scale(s * 0.995)
+    }
+    w.time += h
+}
+
+/// Pushes collapsed or inverted tetrahedra halfway to a rotated copy of their rest shape.
+pub fn World.recover(mut w: World) {
+    let found: u32 = 0
+    for t in 0..w.tet_count() {
+        let ids: [u64; 4] = [w.tets[t * 4].to_u64(), w.tets[t * 4 + 1].to_u64(), w.tets[t * 4 + 2].to_u64(), w.tets[t * 4 + 3].to_u64()]
+        let a = load3(w.x, ids[0])
+        let e1 = load3(w.x, ids[1]).sub(a)
+        let e2 = load3(w.x, ids[2]).sub(a)
+        let e3 = load3(w.x, ids[3]).sub(a)
+        let det = e1.dot(e2.cross(e3))
+        if det >= 0.1 * 6.0 * w.tet_volume[t] { continue }
+        found += 1
+        // The rest edges are the dual basis of the rest gradients.
+        let g1 = load3(w.dm, t * 3)
+        let g2 = load3(w.dm, t * 3 + 1)
+        let g3 = load3(w.dm, t * 3 + 2)
+        let s = 1.0 / g1.dot(g2.cross(g3))
+        let r1 = g2.cross(g3).scale(s)
+        let r2 = g3.cross(g1).scale(s)
+        let r3 = g1.cross(g2).scale(s)
+        // Columns of F, made orthonormal and right handed.
+        let c0 = e1.scale(g1.x).add(e2.scale(g2.x)).add(e3.scale(g3.x))
+        let c1 = e1.scale(g1.y).add(e2.scale(g2.y)).add(e3.scale(g3.y))
+        let u = c0.unit()
+        let n = c1.sub(u.scale(u.dot(c1))).unit()
+        let m = u.cross(n)
+        let rest: [V3; 4] = [V3 {}, r1, r2, r3]
+        let now: [V3; 4] = [a, a.add(e1), a.add(e2), a.add(e3)]
+        let center = now[0].add(now[1]).add(now[2]).add(now[3]).scale(0.25)
+        let middle = r1.add(r2).add(r3).scale(0.25)
+        for k in 0..4 {
+            let r = rest[k].sub(middle)
+            let target = center.add(u.scale(r.x)).add(n.scale(r.y)).add(m.scale(r.z))
+            // The start of the step moves too, so that the correction adds no velocity.
+            let correction = target.sub(now[k]).scale(0.25)
+            let moved = now[k].add(correction)
+            let start = load3(w.xt, ids[k]).add(correction)
+            store3(mut w.x, ids[k], moved)
+            store3(mut w.xt, ids[k], start)
+        }
+    }
+    w.inversions = found
+}
+
+pub fn World.substep_avbd(mut w: World, h: f32) {
+    w.detect()
+    w.predict(h)
+    warm_start_shares(mut w)
+    w.grab.lambda = w.grab.lambda.scale(GAMMA)
+    w.grab.k.x = std.f32.max(w.grab.k.x * GAMMA, K_START)
+    let omega: f32 = 1.0
+    let rho = w.chebyshev
+    if rho > 0.0 {
+        w.history.clear()
+        for i in 0..w.x.len() { w.history.push(w.x[i]) }
+        for i in 0..w.x.len() { w.history.push(w.x[i]) }
+    }
+    for iteration in 0..w.iterations {
+        for i in 0..w.order.len() { solve_vertex(mut w, w.order[i].to_u64(), h) }
+        if w.block.active { solve_block(mut w, h) }
+        if rho > 0.0 {
+            // Chebyshev semi-iteration (VBD section 3.8), skipping vertices in contact.
+            omega = if iteration == 0 { 1.0 } else if iteration == 1 { 2.0 / (2.0 - rho * rho) } else { 4.0 / (4.0 - rho * rho * omega) }
+            let count = w.x.len()
+            for i in 0..count {
+                let v = i / 3
+                let value = w.x[i]
+                if w.touch_start[v] == w.touch_start[v + 1] { value = omega * (value - w.history[i]) + w.history[i] }
+                w.history[i] = w.history[count + i]
+                w.history[count + i] = value
+                w.x[i] = value
+            }
+        }
+        update_duals(mut w)
+        ramp_shares(mut w)
+    }
+    w.recover()
+    w.finish(h)
+}
+
+/// One time step with the method in use.
+pub fn World.substep(mut w: World, h: f32) {
+    if w.method == 0 { w.substep_avbd(h) } else { w.substep_xpbd(h) }
+}
+
+/// Simulates one frame of 1/60 s.
+pub fn World.frame(mut w: World) {
+    let h = FRAME / w.substeps.to_f32()
+    for _s in 0..w.substeps { w.substep(h) }
+}

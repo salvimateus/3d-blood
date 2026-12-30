@@ -1,0 +1,190 @@
+/// Stable Neo-Hookean tetrahedra (Smith et al. 2018 without the logarithm, as used by VBD):
+/// psi = mu/2 (|F|^2 - 3) + lambda/2 (det F - alpha)^2, alpha = 1 + mu/lambda.
+/// Four tetrahedra of one vertex are evaluated together, one per SIMD lane.
+namespace jelly
+
+pub const GROUP_INDICES: u64 = 16
+/// Four gradients of three components, the gradient of the solved vertex and the volume, four lanes each.
+pub const GROUP_FLOATS: u64 = 64
+
+/// Force and Hessian block of the solved vertex.
+@derive(Copy)
+pub struct Local {
+    force: V3
+    hessian: Sym3
+}
+
+@inline fn gather(x: [f32], idx: [u32], at: u64, axis: u64) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([
+        x[idx[at].to_u64() * 3 + axis],
+        x[idx[at + 1].to_u64() * 3 + axis],
+        x[idx[at + 2].to_u64() * 3 + axis],
+        x[idx[at + 3].to_u64() * 3 + axis]
+    ])
+}
+
+@inline fn madd(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.add(std.simd.f32x4.mul(a, b), c) }
+@inline fn mul4(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.mul(a, b) }
+@inline fn add4(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.add(a, b) }
+@inline fn sub4(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.sub(a, b) }
+@inline fn load4(k: [f32], at: u64) -> simd<f32, 4> { std.simd.f32x4.load_slice(k, at) }
+@inline fn dot4(ax: simd<f32, 4>, ay: simd<f32, 4>, az: simd<f32, 4>, bx: simd<f32, 4>, by: simd<f32, 4>, bz: simd<f32, 4>) -> simd<f32, 4> {
+    madd(ax, bx, madd(ay, by, mul4(az, bz)))
+}
+
+/// Sum over the groups [first, last) of one vertex. `x` holds three floats per vertex, `xt` the positions at the
+/// start of the step. `damp` is k_d / h: the dissipative force follows the strain rate F(x) - F(xt), so that a body
+/// that only translates is not slowed (VBD Eq. 10 and 11 use the diagonal blocks alone, which drags rigid motion).
+pub fn elastic(x: [f32], xt: [f32], indices: [u32], constants: [f32], first: u64, last: u64, mu: f32, lambda: f32, damp: f32) -> Local {
+    let damp4 = std.simd.f32x4.splat(damp)
+    let zero = std.simd.f32x4.splat(0.0)
+    let mu4 = std.simd.f32x4.splat(mu)
+    let la4 = std.simd.f32x4.splat(lambda)
+    let alpha4 = std.simd.f32x4.splat(1.0 + mu / lambda)
+    let fx = zero
+    let fy = zero
+    let fz = zero
+    let hxx = zero
+    let hxy = zero
+    let hxz = zero
+    let hyy = zero
+    let hyz = zero
+    let hzz = zero
+    for g in first..last {
+        let i = g * GROUP_INDICES
+        let c = g * GROUP_FLOATS
+        // F = sum over the corners of x (outer) gradient; rows are x, y and z.
+        let f00 = zero
+        let f01 = zero
+        let f02 = zero
+        let f10 = zero
+        let f11 = zero
+        let f12 = zero
+        let f20 = zero
+        let f21 = zero
+        let f22 = zero
+        // Change of F since the start of the step.
+        let d00 = zero
+        let d01 = zero
+        let d02 = zero
+        let d10 = zero
+        let d11 = zero
+        let d12 = zero
+        let d20 = zero
+        let d21 = zero
+        let d22 = zero
+        for corner in 0..4 {
+            let px = gather(x, indices, i + corner * 4, 0)
+            let py = gather(x, indices, i + corner * 4, 1)
+            let pz = gather(x, indices, i + corner * 4, 2)
+            let gx = load4(constants, c + corner * 12)
+            let gy = load4(constants, c + corner * 12 + 4)
+            let gz = load4(constants, c + corner * 12 + 8)
+            f00 = madd(px, gx, f00)
+            f01 = madd(px, gy, f01)
+            f02 = madd(px, gz, f02)
+            f10 = madd(py, gx, f10)
+            f11 = madd(py, gy, f11)
+            f12 = madd(py, gz, f12)
+            f20 = madd(pz, gx, f20)
+            f21 = madd(pz, gy, f21)
+            f22 = madd(pz, gz, f22)
+            let vx = sub4(px, gather(xt, indices, i + corner * 4, 0))
+            let vy = sub4(py, gather(xt, indices, i + corner * 4, 1))
+            let vz = sub4(pz, gather(xt, indices, i + corner * 4, 2))
+            d00 = madd(vx, gx, d00)
+            d01 = madd(vx, gy, d01)
+            d02 = madd(vx, gz, d02)
+            d10 = madd(vy, gx, d10)
+            d11 = madd(vy, gy, d11)
+            d12 = madd(vy, gz, d12)
+            d20 = madd(vz, gx, d20)
+            d21 = madd(vz, gy, d21)
+            d22 = madd(vz, gz, d22)
+        }
+        let bx = load4(constants, c + 48)
+        let by = load4(constants, c + 52)
+        let bz = load4(constants, c + 56)
+        let volume = load4(constants, c + 60)
+        // Columns of the cofactor matrix are cross products of the columns of F.
+        let c00 = sub4(mul4(f11, f22), mul4(f21, f12))
+        let c10 = sub4(mul4(f21, f02), mul4(f01, f22))
+        let c20 = sub4(mul4(f01, f12), mul4(f11, f02))
+        let c01 = sub4(mul4(f12, f20), mul4(f22, f10))
+        let c11 = sub4(mul4(f22, f00), mul4(f02, f20))
+        let c21 = sub4(mul4(f02, f10), mul4(f12, f00))
+        let c02 = sub4(mul4(f10, f21), mul4(f20, f11))
+        let c12 = sub4(mul4(f20, f01), mul4(f00, f21))
+        let c22 = sub4(mul4(f00, f11), mul4(f10, f01))
+        let det = dot4(f00, f10, f20, c00, c10, c20)
+        // cof(F) b, the derivative of det F with respect to the vertex.
+        let dx = dot4(c00, c01, c02, bx, by, bz)
+        let dy = dot4(c10, c11, c12, bx, by, bz)
+        let dz = dot4(c20, c21, c22, bx, by, bz)
+        let rate = add4(add4(dot4(c00, c01, c02, d00, d01, d02), dot4(c10, c11, c12, d10, d11, d12)), dot4(c20, c21, c22, d20, d21, d22))
+        let pressure = mul4(la4, madd(damp4, rate, sub4(det, alpha4)))
+        let shear0 = madd(damp4, dot4(d00, d01, d02, bx, by, bz), dot4(f00, f01, f02, bx, by, bz))
+        let shear1 = madd(damp4, dot4(d10, d11, d12, bx, by, bz), dot4(f10, f11, f12, bx, by, bz))
+        let shear2 = madd(damp4, dot4(d20, d21, d22, bx, by, bz), dot4(f20, f21, f22, bx, by, bz))
+        let px = madd(mu4, shear0, mul4(pressure, dx))
+        let py = madd(mu4, shear1, mul4(pressure, dy))
+        let pz = madd(mu4, shear2, mul4(pressure, dz))
+        fx = sub4(fx, mul4(volume, px))
+        fy = sub4(fy, mul4(volume, py))
+        fz = sub4(fz, mul4(volume, pz))
+        // det F is linear in one vertex, so only these two terms remain and the block is positive definite.
+        let shear = mul4(volume, mul4(mu4, dot4(bx, by, bz, bx, by, bz)))
+        let bulk = mul4(volume, la4)
+        let lx = mul4(bulk, dx)
+        let ly = mul4(bulk, dy)
+        let lz = mul4(bulk, dz)
+        hxx = add4(hxx, madd(lx, dx, shear))
+        hyy = add4(hyy, madd(ly, dy, shear))
+        hzz = add4(hzz, madd(lz, dz, shear))
+        hxy = madd(lx, dy, hxy)
+        hxz = madd(lx, dz, hxz)
+        hyz = madd(ly, dz, hyz)
+    }
+    Local {
+        force: v3(std.simd.f32x4.reduce_add(fx), std.simd.f32x4.reduce_add(fy), std.simd.f32x4.reduce_add(fz)),
+        hessian: Sym3 {
+            xx: std.simd.f32x4.reduce_add(hxx), xy: std.simd.f32x4.reduce_add(hxy), xz: std.simd.f32x4.reduce_add(hxz),
+            yy: std.simd.f32x4.reduce_add(hyy), yz: std.simd.f32x4.reduce_add(hyz), zz: std.simd.f32x4.reduce_add(hzz)
+        }
+    }
+}
+
+/// Gradients of the four shape functions and the rest volume of a tetrahedron.
+pub struct Rest {
+    gradient: [V3; 4]
+    volume: f32
+}
+
+pub fn rest_shape(a: V3, b: V3, c: V3, d: V3) -> Rest {
+    let e1 = b.sub(a)
+    let e2 = c.sub(a)
+    let e3 = d.sub(a)
+    let det = e1.dot(e2.cross(e3))
+    let s = 1.0 / det
+    let g1 = e2.cross(e3).scale(s)
+    let g2 = e3.cross(e1).scale(s)
+    let g3 = e1.cross(e2).scale(s)
+    let g0 = V3 {}.sub(g1).sub(g2).sub(g3)
+    Rest { gradient: [g0, g1, g2, g3], volume: det / 6.0 }
+}
+
+/// Elastic energy of one tetrahedron, for tests and for the comparison of methods.
+pub fn energy(rest: Rest, p: [V3; 4], mu: f32, lambda: f32) -> f32 {
+    let r0 = V3 {}
+    let r1 = V3 {}
+    let r2 = V3 {}
+    for i in 0..4 {
+        let g = rest.gradient[i]
+        r0 = r0.add(v3(p[i].x * g.x, p[i].x * g.y, p[i].x * g.z))
+        r1 = r1.add(v3(p[i].y * g.x, p[i].y * g.y, p[i].y * g.z))
+        r2 = r2.add(v3(p[i].z * g.x, p[i].z * g.y, p[i].z * g.z))
+    }
+    let det = r0.dot(r1.cross(r2))
+    let alpha = 1.0 + mu / lambda
+    rest.volume * (0.5 * mu * (r0.dot(r0) + r1.dot(r1) + r2.dot(r2) - 3.0) + 0.5 * lambda * (det - alpha) * (det - alpha))
+}

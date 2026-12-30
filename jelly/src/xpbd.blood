@@ -1,0 +1,191 @@
+/// The comparison method: extended position based dynamics with the same energy, contacts and iteration count
+/// (Macklin et al. 2016; the Neo-Hookean constraint pair of Macklin and Muller 2021).
+namespace jelly
+
+/// Rows of the deformation gradient of a tetrahedron.
+fn deformation(w: World, ids: [u64; 4], g: [V3; 4]) -> (V3, V3, V3) {
+    let c0 = V3 {}
+    let c1 = V3 {}
+    let c2 = V3 {}
+    for k in 0..4 {
+        let p = load3(w.x, ids[k])
+        c0 = c0.add(p.scale(g[k].x))
+        c1 = c1.add(p.scale(g[k].y))
+        c2 = c2.add(p.scale(g[k].z))
+    }
+    (c0, c1, c2)
+}
+
+/// Both constraints of one tetrahedron, solved together as a 2x2 block: one after the other they fight each other
+/// and do not converge (Macklin and Muller 2021, section 5). C0 = |F| and C1 = det F - alpha.
+fn solve_tet(mut w: World, t: u64, h: f32, multipliers: [f32], mut updated: [f32]) {
+    let ids: [u64; 4] = [w.tets[t * 4].to_u64(), w.tets[t * 4 + 1].to_u64(), w.tets[t * 4 + 2].to_u64(), w.tets[t * 4 + 3].to_u64()]
+    let body = w.bodies[w.tet_body[t].to_u64()]
+    let mu = body.mu * w.stiffness
+    let lambda = body.lambda * w.stiffness
+    let volume = w.tet_volume[t]
+    let g1 = load3(w.dm, t * 3)
+    let g2 = load3(w.dm, t * 3 + 1)
+    let g3 = load3(w.dm, t * 3 + 2)
+    let g: [V3; 4] = [V3 {}.sub(g1).sub(g2).sub(g3), g1, g2, g3]
+    let damping = w.damping / h
+
+    // F is given by its columns.
+    let (f0, f1, f2) = deformation(w, ids, g)
+    let norm = std.f32.sqrt(f0.dot(f0) + f1.dot(f1) + f2.dot(f2))
+    if !(norm > 0.000001) { return }
+    let c0 = f1.cross(f2)
+    let c1 = f2.cross(f0)
+    let c2 = f0.cross(f1)
+    let shape: [V3; 4] = [V3 {}; 4]
+    let size: [V3; 4] = [V3 {}; 4]
+    let a00: f32 = 0.0
+    let a01: f32 = 0.0
+    let a11: f32 = 0.0
+    let rate0: f32 = 0.0
+    let rate1: f32 = 0.0
+    for k in 0..4 {
+        shape[k] = f0.scale(g[k].x).add(f1.scale(g[k].y)).add(f2.scale(g[k].z)).scale(1.0 / norm)
+        size[k] = c0.scale(g[k].x).add(c1.scale(g[k].y)).add(c2.scale(g[k].z))
+        let inverse = 1.0 / w.mass[ids[k]]
+        a00 += shape[k].dot(shape[k]) * inverse
+        a01 += shape[k].dot(size[k]) * inverse
+        a11 += size[k].dot(size[k]) * inverse
+        let step = load3(w.x, ids[k]).sub(load3(w.xt, ids[k]))
+        rate0 += shape[k].dot(step)
+        rate1 += size[k].dot(step)
+    }
+    let soft0 = 1.0 / (mu * volume * h * h)
+    let soft1 = 1.0 / (lambda * volume * h * h)
+    let r0 = 0.0 - norm - soft0 * multipliers[0] - damping * rate0
+    let r1 = 0.0 - (f0.dot(c0) - (1.0 + mu / lambda)) - soft1 * multipliers[1] - damping * rate1
+    let grow = 1.0 + damping
+    // Double precision: the two gradients are nearly parallel at rest.
+    let m00 = (grow * a00 + soft0).to_f64()
+    let m01 = (grow * a01).to_f64()
+    let m11 = (grow * a11 + soft1).to_f64()
+    let det = m00 * m11 - m01 * m01
+    if !(det > 0.0) { return }
+    let d0 = ((r0.to_f64() * m11 - r1.to_f64() * m01) / det).to_f32()
+    let d1 = ((r1.to_f64() * m00 - r0.to_f64() * m01) / det).to_f32()
+    if !finite(d0 + d1) { return }
+    for k in 0..4 {
+        let move_by = shape[k].scale(d0).add(size[k].scale(d1)).scale(1.0 / w.mass[ids[k]])
+        let length = move_by.length()
+        if length > MAX_STEP { move_by = move_by.scale(MAX_STEP / length) }
+        let moved = load3(w.x, ids[k]).add(move_by)
+        store3(mut w.x, ids[k], moved)
+    }
+    updated[0] = multipliers[0] + d0
+    updated[1] = multipliers[1] + d1
+}
+
+/// World inverse inertia of the block applied to a vector.
+fn inverse_inertia(block: Block, v: V3) -> V3 {
+    let local = block.q.conj().rotate(v)
+    block.q.rotate(v3(local.x / block.inertia.x, local.y / block.inertia.y, local.z / block.inertia.z))
+}
+
+fn push_contact(mut w: World, c: Contact, direction: V3, amount: f32) {
+    let ids: [u32; 4] = [c.v0, c.v1, c.v2, c.v3]
+    let weights: [f32; 4] = [c.w0, c.w1, c.w2, c.w3]
+    for k in 0..c.count.to_u64() {
+        let v = ids[k].to_u64()
+        let moved = load3(w.x, v).add(direction.scale(weights[k] * amount / w.mass[v]))
+        store3(mut w.x, v, moved)
+    }
+    if c.sign != 0.0 {
+        let block = w.block
+        let impulse = direction.scale(c.sign * amount)
+        w.block.p = block.p.add(impulse.scale(1.0 / block.mass))
+        w.block.q = block.q.plus(inverse_inertia(block, block.q.rotate(c.r).cross(impulse)))
+    }
+}
+
+/// Generalized inverse mass of a contact along a direction.
+fn contact_weight(w: World, c: Contact, direction: V3) -> f32 {
+    let ids: [u32; 4] = [c.v0, c.v1, c.v2, c.v3]
+    let weights: [f32; 4] = [c.w0, c.w1, c.w2, c.w3]
+    let total: f32 = 0.0
+    for k in 0..c.count.to_u64() { total += weights[k] * weights[k] / w.mass[ids[k].to_u64()] }
+    if c.sign != 0.0 {
+        let arm = w.block.q.rotate(c.r).cross(direction)
+        total += 1.0 / w.block.mass + arm.dot(inverse_inertia(w.block, arm))
+    }
+    total
+}
+
+fn solve_contact(mut w: World, i: u64) {
+    let c = w.contacts[i]
+    let d = relative(c, w.x, w.block.p, w.block.q)
+    let depth = c.n.dot(d) - MARGIN
+    if depth >= 0.0 { return }
+    let weight = contact_weight(w, c, c.n)
+    if !(weight > 0.0) { return }
+    let delta = 0.0 - depth / weight
+    push_contact(mut w, c, c.n, delta)
+    c.lambda.x += delta
+    w.contacts[i] = c
+    // Friction cancels the tangential motion of this step, inside the cone.
+    let moved = relative(c, w.x, w.block.p, w.block.q).sub(c.d0)
+    let slide = moved.sub(c.n.scale(c.n.dot(moved)))
+    let length = slide.length()
+    if length < 0.000001 { return }
+    let along = slide.scale(1.0 / length)
+    let tangent = contact_weight(w, c, along)
+    push_contact(mut w, c, along, 0.0 - std.f32.min(length / tangent, c.friction * delta))
+}
+
+fn solve_grab(mut w: World, h: f32) {
+    let grab = w.grab
+    let delta = grab.target.sub(grab_point(grab, w.x, w.block))
+    if grab.block {
+        let step = delta.scale(std.f32.min(1.0, grab.limit * h * h / (w.block.mass * std.f32.max(delta.length(), 0.000001))))
+        w.block.p = w.block.p.add(step)
+        return
+    }
+    let ids: [u64; 4] = [grab.v0, grab.v1, grab.v2, grab.v3]
+    let weights: [f32; 4] = [grab.w0, grab.w1, grab.w2, grab.w3]
+    let total: f32 = 0.0
+    for k in 0..4 { total += weights[k] * weights[k] / w.mass[ids[k]] }
+    if !(total > 0.0) { return }
+    let push = delta.scale(1.0 / total)
+    for k in 0..4 {
+        let step = push.scale(weights[k] / w.mass[ids[k]])
+        let length = step.length()
+        if length > MAX_STEP * 0.5 { step = step.scale(MAX_STEP * 0.5 / length) }
+        let moved = load3(w.x, ids[k]).add(step)
+        store3(mut w.x, ids[k], moved)
+    }
+}
+
+pub fn World.substep_xpbd(mut w: World, h: f32) {
+    w.detect()
+    for i in 0..w.contacts.len() { w.contacts[i].lambda = V3 {} }
+    w.predict(h)
+    // Plain inertial prediction, gravity included.
+    for i in 0..w.mass.len() { store3(mut w.x, i, load3(w.y, i)) }
+    if w.block.active {
+        w.block.p = w.block.py
+        w.block.q = w.block.qy
+    }
+    w.history.clear()
+    for _t in 0..w.tet_count() * 2 { w.history.push(0.0) }
+    let multipliers: [f32; 2] = [0.0; 2]
+    let updated: [f32; 2] = [0.0; 2]
+    for _iteration in 0..w.iterations {
+        for t in 0..w.tet_count() {
+            multipliers[0] = w.history[t * 2]
+            multipliers[1] = w.history[t * 2 + 1]
+            updated[0] = multipliers[0]
+            updated[1] = multipliers[1]
+            solve_tet(mut w, t, h, multipliers, mut updated)
+            w.history[t * 2] = updated[0]
+            w.history[t * 2 + 1] = updated[1]
+        }
+        for i in 0..w.contacts.len() { solve_contact(mut w, i) }
+        if w.grab.active { solve_grab(mut w, h) }
+    }
+    w.recover()
+    w.finish(h)
+}

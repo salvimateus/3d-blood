@@ -1,0 +1,285 @@
+/// Geometry of one jelly: a tetrahedral lattice fitted to the shape, its boundary, and a finer render surface tied to it.
+namespace jelly
+
+pub struct Model {
+    rest: Vec<f32>
+    tets: Vec<u32>
+    tris: Vec<u32>
+    surface: Vec<u32>
+    skin_rest: Vec<f32>
+    skin_indices: Vec<u32>
+    skin_tet: Vec<u32>
+    skin_weight: Vec<f32>
+}
+
+/// Six times the signed volume.
+@inline pub fn tet_det(a: V3, b: V3, c: V3, d: V3) -> f32 {
+    b.sub(a).dot(c.sub(a).cross(d.sub(a)))
+}
+
+/// Barycentric coordinates of `p` in the tetrahedron, as the weights of b, c and d.
+pub fn barycentric(p: V3, a: V3, b: V3, c: V3, d: V3) -> V3 {
+    let e1 = b.sub(a)
+    let e2 = c.sub(a)
+    let e3 = d.sub(a)
+    let det = e1.dot(e2.cross(e3))
+    if std.f32.abs(det) < 0.000000001 { return v3(-9.0, -9.0, -9.0) }
+    let r = p.sub(a)
+    let s = 1.0 / det
+    v3(r.dot(e2.cross(e3)) * s, r.dot(e3.cross(e1)) * s, r.dot(e1.cross(e2)) * s)
+}
+
+fn face_key(a: u32, b: u32, c: u32) -> u64 {
+    let low = std.num.min(a, std.num.min(b, c))
+    let high = std.num.max(a, std.num.max(b, c))
+    let mid = a + b + c - low - high
+    low.to_u64() * 4_398_046_511_104 + mid.to_u64() * 2_097_152 + high.to_u64()
+}
+
+/// The outward faces of the tetrahedra that only one tetrahedron has.
+pub fn boundary_faces(tets: [u32]) -> Vec<u32> {
+    let order: [u64; 12] = [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]
+    let seen: Map<u64, u32> = Map.new()
+    for t in 0..tets.len() / 4 {
+        for f in 0..4 {
+            let key = face_key(tets[t * 4 + order[f * 3]], tets[t * 4 + order[f * 3 + 1]], tets[t * 4 + order[f * 3 + 2]])
+            let count = seen.lookup(key) ?? 0
+            seen.insert(key, count + 1)
+        }
+    }
+    let out: Vec<u32> = []
+    for t in 0..tets.len() / 4 {
+        for f in 0..4 {
+            let a = tets[t * 4 + order[f * 3]]
+            let b = tets[t * 4 + order[f * 3 + 1]]
+            let c = tets[t * 4 + order[f * 3 + 2]]
+            if (seen.lookup(face_key(a, b, c)) ?? 0) == 1 {
+                out.push(a)
+                out.push(b)
+                out.push(c)
+            }
+        }
+    }
+    out
+}
+
+/// Cuts the cubes of a grid that the shape fills into five tetrahedra each, then pulls the boundary onto the shape.
+fn lattice(shape: u32, h: f32, mut rest: Vec<f32>, mut tets: Vec<u32>) {
+    let bounds = shape_bounds(shape)
+    let low = bounds.low
+    let size = bounds.high.sub(low)
+    let nx = std.f32.max(std.f32.round(size.x / h), 2.0).to_u64()
+    let ny = std.f32.max(std.f32.round(size.y / h), 2.0).to_u64()
+    let nz = std.f32.max(std.f32.round(size.z / h), 2.0).to_u64()
+    let step = v3(size.x / nx.to_f32(), size.y / ny.to_f32(), size.z / nz.to_f32())
+    let none: u32 = 4_294_967_295
+    let ids: Vec<u32> = Vec.filled<u32>((nx + 1) * (ny + 1) * (nz + 1), none)
+    let corner: [u32; 8] = [0; 8]
+    let pattern: [u64; 20] = [0, 1, 2, 4, 3, 2, 1, 7, 5, 4, 7, 1, 6, 7, 4, 2, 1, 2, 4, 7]
+    let full: Vec<f32> = []
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let center = v3(low.x + (x.to_f32() + 0.5) * step.x, low.y + (y.to_f32() + 0.5) * step.y, low.z + (z.to_f32() + 0.5) * step.z)
+                if shape_distance(shape, center) > 0.12 * h { continue }
+                for c in 0..8 {
+                    let i = x + (c & 1)
+                    let j = y + ((c >> 1) & 1)
+                    let k = z + ((c >> 2) & 1)
+                    let at = (k * (ny + 1) + j) * (nx + 1) + i
+                    if ids[at] == none {
+                        ids[at] = (rest.len() / 3).to_u32()
+                        rest.push(low.x + i.to_f32() * step.x)
+                        rest.push(low.y + j.to_f32() * step.y)
+                        rest.push(low.z + k.to_f32() * step.z)
+                    }
+                    corner[c] = ids[at]
+                }
+                let mirror: u64 = (x + y + z) & 1
+                for t in 0..5 {
+                    let a = corner[pattern[t * 4] ^ mirror]
+                    let b = corner[pattern[t * 4 + 1] ^ mirror]
+                    let c = corner[pattern[t * 4 + 2] ^ mirror]
+                    let d = corner[pattern[t * 4 + 3] ^ mirror]
+                    let det = tet_det(load3(rest, a.to_u64()), load3(rest, b.to_u64()), load3(rest, c.to_u64()), load3(rest, d.to_u64()))
+                    tets.push(a)
+                    tets.push(b)
+                    if det > 0.0 {
+                        tets.push(c)
+                        tets.push(d)
+                    } else {
+                        tets.push(d)
+                        tets.push(c)
+                    }
+                    full.push(std.f32.abs(det))
+                }
+            }
+        }
+    }
+
+    let count = rest.len() / 3
+    let original: Vec<f32> = rest.clone()
+    let moved: Vec<f32> = rest.clone()
+    let faces = boundary_faces(tets)
+    for i in 0..faces.len() {
+        let v = faces[i].to_u64()
+        let p = load3(original, v)
+        for _pass in 0..5 {
+            p = p.sub(shape_gradient(shape, p).scale(shape_distance(shape, p)))
+        }
+        let delta = p.sub(load3(original, v))
+        let limit = 0.55 * h
+        let length = delta.length()
+        if length > limit { delta = delta.scale(limit / length) }
+        store3(mut moved, v, load3(original, v).add(delta))
+    }
+    let share: Vec<f32> = Vec.filled<f32>(count, 1.0)
+    for _round in 0..12 {
+        for v in 0..count {
+            let a = load3(original, v)
+            store3(mut rest, v, a.add(load3(moved, v).sub(a).scale(share[v])))
+        }
+        let bad: u64 = 0
+        for t in 0..tets.len() / 4 {
+            let det = tet_det(
+                load3(rest, tets[t * 4].to_u64()), load3(rest, tets[t * 4 + 1].to_u64()),
+                load3(rest, tets[t * 4 + 2].to_u64()), load3(rest, tets[t * 4 + 3].to_u64()))
+            if det < 0.3 * full[t] {
+                bad += 1
+                for k in 0..4 {
+                    share[tets[t * 4 + k].to_u64()] *= 0.75
+                }
+            }
+        }
+        if bad == 0 { break }
+    }
+}
+
+/// Surface nets: one vertex in every grid cell that the surface crosses, one quad on every crossing edge.
+fn surface_nets(shape: u32, cell: f32, mut verts: Vec<f32>, mut indices: Vec<u32>) {
+    let bounds = shape_bounds(shape)
+    let low = bounds.low.sub(v3(cell * 2.0, cell * 2.0, cell * 2.0))
+    let high = bounds.high.add(v3(cell * 2.0, cell * 2.0, cell * 2.0))
+    let nx = ((high.x - low.x) / cell).to_u64() + 2
+    let ny = ((high.y - low.y) / cell).to_u64() + 2
+    let nz = ((high.z - low.z) / cell).to_u64() + 2
+    let values: Vec<f32> = Vec.with_capacity<f32>(nx * ny * nz)
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                values.push(skin_distance(shape, v3(low.x + x.to_f32() * cell, low.y + y.to_f32() * cell, low.z + z.to_f32() * cell)))
+            }
+        }
+    }
+    let cx = nx - 1
+    let cy = ny - 1
+    let cz = nz - 1
+    let none: u32 = 4_294_967_295
+    let owner: Vec<u32> = Vec.filled<u32>(cx * cy * cz, none)
+    let strides: [u64; 3] = [1, nx, nx * ny]
+    for z in 0..cz {
+        for y in 0..cy {
+            for x in 0..cx {
+                let base = (z * ny + y) * nx + x
+                let sum = V3 {}
+                let crossings: u32 = 0
+                for axis in 0..3 {
+                    for edge in 0..4 {
+                        let u = (axis + 1) % 3
+                        let w = (axis + 2) % 3
+                        let start = base + strides[u] * (edge & 1) + strides[w] * (edge >> 1)
+                        let a = values[start]
+                        let b = values[start + strides[axis]]
+                        if (a < 0.0) == (b < 0.0) { continue }
+                        let t = a / (a - b)
+                        let off: [f32; 3] = [0.0; 3]
+                        off[u] = (edge & 1).to_f32()
+                        off[w] = (edge >> 1).to_f32()
+                        off[axis] = t
+                        sum = sum.add(v3(off[0], off[1], off[2]))
+                        crossings += 1
+                    }
+                }
+                if crossings == 0 { continue }
+                let mean = sum.scale(1.0 / crossings.to_f32())
+                let p = v3(low.x + (x.to_f32() + mean.x) * cell, low.y + (y.to_f32() + mean.y) * cell, low.z + (z.to_f32() + mean.z) * cell)
+                p = p.sub(skin_gradient(shape, p).scale(clampf(skin_distance(shape, p), -0.5 * cell, 0.5 * cell)))
+                owner[(z * cy + y) * cx + x] = (verts.len() / 3).to_u32()
+                verts.push(p.x)
+                verts.push(p.y)
+                verts.push(p.z)
+            }
+        }
+    }
+    let cell_strides: [u64; 3] = [1, cx, cx * cy]
+    for z in 1..cz {
+        for y in 1..cy {
+            for x in 1..cx {
+                let base = (z * ny + y) * nx + x
+                let here = (z * cy + y) * cx + x
+                let inside = values[base] < 0.0
+                for axis in 0..3 {
+                    if (values[base + strides[axis]] < 0.0) == inside { continue }
+                    let du = cell_strides[(axis + 1) % 3]
+                    let dv = cell_strides[(axis + 2) % 3]
+                    let a = owner[here - du - dv]
+                    let b = owner[here - dv]
+                    let c = owner[here]
+                    let d = owner[here - du]
+                    if a == none || b == none || c == none || d == none { continue }
+                    // Around the edge in the order a, b, c, d the face looks along the axis.
+                    if inside {
+                        for v in [a, b, c, a, c, d] { indices.push(v) }
+                    } else {
+                        for v in [a, c, b, a, d, c] { indices.push(v) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn build_model(shape: u32, tet_cell: f32, skin_cell: f32) -> Model {
+    let rest: Vec<f32> = []
+    let tets: Vec<u32> = []
+    lattice(shape, tet_cell, mut rest, mut tets)
+    let tris = boundary_faces(tets)
+    let on_surface: Vec<u32> = Vec.filled<u32>(rest.len() / 3, 0)
+    for i in 0..tris.len() { on_surface[tris[i].to_u64()] = 1 }
+    let surface: Vec<u32> = []
+    for i in 0..on_surface.len() {
+        if on_surface[i] == 1 { surface.push(i.to_u32()) }
+    }
+
+    let skin_rest: Vec<f32> = []
+    let skin_indices: Vec<u32> = []
+    // The face of the bear needs a finer surface.
+    surface_nets(shape, if shape == SHAPE_BEAR { skin_cell * 0.55 } else { skin_cell }, mut skin_rest, mut skin_indices)
+    let skin_tet: Vec<u32> = []
+    let skin_weight: Vec<f32> = []
+    for i in 0..skin_rest.len() / 3 {
+        let p = load3(skin_rest, i)
+        let best: f32 = -1000000.0
+        let chosen: u64 = 0
+        let weight = V3 {}
+        for t in 0..tets.len() / 4 {
+            let a = load3(rest, tets[t * 4].to_u64())
+            // A far tetrahedron cannot hold the point, and extrapolates badly.
+            let reach = tet_cell * 3.0
+            if std.f32.abs(p.x - a.x) > reach || std.f32.abs(p.y - a.y) > reach || std.f32.abs(p.z - a.z) > reach { continue }
+            let w = barycentric(p, a, load3(rest, tets[t * 4 + 1].to_u64()), load3(rest, tets[t * 4 + 2].to_u64()), load3(rest, tets[t * 4 + 3].to_u64()))
+            let score = std.f32.min(std.f32.min(w.x, w.y), std.f32.min(w.z, 1.0 - w.x - w.y - w.z))
+            if score > best {
+                best = score
+                chosen = t
+                weight = w
+                if score >= 0.0 { break }
+            }
+        }
+        skin_tet.push(chosen.to_u32())
+        skin_weight.push(weight.x)
+        skin_weight.push(weight.y)
+        skin_weight.push(weight.z)
+    }
+    Model { rest, tets, tris, surface, skin_rest, skin_indices, skin_tet, skin_weight }
+}

@@ -1,0 +1,84 @@
+/// Measurements: the scenes of the paper, still stacks and a pile for the step time.
+namespace crane
+
+pub const LAB_COLUMN: u32 = 0
+pub const LAB_TOWER: u32 = 1
+pub const LAB_PILE: u32 = 2
+
+pub struct Lab {
+    world: World = World {}
+    kind: u32 = 0
+}
+
+/// `kind`: one of `LAB_*`, or a scene of the paper (4 to 7).
+pub fn new_lab(kind: u32, size: u32, method: u32, iterations: u32) -> Lab {
+    let lab = Lab { kind }
+    lab.world.method = method
+    lab.world.iterations = iterations.to_u64()
+    lab.world.measure = true
+    lab.world.add_static(v3(0.0, -1.0, 0.0), v3(60.0, 1.0, 60.0), rgb(0x808080), MAT_STONE)
+    if kind == LAB_COLUMN { lab.world.add_column(V3 {}, 0.6, size.to_u64()) }
+    if kind == LAB_TOWER { lab.world.add_tower(V3 {}, size.to_u64() / 3) }
+    if kind == LAB_PILE {
+        // Stacks of four cubes, side by side, until the number of bodies is reached.
+        for i in 0..size {
+            let stack = i / 4
+            let p = v3((stack % 12).to_f32() * 1.2 - 7.0, 0.3 + (i % 4).to_f32() * 0.6, (stack / 12).to_f32() * 1.2)
+            lab.world.add_block(p, v3(0.3, 0.3, 0.3), 300.0, palette(i.to_u64()), MAT_WOOD)
+        }
+    }
+    if kind >= SCENE_PENDULUM { lab.world.add_scene(kind) }
+    lab
+}
+
+/// `out`: worst first and second judgement of the scene, their values at the end, largest
+/// displacement, top height, contacts, bodies, then the residual of each iteration of the last step.
+/// `action` throws the balls of the scene before the first step.
+pub fn Lab.run(mut lab: Lab, steps: u32, action: u32, mut out: [f32]) {
+    if action != 0 { lab.world.throw_ball(lab.kind) }
+    let first: f32 = -1.0e30
+    let second: f32 = -1.0e30
+    for _ in 0..steps.to_u64() {
+        lab.world.step()
+        if lab.kind >= SCENE_PENDULUM {
+            let (a, b) = lab.world.judge(lab.kind)
+            first = std.f32.max(first, a)
+            second = std.f32.max(second, b)
+        }
+    }
+    let moved: f32 = 0.0
+    let top: f32 = 0.0
+    for i in 1..lab.world.bodies.len() {
+        let b = lab.world.bodies[i]
+        moved = std.f32.max(moved, b.p.sub(b.home).length())
+        top = std.f32.max(top, b.p.y)
+    }
+    if out.len() < 8 { return }
+    let (a, b) = lab.world.judge(std.num.max(lab.kind, SCENE_PENDULUM))
+    out[0] = first
+    out[1] = second
+    out[2] = a
+    out[3] = b
+    out[4] = moved
+    out[5] = top
+    out[6] = lab.world.stats.contacts.to_u32().to_f32()
+    out[7] = (lab.world.bodies.len() - 1).to_u32().to_f32()
+    for i in 0..lab.world.stats.residual.len() {
+        if 8 + i < out.len() { out[8 + i] = lab.world.stats.residual[i] }
+    }
+}
+
+@export("crane_lab_new")
+pub fn lab_new(kind: u32, size: u32, method: u32, iterations: u32) -> u64 {
+    match std.hot.try_box_new(new_lab(kind, size, method, iterations)) {
+        .Ok(handle) => handle,
+        .Err(_) => 0
+    }
+}
+
+@export("crane_lab_run")
+pub fn lab_run(handle: u64, steps: u32, action: u32, mut out: [f32]) {
+    let .Some(lab) = std.hot.try_box_take<Lab>(handle) else { return }
+    lab.run(steps, action, mut out)
+    let _ = std.hot.try_box_put<Lab>(handle, lab)
+}

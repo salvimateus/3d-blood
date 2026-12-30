@@ -1,0 +1,166 @@
+/// The boundary with the browser.
+namespace sling
+
+// Input of one frame.
+const I_DT: u64 = 0
+const I_PX: u64 = 1
+const I_PY: u64 = 2
+const I_YAW: u64 = 3
+const I_LAUNCH: u64 = 4
+const I_ABILITY: u64 = 5
+const I_CYCLE: u64 = 6
+const I_CHOOSE: u64 = 7
+const I_ORBIT: u64 = 8
+const I_TILT: u64 = 9
+const I_ZOOM: u64 = 10
+const I_SPAWN: u64 = 11
+const I_AIMING: u64 = 12
+const I_RESTART: u64 = 13
+/// Stage to load plus one; zero keeps the current one.
+const I_LEVEL: u64 = 14
+const I_METHOD: u64 = 15
+const I_ASPECT: u64 = 16
+const I_REDUCED: u64 = 17
+pub const INPUTS: u64 = 18
+
+@export("sling_new")
+pub fn sling_new(level: u32, method: u32) -> u64 {
+    match std.hot.try_box_new(Game.new(level, method)) {
+        .Ok(handle) => handle,
+        .Err(_) => 0
+    }
+}
+
+fn controls(input: [f32]) -> Controls {
+    Controls {
+        dt: input[I_DT], px: input[I_PX], py: input[I_PY], yaw: input[I_YAW],
+        launch: input[I_LAUNCH] > 0.5, ability: input[I_ABILITY] > 0.5, cycle: input[I_CYCLE] > 0.5,
+        choose: input[I_CHOOSE].to_u64().to_u32(), orbit: input[I_ORBIT], tilt: input[I_TILT],
+        zoom: input[I_ZOOM], spawn: input[I_SPAWN] > 0.5, aiming: input[I_AIMING] > 0.5, aspect: input[I_ASPECT]
+    }
+}
+
+/// `events`: kind, strength, material and pan of each. `hud`: see the names in main.js.
+/// Returns how many events there are.
+@export("sling_frame")
+pub fn sling_frame(handle: u64, input: [f32], mut out: [f32], mut verts: [f32], mut particles: [f32], mut camera: [f32], mut counts: [u32], mut events: [f32], mut hud: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0 }
+    if input.len() < INPUTS || hud.len() < 24 || counts.len() < 8 {
+        let _ = std.hot.try_box_put<Game>(handle, g)
+        return 0
+    }
+    let level: u32 = if input[I_LEVEL] > 0.5 { input[I_LEVEL].to_u64().to_u32() - 1 } else { g.level }
+    let method = input[I_METHOD].to_u64().to_u32()
+    if level != g.level || method != g.start.method {
+        let dirty = g.dirty
+        g = Game.new(level, method)
+        g.dirty = dirty + 1
+    } else if input[I_RESTART] > 0.5 {
+        g.restart()
+    }
+    let alpha = g.frame(controls(input))
+    g.draw(alpha, input[I_ASPECT], input[I_REDUCED] > 0.5, mut out, mut verts, mut particles, mut camera, mut counts)
+
+    let count: u64 = 0
+    for i in 0..g.events.len() {
+        if (count + 1) * 4 > events.len() { break }
+        let e = g.events[i]
+        events[count * 4] = e.kind.to_f32()
+        events[count * 4 + 1] = e.strength
+        events[count * 4 + 2] = e.material.to_f32()
+        events[count * 4 + 3] = clampf((e.at.x - g.camera.x) / 20.0, -1.0, 1.0)
+        count += 1
+    }
+    g.events.clear()
+
+    let awake: u64 = 0
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.active && !b.asleep && b.mass > 0.0 { awake += 1 }
+    }
+    hud[0] = g.level.to_f32()
+    hud[1] = g.state.to_f32()
+    hud[2] = if g.level == LEVEL_FREE { -1.0 } else { g.queue.len().to_u32().to_f32() }
+    hud[3] = if g.queue.len() > 0 { g.queue[0].to_f32() } else { -1.0 }
+    hud[4] = g.left.to_f32()
+    hud[5] = g.targets.to_f32()
+    hud[6] = g.value
+    hud[7] = g.score
+    hud[8] = g.stars.to_f32()
+    hud[9] = g.world.bodies.len().to_u32().to_f32()
+    hud[10] = g.world.tet_volume.len().to_u32().to_f32()
+    hud[11] = awake.to_u32().to_f32()
+    hud[12] = if g.slow > 0.0 { 0.35 } else { 1.0 }
+    hud[13] = if g.armed && g.state == STATE_FLY { 1.0 } else { 0.0 }
+    hud[14] = g.energy
+    hud[15] = g.focus.x
+    hud[16] = g.focus.y
+    hud[17] = g.focus.z
+    hud[18] = g.reach
+    hud[19] = g.dirty.to_f32()
+    hud[20] = g.used.to_f32()
+    hud[21] = g.flying.to_f32()
+    hud[22] = g.intro
+    hud[23] = if g.world.all_finite() { 1.0 } else { 0.0 }
+    for i in 0..g.queue.len() {
+        if 24 + i < 40 && 24 + i < hud.len() { hud[24 + i] = g.queue[i].to_f32() }
+    }
+    // Where the targets that remain are, for the scripted checks.
+    let spot: u64 = 40
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if !b.active || b.kind != KIND_TARGET || spot + 3 > hud.len() { continue }
+        hud[spot] = b.p.x
+        hud[spot + 1] = b.p.y
+        hud[spot + 2] = b.p.z
+        spot += 3
+    }
+    let _ = std.hot.try_box_put<Game>(handle, g)
+    count.to_u32()
+}
+
+/// Indices of the jelly surfaces; they change only when `hud[19]` does.
+@export("sling_jelly")
+pub fn sling_jelly(handle: u64, mut indices: [u32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0 }
+    let count = g.jelly_indices(mut indices)
+    let _ = std.hot.try_box_put<Game>(handle, g)
+    count
+}
+
+/// The view of the replay: the whole stage from another side.
+@export("sling_view")
+pub fn sling_view(handle: u64, yaw: f32, pitch: f32, aspect: f32, time: f32, mut camera: [f32]) {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return }
+    let (target, distance) = fit(g.low, g.high, yaw, pitch, clampf(aspect, 0.4, 3.0))
+    view(target, yaw, pitch, distance, aspect, time, mut camera)
+    let _ = std.hot.try_box_put<Game>(handle, g)
+}
+
+/// Unit meshes; returns the number of floats written to `vertices`.
+@export("sling_meshes")
+pub fn sling_meshes(mut vertices: [f32], mut indices: [u32], mut ranges: [u32]) -> u32 {
+    build_meshes(mut vertices, mut indices, mut ranges)
+}
+
+@export("sling_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let input: [f32; 18] = [0.0; 18]
+        let small: [f32; 64] = [0.0; 64]
+        let other: [f32; 64] = [0.0; 64]
+        let third: [f32; 64] = [0.0; 64]
+        let camera: [f32; 48] = [0.0; 48]
+        let counts: [u32; 8] = [0; 8]
+        let events: [f32; 4] = [0.0; 4]
+        let hud: [f32; 40] = [0.0; 40]
+        let indices: [u32; 64] = [0; 64]
+        let ranges: [u32; 16] = [0; 16]
+        let handle = sling_new(connect, connect)
+        let n = sling_frame(handle, input, mut small, mut other, mut third, mut camera, mut counts, mut events, mut hud)
+        let m = sling_jelly(handle, mut indices)
+        sling_view(handle, 0.0, 0.0, 1.0, 0.0, mut camera)
+        return n + m + sling_meshes(mut small, mut indices, mut ranges)
+    }
+    0
+}

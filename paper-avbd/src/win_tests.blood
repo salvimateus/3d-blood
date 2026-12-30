@@ -1,0 +1,64 @@
+namespace crane
+
+/// A simple player: drives to a standing target and sweeps the ball across it.
+fn play(mut g: Game, limit: u64) -> u64 {
+    let swing: u64 = 0
+    for step in 0..limit {
+        if g.stars > 0 { return step }
+        let chassis = g.world.bodies[g.truck.chassis.to_u64()]
+        let target = v3(0.0, 0.0, 0.0)
+        let best: f32 = 1.0e9
+        for i in 0..g.world.bodies.len() {
+            let b = g.world.bodies[i]
+            if b.role != ROLE_TARGET || b.down { continue }
+            let d = b.home.sub(chassis.p).length()
+            if d < best {
+                best = d
+                target = b.home
+            }
+        }
+        let local = chassis.q.conj().rotate(target.sub(chassis.p))
+        let away = std.f32.sqrt(local.x * local.x + local.z * local.z)
+        let bearing = std.f32.atan2(local.x, local.z)
+        let c = Controls {}
+        let crossing = g.level == LEVEL_BRIDGE && chassis.p.z < 11.0
+        if crossing {
+            c.throttle = 0.6
+            c.steer = std.f32.clamp(chassis.p.x * 0.5 + std.f32.atan2(chassis.q.rotate(v3(0.0, 0.0, 1.0)).x, chassis.q.rotate(v3(0.0, 0.0, 1.0)).z) * 2.0, -1.0, 1.0)
+        } else if away > 5.2 {
+            // `steer` positive turns to the right, which is the negative bearing.
+            c.throttle = 0.7
+            c.steer = std.f32.clamp(-bearing * 1.5, -1.0, 1.0)
+            if std.f32.abs(bearing) > 1.8 {
+                c.throttle = -0.7
+                c.steer = std.f32.clamp(bearing, -1.0, 1.0)
+            }
+        } else {
+            c.brake = true
+            swing += 1
+            let aim = bearing + (if (swing / 110) % 2 == 0 { 1.3 } else { -1.3 })
+            c.yaw = std.f32.clamp(g.truck.want_yaw - aim, -1.7 * STEP, 1.7 * STEP)
+            c.pitch = std.f32.clamp(0.45 - g.truck.want_pitch, -0.015, 0.015)
+            c.reel = std.f32.clamp(3.4 - g.truck.length, -0.03, 0.03)
+            // The house of the sweep did not reach: move in.
+            if swing % 660 == 659 { c.brake = false }
+            if (swing / 330) % 3 == 2 && away > 3.0 {
+                c.brake = false
+                c.throttle = 0.4
+                c.steer = std.f32.clamp(-bearing * 1.5, -1.0, 1.0)
+            }
+        }
+        g.tick(c)
+        g.events.clear()
+    }
+    limit
+}
+
+test "each of the three stages can be won" {
+    for level in [0u32, 1u32, 2u32] {
+        let g = new_game(level, 0)
+        let steps = play(mut g, 7200)
+        dbg("level=$level won at step=$steps hits=${g.hits} fallen=${g.fallen}/${g.targets} stars=${g.stars}")
+        assert(g.stars > 0)
+    }
+}

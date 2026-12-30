@@ -1,0 +1,8 @@
+/// Elastic jellies on a dessert table: Blood owns the physics (VBD/AVBD), meshes and camera; the browser only draws.
+Package {
+    name: "jelly"
+    toolchain: "0.0.26"
+    entry: "jelly.root"
+    caps: []
+    ffi: Ffi { symbols: ["jelly_*"] }
+}
