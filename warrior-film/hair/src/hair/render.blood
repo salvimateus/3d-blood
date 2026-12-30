@@ -1,0 +1,214 @@
+/// The render strands on the CPU, for films: the same construction as web/shaders/strand.vert,
+/// from the same maps, so that an exported strand is the strand that the page draws. A change in
+/// one must be made in the other.
+namespace hair
+
+/// What the strands of one style are built from.
+pub struct Groom {
+    map_width: u64
+    map_height: u64
+    /// Curl radius, curl pitch, wave amplitude, wave length, clump, frizz, width, jitter, lock radius.
+    look: [f32; 9]
+    style: u64
+    /// x of the parting, below -1 for none.
+    parting: f32
+    /// 0 in still air to 1 in the strongest wind.
+    wind: f32 = 0.0
+}
+
+/// The integers of the shader hash.
+@overflow(wrap)
+pub fn strand_hash(n: u32) -> f32 {
+    let m: u32 = n * 374_761_393 + 668_265_263
+    let m = (m ^ (m >> 13)) * 1_274_126_177
+    let m = m ^ (m >> 16)
+    (m >> 8).to_f32() / 16_777_216.0
+}
+
+@derive(Copy)
+struct Curve {
+    p: V3
+    d: V3
+}
+
+/// Catmull-Rom spline through the particles of guide `g`, with its derivative over t.
+/// `guides` holds xyz of every particle of every guide.
+fn guide(guides: [f32], g: u64, t: f32) -> Curve {
+    let f = clamp01(t) * (POINTS - 1).to_f32()
+    let k = std.num.min(f.to_u64(), POINTS - 2)
+    let a = f - k.to_f32()
+    let at = (g * POINTS + k) * 3
+    let p1 = v3(guides[at], guides[at + 1], guides[at + 2])
+    let p2 = v3(guides[at + 3], guides[at + 4], guides[at + 5])
+    let p0 = if k > 0 { v3(guides[at - 3], guides[at - 2], guides[at - 1]) } else { p1.scale(2.0).sub(p2) }
+    let p3 = if k + 2 < POINTS { v3(guides[at + 6], guides[at + 7], guides[at + 8]) } else { p2.scale(2.0).sub(p1) }
+    let b = p2.sub(p0)
+    let c = p0.scale(2.0).sub(p1.scale(5.0)).add(p2.scale(4.0)).sub(p3)
+    let d = p1.sub(p2).scale(3.0).add(p3).sub(p0)
+    Curve {
+        p: p1.add(b.add(c.add(d.scale(a)).scale(a)).scale(0.5 * a))
+        d: b.add(c.scale(2.0).add(d.scale(3.0 * a)).scale(a)).scale(0.5 * (POINTS - 1).to_f32())
+    }
+}
+
+@inline fn guide_root(guides: [f32], g: u64) -> V3 {
+    let at = g * POINTS * 3
+    v3(guides[at], guides[at + 1], guides[at + 2])
+}
+
+/// Moves a point of a strand out of the skin to `offset`, and turns its tangent with it.
+fn lift(skin: [f32], head: Xf, c: Curve, offset: f32) -> Curve {
+    let out = c
+    for _ in 0..3 {
+        let probe = skin_probe(skin, head, out.p, offset + 0.002)
+        if !(probe.0 < offset) { break }
+        let n = probe.1
+        out = Curve { p: out.p.add(n.scale(offset - probe.0)), d: out.d.sub(n.scale(out.d.dot(n) * clamp01((offset - probe.0) / 0.0015))) }
+    }
+    out
+}
+
+/// The points of render strand `i` in world space, root first, and its radius at each point.
+/// Returns false for the strands that the page does not show (the thinning of the hairline).
+/// `roots` and `maps` are the map textures (groom.blood); `guides` is xyz per particle.
+pub fn render_strand(groom: Groom, i: u32, roots: [f32], maps: [f32], guides: [f32], head: Xf, skin: [f32], mut points: [V3], mut radius: [f32]) -> bool {
+    let (u, v) = sequence(i)
+    let width = groom.map_width
+    let height = groom.map_height
+    let gx = std.f32.clamp(u * width.to_f32() - 0.5, 0.0, width.to_f32() - 1.001)
+    let gy = std.f32.clamp(v * height.to_f32() - 0.5, 0.0, height.to_f32() - 1.001)
+    let bx = gx.to_u64()
+    let by = gy.to_u64()
+    let fx = gx - bx.to_f32()
+    let fy = gy - by.to_f32()
+    let texel = (by * width + bx) * 8
+    let next = texel + width * 8
+    let cell: [f32; 4] = [0.0; 4]
+    for c in 0..4u64 {
+        let low = std.f32.lerp(roots[texel + c], roots[texel + 8 + c], fx)
+        cell[c] = std.f32.lerp(low, std.f32.lerp(roots[next + c], roots[next + 8 + c], fx), fy)
+    }
+    let root = v3(cell[0], cell[1], cell[2])
+    let normal = v3(roots[texel + 4], roots[texel + 5], roots[texel + 6]).mix(v3(roots[next + 12], roots[next + 13], roots[next + 14]), 0.5).unit()
+    let random = strand_hash(i)
+
+    let near_x = std.f32.clamp(u * width.to_f32() + strand_hash(i.wrapping_add(11)) * 1.2 - 0.6, 0.0, width.to_f32() - 1.0).to_u64()
+    let near_y = std.f32.clamp(v * height.to_f32() + strand_hash(i.wrapping_add(23)) * 1.2 - 0.6, 0.0, height.to_f32() - 1.0).to_u64()
+    if groom.parting > -1.0 && root.y > 0.045 && root.z > -0.028 {
+        let side: f32 = if root.x >= groom.parting { 1.0 } else { -1.0 }
+        let gap = 0.0005 + 0.0016 * strand_hash(i.wrapping_add(61))
+        if std.f32.abs(root.x - groom.parting) < gap { root = v3(groom.parting + side * gap, root.y, root.z) }
+        for k in 0..9u64 {
+            let step: i64 = if k % 2 == 0 { (k / 2).to_i64() } else { 0 - ((k + 1) / 2).to_i64() }
+            let x = std.num.clamp(near_x.to_i64() + step, 0, width.to_i64() - 1).to_u64()
+            if side * (roots[(near_y * width + x) * 8] - groom.parting) > 0.0 {
+                near_x = x
+                break
+            }
+        }
+    }
+
+    let edge = 1.0 - smooth(0.010, 0.085, v)
+    let baby = strand_hash(i.wrapping_add(71)) < 0.38 * edge
+    let first = bx * 8
+    let above = (9 * width + bx) * 8
+    let downward = v3(roots[first] - roots[above], roots[first + 1] - roots[above + 1] - 0.00001, roots[first + 2] - roots[above + 2]).unit()
+    let wander = strand_hash(i.wrapping_add(73))
+    root = root.add(downward.scale(if baby { 0.0065 * wander * wander } else { edge * 0.0030 * (wander - 0.45) }))
+    if !baby && strand_hash(i.wrapping_add(77)) > 0.55 + 0.45 * smooth(0.0, 0.030, v) { return false }
+
+    let world_root = head.point(root)
+    let world_normal = head.turn(normal)
+    let jitter = strand_hash(i.wrapping_add(41))
+    let scale = if baby { 0.035 + 0.075 * strand_hash(i.wrapping_add(79)) } else { cell[3] * (1.0 - groom.look[7] * jitter * jitter * 1.6) }
+    let spread = v3(strand_hash(i.wrapping_add(3)) - 0.5, strand_hash(i.wrapping_add(5)) - 0.5, strand_hash(i.wrapping_add(9)) - 0.5)
+    let layer_share: f32 = if baby { 0.12 } else { 1.0 }
+
+    let map = (groom.style * width * height + near_y * width + near_x) * 8
+    let ids: [u64; 4] = [maps[map].to_u64(), maps[map + 1].to_u64(), maps[map + 2].to_u64(), maps[map + 3].to_u64()]
+    let lock = ids[3]
+    let lock32 = lock.to_u32()
+    for j in 0..points.len() {
+        let along = j.to_f32() / (points.len() - 1).to_f32()
+        let t = along * scale
+        let p = world_root
+        let d = v3(0.0, 0.0, 0.0)
+        for n in 0..3u64 {
+            let weight = maps[map + 4 + n]
+            let c = guide(guides, ids[n], t)
+            p = p.add(c.p.sub(guide_root(guides, ids[n])).scale(weight))
+            d = d.add(c.d.scale(weight))
+        }
+        // Clumping around the guide of the lock.
+        let g = guide(guides, lock, t)
+        let k = groom.look[4] * smooth(0.0, 0.6, t)
+        k += (1.0 - k) * 0.6 * groom.look[4] * smooth(0.65, 1.0, t)
+        k += (1.0 - k) * 0.22 * groom.wind * smooth(0.05, 0.4, t)
+        let apart = smooth(0.045, 0.095, p.sub(g.p).length()) * smooth(0.03, 0.15, t)
+        k = std.f32.lerp(k, 1.0, apart)
+        // Strands bunch in a few wisps inside each lock, which read as single streaks.
+        let wisp = lock32.wrapping_mul(11).wrapping_add((strand_hash(i.wrapping_add(83)) * 7.0).to_u32())
+        let bunch = v3(strand_hash(wisp.wrapping_add(101)) - 0.5, strand_hash(wisp.wrapping_add(103)) - 0.5, strand_hash(wisp.wrapping_add(107)) - 0.5)
+        let offset = bunch.scale(1.0).add(spread.scale(0.16)).scale(groom.look[8] * (1.0 - 0.45 * smooth(0.55, 1.0, t)))
+        p = p.mix(g.p.add(offset), k)
+        d = d.mix(g.d, k)
+
+        let len = std.f32.max(d.length(), 0.0001)
+        let tangent = d.scale(1.0 / len)
+        let across = world_normal.sub(tangent.scale(world_normal.dot(tangent)))
+        if across.dot(across) < 0.0001 { across = tangent.cross(head.cx) }
+        let across = across.unit()
+        let binormal = tangent.cross(across)
+        // Blown guides crumple and part ways. The wave then runs on the true length of the guide,
+        // and fades where the guide is compressed, or it would wind into balls.
+        let blown = std.f32.min(2.0 * groom.wind, 1.0)
+        let open: f32 = 1.0
+        if blown > 0.0 {
+            let second = (lock * POINTS + 1) * 3
+            let whole = v3(guides[second], guides[second + 1], guides[second + 2]).sub(guide_root(guides, lock)).length() * (POINTS - 1).to_f32()
+            let low = std.f32.max(t - 0.14, 0.0)
+            let high = std.f32.min(t + 0.14, 1.0)
+            let taut = guide(guides, lock, high).p.sub(guide(guides, lock, low).p).length() / std.f32.max(whole * (high - low), 0.0001)
+            open = std.f32.lerp(1.0, smooth(0.60, 0.92, taut), blown)
+            len = std.f32.lerp(len, whole, blown)
+        }
+        // Tension draws the waves out.
+        let stretch = 1.0 + 0.3 * groom.wind
+        let arc = t * len
+        let ramp = smooth(0.03, 0.28, along)
+        let phase = strand_hash(lock32) * std.f32.TAU + (random - 0.5) * 0.55
+        if groom.look[0] > 0.0 {
+            let pitch = groom.look[1] * stretch
+            let turn = arc / pitch * std.f32.TAU + phase
+            let curl = groom.look[0] * ramp * (0.75 + 0.5 * strand_hash(lock32.wrapping_add(7))) * std.f32.lerp(0.45, 1.0, open)
+            p = p.add(across.scale(std.f32.cos(turn)).add(binormal.scale(std.f32.sin(turn))).scale(curl))
+            d = d.add(binormal.scale(std.f32.cos(turn)).sub(across.scale(std.f32.sin(turn))).scale(curl * len * std.f32.TAU / pitch))
+        }
+        if groom.look[2] > 0.0 {
+            let q = head.local(p)
+            let outward = v3(q.x, 0.0, q.z + 0.012).unit()
+            let bend = head.turn(outward.scale(0.62).add(v3(0.0, 1.0, 0.0).cross(outward).scale(0.78)).unit())
+            let wavelength = groom.look[3] * stretch
+            let turn = (arc - root.y) / wavelength * std.f32.TAU + 0.8 * std.f32.sin(2.0 * std.f32.atan2(root.x, root.z + 0.01)) + (strand_hash(lock32.wrapping_add(3)) - 0.5) * 0.35
+            let amplitude = groom.look[2] * smooth(0.10, 0.45, along) * (0.92 + 0.16 * strand_hash(lock32.wrapping_add(5))) * std.f32.lerp(0.25, 1.0, open) * (1.0 - 0.1 * groom.wind)
+            p = p.add(bend.scale(amplitude * std.f32.sin(turn)))
+            d = d.add(bend.scale(amplitude * len * std.f32.TAU / wavelength * std.f32.cos(turn)))
+        }
+        let stray = random > 0.972
+        let loose: f32 = if stray { 9.0 } else { 1.0 }
+        let amount = groom.look[5] * loose * along * std.f32.lerp(0.25, 1.0, open)
+        p = p.add(v3(std.f32.sin(arc * 61.0 + spread.x * 40.0), std.f32.sin(arc * 53.0 + spread.y * 40.0), std.f32.sin(arc * 47.0 + spread.z * 40.0)).scale(amount))
+        let flutter = v3(std.f32.sin(along * 9.0 + random * 40.0), std.f32.sin(along * 11.0 + random * 70.0), std.f32.sin(along * 7.0 + random * 90.0))
+        // Only the stray strands leave their wisp: they are the fine lines against the sun.
+        let away: f32 = if stray { 0.052 } else { 0.0018 }
+        p = p.add(spread.scale(away).add(flutter.scale((if stray { 0.009 } else { 0.0006 }) * open)).scale(groom.wind * along))
+        if baby { p = p.add(head.turn(spread.scale(0.011 * along))) }
+        let layer = layer_share * (0.0040 * strand_hash(lock32.wrapping_add(9)) + 0.0012 * random)
+        // The locks stand off the skull over the first half: the volume of long hair.
+        let body = layer_share * (0.007 + 0.024 * strand_hash(lock32.wrapping_add(13))) * smooth(0.02, 0.20, along)
+        let lifted = lift(skin, head, Curve { p, d }, smooth(0.0, 0.05, along) * (0.0007 + layer) + body * (0.6 + 0.4 * random))
+        points[j] = lifted.p
+        radius[j] = 0.5 * groom.look[6] * (1.0 - 0.70 * along * along * along) * (0.75 + 0.5 * random) * (if baby { 0.5 } else if stray { 1.25 } else { 1.0 })
+    }
+    true
+}

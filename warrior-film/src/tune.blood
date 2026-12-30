@@ -1,0 +1,61 @@
+/// Every visual parameter lives here. Lengths are in decimetres.
+namespace sword
+
+// Blade.
+pub const BLADE_LENGTH: f32 = 7.8
+pub const BLADE_HALF_WIDTH: f32 = 0.25
+/// Half width where the point begins, and the fraction of the length where that happens.
+pub const POINT_HALF_WIDTH: f32 = 0.158
+pub const POINT_START: f32 = 0.8
+/// Half thickness at the guard and near the point (distal taper).
+pub const BASE_HALF_THICKNESS: f32 = 0.029
+pub const TIP_HALF_THICKNESS: f32 = 0.014
+/// Fraction of the blade length that carries the fuller.
+pub const FULLER_END: f32 = 0.667
+pub const FULLER_HALF_WIDTH: f32 = 0.085
+/// Depth of the fuller, relative to the half thickness.
+pub const FULLER_DEPTH: f32 = 0.62
+pub const MIDRIB_HEIGHT: f32 = 0.22
+pub const EDGE_BEVEL: f32 = 0.034
+
+// Hilt.
+pub const GUARD_HALF_LENGTH: f32 = 0.98
+pub const GUARD_HEIGHT: f32 = 0.115
+/// How far the arm ends bend towards the point.
+pub const GUARD_DROOP: f32 = 0.085
+pub const GRIP_LENGTH: f32 = 1.0
+pub const GRIP_HALF_WIDTH: f32 = 0.158
+pub const GRIP_HALF_DEPTH: f32 = 0.112
+pub const WRAP_PITCH: f32 = 0.165
+pub const POMMEL_RADIUS: f32 = 0.272
+
+// Scene.
+/// The point, at y = 0, sits this deep in a crack of the stone.
+pub const FLOOR_Y: f32 = 0.2
+pub const FLOOR_RADIUS: f32 = 13.0
+/// Lean of the sword, in radians, with the point as the pivot.
+pub const TILT: f32 = 0.12
+
+// Camera.
+pub const FIELD_OF_VIEW: f32 = 0.48
+/// The page opens on the flat of the blade.
+pub const START_YAW: f32 = 0.4
+pub const START_PITCH: f32 = 0.09
+pub const ORBIT_SPEED: f32 = 0.16
+/// How many times faster the orbit passes the edge of the blade.
+pub const EDGE_HASTE: f32 = 5.0
+pub const IDLE_SECONDS: f32 = 3.0
+pub const ZOOM_MIN: f32 = 0.1
+pub const ZOOM_MAX: f32 = 1.35
+
+// Light. The studio turns slowly to and fro: angle in radians and angular rate.
+pub const SWEEP_ANGLE: f32 = 0.42
+pub const SWEEP_RATE: f32 = 0.33
+pub const EXPOSURE: f32 = 1.0
+
+// Colors, linear.
+pub const STEEL: (f32, f32, f32) = (0.56, 0.565, 0.57)
+pub const PATINA: (f32, f32, f32) = (0.2, 0.17, 0.135)
+pub const RUST: (f32, f32, f32) = (0.07, 0.027, 0.012)
+pub const LEATHER: (f32, f32, f32) = (0.042, 0.02, 0.01)
+pub const STONE: (f32, f32, f32) = (0.052, 0.05, 0.048)

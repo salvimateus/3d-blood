@@ -1,0 +1,178 @@
+/// Cross-guard, leather grip, wheel pommel, the peened tang end and the stone floor.
+namespace sword
+
+const TAU: f32 = 6.2831853
+
+// ---- guard ----
+
+/// Depth, from 0 to 1, of the hammer blows around a point of the guard. `around` counts cells
+/// of the circumference and wraps every `GUARD_CELLS`.
+@overflow(wrap)
+fn hammer(along: f32, around: f32) -> f32 {
+    let i = std.f32.floor(along)
+    let j = std.f32.floor(around)
+    // Blows are added and then saturated, so that no crease forms where two of them meet.
+    let total: f32 = 0.0
+    for dx in 0..3 {
+        for dy in 0..3 {
+            let ci = i + dx.to_f32() - 1.0
+            let cj = j + dy.to_f32() - 1.0
+            let a = (ci.to_i32() + 512).to_u32()
+            let b = ((cj.to_i32() + GUARD_CELLS).to_u32()) % GUARD_CELLS.to_u32()
+            let px = ci + hash3(a, b, 1) - along
+            let py = cj + hash3(a, b, 2) - around
+            let fall = clamp01(1.0 - (px * px + py * py) / 0.9)
+            let strength = smooth(0.25, 1.0, hash3(a, b, 3))
+            total += fall * fall * fall * strength * 1.6
+        }
+    }
+    total / (1.0 + total * 0.6)
+}
+
+const GUARD_CELLS: i32 = 5
+
+/// One forged bar with a rounded, squarish section: it swells around the tang,
+/// tapers along the arms, flares a little and closes at each end.
+fn guard_sample(u: f32, v: f32) -> Sample {
+    // Stations crowd towards the ends, where the bar closes.
+    let side = std.f32.sin((v - 0.5) * 3.14159265)
+    let x = (side * 0.6 + (v - 0.5) * 0.8) * GUARD_HALF_LENGTH
+    let r = clamp01(std.f32.abs(x) / GUARD_HALF_LENGTH)
+    let block = std.f32.exp(0.0 - (r / 0.19) * (r / 0.19))
+    let flare = smooth(0.74, 0.95, r)
+    let tip = clamp01((r - 0.945) / 0.055)
+    let shut = std.f32.sqrt(clamp01(1.0 - tip * tip))
+    let hy = (std.f32.lerp(GUARD_HEIGHT * 0.5, GUARD_HEIGHT * 0.33, r) + block * 0.012 + flare * 0.012) * shut
+    let hz = (std.f32.lerp(0.066, 0.038, r) + block * 0.028 + flare * 0.02) * shut
+    let angle = u * TAU
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    let norm = std.f32.sqrt(std.f32.sqrt(c * c * c * c + s * s * s * s))
+    let dent = hammer(x / 0.12, u * GUARD_CELLS.to_f32()) * (1.0 - tip)
+    let depth = dent * 0.0048 * shut
+    let qy = c / norm * std.f32.max(hy - depth, 0.0)
+    let qz = s / norm * std.f32.max(hz - depth, 0.0)
+    let y = BLADE_LENGTH + GUARD_HEIGHT * 0.5 - GUARD_DROOP * r * r * r + qy
+    // Near an end the surface faces along the bar.
+    let outward: f32 = if x < 0.0 { 0.0 - 4.0 * tip } else { 4.0 * tip }
+    Sample { p: v3(x, y, qz), out: v3(outward, c, s), a: r, b: u, c: dent, d: flare }
+}
+
+// ---- grip ----
+
+fn ring(t: f32, at: f32, width: f32) -> f32 {
+    let x = (t - at) / width
+    if std.f32.abs(x) >= 1.0 { 0.0 } else { (1.0 - x * x) * (1.0 - x * x) }
+}
+
+fn grip_sample(u: f32, v: f32) -> Sample {
+    let angle = u * TAU
+    let t = v
+    let y = BLADE_LENGTH + GUARD_HEIGHT - 0.01 + t * (GRIP_LENGTH + 0.02)
+    // Narrower towards the pommel, with a gentle swell near the guard.
+    let swell = std.f32.lerp(1.0, 0.83, t) + 0.045 * std.f32.sin(t * 3.14159)
+    let along = t * GRIP_LENGTH / WRAP_PITCH + u
+    let turn = along - std.f32.floor(along)
+    // The leather strip rises to its overlapping edge and drops over the turn below.
+    let lap = if turn < 0.86 { smooth(0.0, 0.86, turn) } else { 1.0 - smooth(0.86, 1.0, turn) }
+    let risers = ring(t, 0.04, 0.03) + ring(t, 0.105, 0.028) + ring(t, 0.55, 0.033) + ring(t, 0.895, 0.028) + ring(t, 0.96, 0.03)
+    let relief = 0.0085 * (lap - 0.5) + 0.012 * risers
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    // Superellipse: flatter faces than an ellipse.
+    let norm = std.f32.sqrt(std.f32.sqrt(c * c * c * c * 0.45 + s * s * s * s * 0.45 + 0.55 * (c * c + s * s)))
+    let x = c / norm * (GRIP_HALF_WIDTH * swell + relief)
+    let z = s / norm * (GRIP_HALF_DEPTH * swell + relief)
+    // The palm and the fingers polish the middle, mostly on the broad faces and the risers.
+    let worn = clamp01(ring(t, 0.42, 0.46) * (0.55 + 0.45 * std.f32.abs(s)) + risers * 0.35)
+    // `along` stays continuous over each triangle; the shader takes its fraction.
+    Sample { p: v3(x, y, z), out: v3(c, 0.0, s), a: t, b: along, c: clamp01(risers), d: worn }
+}
+
+// ---- pommel ----
+
+/// Revolves the segment (r0, h0) to (r1, h1) around the z axis of the wheel.
+fn wheel_sample(center: f32, r0: f32, h0: f32, r1: f32, h1: f32, u: f32, v: f32) -> Sample {
+    let angle = u * TAU
+    let r = std.f32.lerp(r0, r1, v)
+    let z = std.f32.lerp(h0, h1, v)
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    Sample {
+        p: v3(c * r, center + s * r, z),
+        // Outward for a profile that runs from the front centre to the back centre.
+        out: v3(c * (h0 - h1), s * (h0 - h1), r1 - r0),
+        a: r,
+        b: u,
+        c: smooth(0.015, 0.0, std.f32.abs(r - 0.13)),
+        d: 0.0
+    }
+}
+
+fn wheel(mut cur: Cursor, mut verts: [f32], mut indices: [u32], center: f32, r0: f32, h0: f32, r1: f32, h1: f32) {
+    patch(mut cur, mut verts, mut indices, MAT_FORGED, 128, 3) { (u: f32, v: f32) -> Sample =>
+        wheel_sample(center, r0, h0, r1, h1, u, v)
+    }
+}
+
+/// Revolves a segment around the y axis: the washer and the hammered end of the tang.
+fn peen_sample(base: f32, r0: f32, h0: f32, r1: f32, h1: f32, u: f32, v: f32) -> Sample {
+    let angle = u * TAU
+    let r = std.f32.lerp(r0, r1, v)
+    let h = std.f32.lerp(h0, h1, v)
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    // Hammer blows leave the end slightly out of round.
+    let dented = r * (1.0 + 0.07 * std.f32.sin(angle * 3.0 + 1.3) + 0.04 * std.f32.sin(angle * 5.0))
+    Sample {
+        p: v3(c * dented, base + h, s * dented * 0.9),
+        out: v3(c * (h1 - h0), r0 - r1, s * (h1 - h0)),
+        a: r,
+        b: u,
+        c: smooth(0.012, 0.0, h),
+        d: 0.0
+    }
+}
+
+fn peen(mut cur: Cursor, mut verts: [f32], mut indices: [u32], base: f32, r0: f32, h0: f32, r1: f32, h1: f32) {
+    patch(mut cur, mut verts, mut indices, MAT_FORGED, 48, 2) { (u: f32, v: f32) -> Sample =>
+        peen_sample(base, r0, h0, r1, h1, u, v)
+    }
+}
+
+pub fn build_hilt(mut cur: Cursor, mut verts: [f32], mut indices: [u32]) {
+    patch(mut cur, mut verts, mut indices, MAT_GUARD, 96, 380) { (u: f32, v: f32) -> Sample => guard_sample(u, v) }
+
+    patch(mut cur, mut verts, mut indices, MAT_LEATHER, 120, 300) { (u: f32, v: f32) -> Sample => grip_sample(u, v) }
+
+    let center = BLADE_LENGTH + GUARD_HEIGHT + GRIP_LENGTH + POMMEL_RADIUS - 0.018
+    let r = POMMEL_RADIUS
+    // Front: raised boss, flat ring, broad bevel; then the rim and the same on the back.
+    wheel(mut cur, mut verts, mut indices, center, 0.0, 0.142, 0.103, 0.136)
+    wheel(mut cur, mut verts, mut indices, center, 0.103, 0.136, 0.12, 0.11)
+    wheel(mut cur, mut verts, mut indices, center, 0.12, 0.11, r * 0.67, 0.11)
+    wheel(mut cur, mut verts, mut indices, center, r * 0.67, 0.11, r - 0.012, 0.062)
+    wheel(mut cur, mut verts, mut indices, center, r - 0.012, 0.062, r, 0.048)
+    wheel(mut cur, mut verts, mut indices, center, r, 0.048, r, -0.048)
+    wheel(mut cur, mut verts, mut indices, center, r, -0.048, r - 0.012, -0.062)
+    wheel(mut cur, mut verts, mut indices, center, r - 0.012, -0.062, r * 0.67, -0.11)
+    wheel(mut cur, mut verts, mut indices, center, r * 0.67, -0.11, 0.12, -0.11)
+    wheel(mut cur, mut verts, mut indices, center, 0.12, -0.11, 0.103, -0.136)
+    wheel(mut cur, mut verts, mut indices, center, 0.103, -0.136, 0.0, -0.142)
+
+    let top = center + r - 0.008
+    peen(mut cur, mut verts, mut indices, top, 0.088, 0.0, 0.074, 0.028)
+    peen(mut cur, mut verts, mut indices, top, 0.074, 0.028, 0.044, 0.032)
+    peen(mut cur, mut verts, mut indices, top, 0.044, 0.032, 0.033, 0.062)
+    peen(mut cur, mut verts, mut indices, top, 0.033, 0.062, 0.0, 0.074)
+}
+
+pub fn build_floor(mut cur: Cursor, mut verts: [f32], mut indices: [u32]) {
+    patch(mut cur, mut verts, mut indices, MAT_STONE, 96, 12) { (u: f32, v: f32) -> Sample =>
+        Sample {
+            p: v3(std.f32.cos(u * TAU) * v * FLOOR_RADIUS, FLOOR_Y, std.f32.sin(u * TAU) * v * FLOOR_RADIUS),
+            out: v3(0.0, 1.0, 0.0),
+            a: v
+        }
+    }
+}

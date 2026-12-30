@@ -1,0 +1,7 @@
+/// Warrior on a cliff: geometry, simple cape drape and motion for the Cycles render.
+Package {
+    name: "warrior"
+    toolchain: "0.0.26"
+    entry: "warrior.main"
+    caps: [.Fs, .Env, .Stdio, .Scheduler]
+}

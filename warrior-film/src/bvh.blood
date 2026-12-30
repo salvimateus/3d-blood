@@ -1,0 +1,112 @@
+namespace cloth
+
+@derive(Copy)
+pub struct Box3 {
+    lo: V3
+    hi: V3
+}
+
+@inline pub fn box_empty() -> Box3 { Box3 { lo: v3(1.0e30, 1.0e30, 1.0e30), hi: v3(-1.0e30, -1.0e30, -1.0e30) } }
+@inline pub fn Box3.grow(b: Box3, p: V3) -> Box3 { Box3 { lo: b.lo.min(p), hi: b.hi.max(p) } }
+@inline pub fn Box3.union(a: Box3, b: Box3) -> Box3 { Box3 { lo: a.lo.min(b.lo), hi: a.hi.max(b.hi) } }
+@inline pub fn Box3.inflate(b: Box3, r: f64) -> Box3 { Box3 { lo: b.lo.sub(v3(r, r, r)), hi: b.hi.add(v3(r, r, r)) } }
+@inline pub fn Box3.overlaps(a: Box3, b: Box3) -> bool {
+    a.lo.x <= b.hi.x && a.hi.x >= b.lo.x && a.lo.y <= b.hi.y && a.hi.y >= b.lo.y && a.lo.z <= b.hi.z && a.hi.z >= b.lo.z
+}
+
+/// `count > 0` marks a leaf over `order[start..start + count]`; an inner node has children `start` and `start + 1`.
+@derive(Copy)
+pub struct Node {
+    start: u32 = 0
+    count: u32 = 0
+}
+
+pub struct Bvh {
+    nodes: Vec<Node>
+    boxes: Vec<Box3>
+    order: Vec<u32>
+}
+
+pub fn Box3.axis(b: Box3) -> u64 {
+    let d = b.hi.sub(b.lo)
+    if d.x >= d.y && d.x >= d.z { 0 } else if d.y >= d.z { 1 } else { 2 }
+}
+
+@inline pub fn V3.get(v: V3, axis: u64) -> f64 { if axis == 0 { v.x } else if axis == 1 { v.y } else { v.z } }
+
+/// Builds the topology by median split of the given boxes.
+pub fn Bvh.build(prims: [Box3]) -> Bvh {
+    let order: Vec<u32> = []
+    for i in 0..prims.len() { order.push(i.to_u32()) }
+    let nodes: Vec<Node> = [Node { start: 0, count: prims.len().to_u32() }]
+    let work: Vec<u32> = [0]
+    let keys: Vec<(f64, u32)> = []
+    while work.len() > 0 {
+        let at = work[work.len() - 1].to_u64()
+        work.truncate(work.len() - 1)
+        let start = nodes[at].start.to_u64()
+        let count = nodes[at].count.to_u64()
+        if count <= 4 { continue }
+        let bounds = box_empty()
+        for k in start..start + count {
+            let p = prims[order[k].to_u64()]
+            bounds = bounds.grow(p.lo.add(p.hi).scale(0.5))
+        }
+        let axis = bounds.axis()
+        keys.clear()
+        for k in start..start + count {
+            let p = prims[order[k].to_u64()]
+            keys.push((p.lo.get(axis) + p.hi.get(axis), order[k]))
+        }
+        keys.sort_by { (a: (f64, u32), b: (f64, u32)) -> Ordering =>
+            if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) }
+        }
+        for k in 0..count { order[start + k] = keys[k].1 }
+        let half = count / 2
+        let child = nodes.len()
+        nodes[at] = Node { start: child.to_u32(), count: 0 }
+        nodes.push(Node { start: start.to_u32(), count: half.to_u32() })
+        nodes.push(Node { start: (start + half).to_u32(), count: (count - half).to_u32() })
+        work.push(child.to_u32())
+        work.push((child + 1).to_u32())
+    }
+    let boxes: Vec<Box3> = Vec.filled(nodes.len(), box_empty())
+    let out = Bvh { nodes, boxes, order }
+    out.refit(prims)
+    out
+}
+
+/// Updates the bounds for moved primitives. Children have larger indices than their parent.
+pub fn Bvh.refit(mut t: Bvh, prims: [Box3]) {
+    let n = t.nodes.len()
+    for r in 0..n {
+        let at = n - 1 - r
+        let node = t.nodes[at]
+        let b = box_empty()
+        if node.count > 0 {
+            for k in node.start..node.start + node.count { b = b.union(prims[t.order[k.to_u64()].to_u64()]) }
+        } else {
+            b = t.boxes[node.start.to_u64()].union(t.boxes[node.start.to_u64() + 1])
+        }
+        t.boxes[at] = b
+    }
+}
+
+/// Appends to `out` the primitives of every leaf whose bounds overlap `q`.
+pub fn Bvh.query(t: Bvh, q: Box3, mut out: Vec<u32>) {
+    let stack: [u32; 64] = [0; 64]
+    let top: u64 = 1
+    while top > 0 {
+        top -= 1
+        let at = stack[top].to_u64()
+        if !q.overlaps(t.boxes[at]) { continue }
+        let node = t.nodes[at]
+        if node.count > 0 {
+            for k in node.start..node.start + node.count { out.push(t.order[k.to_u64()]) }
+        } else {
+            stack[top] = node.start
+            stack[top + 1] = node.start + 1
+            top += 2
+        }
+    }
+}

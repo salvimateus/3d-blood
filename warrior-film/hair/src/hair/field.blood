@@ -1,0 +1,136 @@
+/// Signed distance fields of a character's skin, sampled once on grids.
+///
+/// A buffer holds the number of fields, then each field: origin (3), cell, size (3), frame, and its
+/// values, x fastest. Frame 0 moves with the head, frame 1 with the body.
+namespace hair
+
+pub const FIELD_HEADER: u64 = 8
+
+/// Where field `i` starts in the buffer.
+pub fn field_at(fields: [f32], i: u64) -> u64 {
+    let at: u64 = 1
+    for _ in 0..i { at += FIELD_HEADER + fields[at + 4].to_u64() * fields[at + 5].to_u64() * fields[at + 6].to_u64() }
+    at
+}
+
+/// Distance and outward normal at `p`, in the space of the field. Outside the grid, or farther
+/// than `reach` from the skin, the distance is 1 and there is no normal.
+pub fn field_probe(fields: [f32], at: u64, p: V3, reach: f32) -> (f32, V3) {
+    let cell = fields[at + 3]
+    let gx = (p.x - fields[at]) / cell
+    let gy = (p.y - fields[at + 1]) / cell
+    let gz = (p.z - fields[at + 2]) / cell
+    let nx = fields[at + 4].to_u64()
+    let ny = fields[at + 5].to_u64()
+    let nz = fields[at + 6].to_u64()
+    // Also refuses NaN.
+    if !(gx >= 0.0 && gy >= 0.0 && gz >= 0.0 && gx < (nx - 1).to_f32() && gy < (ny - 1).to_f32() && gz < (nz - 1).to_f32()) { return (1.0, v3(0.0, 1.0, 0.0)) }
+    let ix = gx.to_u64()
+    let iy = gy.to_u64()
+    let iz = gz.to_u64()
+    let fx = gx - ix.to_f32()
+    let fy = gy - iy.to_f32()
+    let fz = gz - iz.to_f32()
+    let base = at + FIELD_HEADER + (iz * ny + iy) * nx + ix
+    // One sample settles most particles: a cell is at most 1.8 cells wide across.
+    if fields[base] > reach + cell * 1.8 { return (1.0, v3(0.0, 1.0, 0.0)) }
+    let a = fields[base]
+    let b = fields[base + 1]
+    let c = fields[base + nx]
+    let d = fields[base + nx + 1]
+    let e = fields[base + nx * ny]
+    let f = fields[base + nx * ny + 1]
+    let g = fields[base + nx * ny + nx]
+    let h = fields[base + nx * ny + nx + 1]
+    let low = std.f32.lerp(std.f32.lerp(a, b, fx), std.f32.lerp(c, d, fx), fy)
+    let high = std.f32.lerp(std.f32.lerp(e, f, fx), std.f32.lerp(g, h, fx), fy)
+    let slope = v3(
+        std.f32.lerp(std.f32.lerp(b - a, d - c, fy), std.f32.lerp(f - e, h - g, fy), fz),
+        std.f32.lerp(std.f32.lerp(c - a, d - b, fx), std.f32.lerp(g - e, h - f, fx), fz),
+        high - low
+    )
+    (std.f32.lerp(low, high, fz), slope.unit())
+}
+
+/// The distance to the nearest skin from `p`, in world space, and the normal and frame there.
+pub fn skin_probe(fields: [f32], head: Xf, p: V3, reach: f32) -> (f32, V3, bool) {
+    let best: f32 = 1.0
+    let normal = v3(0.0, 1.0, 0.0)
+    let on_head = false
+    let at: u64 = 1
+    for _ in 0..fields[0].to_u64() {
+        let rides = fields[at + 7] < 0.5
+        let probe = field_probe(fields, at, if rides { head.local(p) } else { p }, reach)
+        if probe.0 < best {
+            best = probe.0
+            normal = if rides { head.turn(probe.1) } else { probe.1 }
+            on_head = rides
+        }
+        at += FIELD_HEADER + fields[at + 4].to_u64() * fields[at + 5].to_u64() * fields[at + 6].to_u64()
+    }
+    (best, normal, on_head)
+}
+
+/// Keeps four particles `margin` away from the skin, with Coulomb friction relative to the moving
+/// surface. Says whether any of them touched.
+pub fn collide_skin(fields: [f32], head: Xf, head_before: Xf, h: f32, margin: W, friction: f32, mut p: W3, mut vel: W3) -> bool {
+    let px = lanes(p.x)
+    let py = lanes(p.y)
+    let pz = lanes(p.z)
+    let vx = lanes(vel.x)
+    let vy = lanes(vel.y)
+    let vz = lanes(vel.z)
+    let room = lanes(margin)
+    let touched = false
+    for i in 0..4u64 {
+        let point = v3(px[i], py[i], pz[i])
+        let skin = skin_probe(fields, head, point, room[i])
+        if !(skin.0 < room[i]) { continue }
+        touched = true
+        let n = skin.1
+        let moving = if skin.2 { point.sub(head_before.point(head.local(point))).scale(1.0 / h) } else { v3(0.0, 0.0, 0.0) }
+        let rel = v3(vx[i], vy[i], vz[i]).sub(moving)
+        let vn = rel.dot(n)
+        let tangent = rel.sub(n.scale(vn))
+        let slide = std.f32.max(0.0, 1.0 - friction * std.f32.max(0.0, 0.0 - vn) / std.f32.max(tangent.length(), 0.000000001))
+        let after = moving.add(n.scale(std.f32.max(vn, 0.0))).add(tangent.scale(slide))
+        let out = point.add(n.scale(room[i] - skin.0))
+        px[i] = out.x
+        py[i] = out.y
+        pz[i] = out.z
+        vx[i] = after.x
+        vy[i] = after.y
+        vz[i] = after.z
+    }
+    if touched {
+        p = w3(w4(px[0], px[1], px[2], px[3]), w4(py[0], py[1], py[2], py[3]), w4(pz[0], pz[1], pz[2], pz[3]))
+        vel = w3(w4(vx[0], vx[1], vx[2], vx[3]), w4(vy[0], vy[1], vy[2], vy[3]), w4(vz[0], vz[1], vz[2], vz[3]))
+    }
+    touched
+}
+
+/// A segment can cut through the skin with both ends outside: its middle pushes the free end out.
+pub fn clear_segment(fields: [f32], head: Xf, parent: W3, margin: W, mut p: W3) {
+    let ax = lanes(parent.x)
+    let ay = lanes(parent.y)
+    let az = lanes(parent.z)
+    let px = lanes(p.x)
+    let py = lanes(p.y)
+    let pz = lanes(p.z)
+    let room = lanes(margin)
+    let touched = false
+    for i in 0..4u64 {
+        let point = v3(px[i], py[i], pz[i])
+        let middle = point.add(v3(ax[i], ay[i], az[i])).scale(0.5)
+        let want: f32 = 0.0
+        let skin = skin_probe(fields, head, middle, want)
+        if !(skin.0 < want) { continue }
+        touched = true
+        // A small push each step: a large one would come back as speed through the length limit.
+        let out = point.add(skin.1.scale(std.f32.min((want - skin.0) * 2.0, 0.003)))
+        px[i] = out.x
+        py[i] = out.y
+        pz[i] = out.z
+    }
+    if touched { p = w3(w4(px[0], px[1], px[2], px[3]), w4(py[0], py[1], py[2], py[3]), w4(pz[0], pz[1], pz[2], pz[3])) }
+}

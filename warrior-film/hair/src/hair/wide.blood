@@ -1,0 +1,152 @@
+/// Four strands at once: one SIMD lane per strand.
+namespace hair
+
+@derive(Copy)
+pub struct W { raw: simd<f32, 4> }
+
+@inline(always) pub fn w(x: f32) -> W { W { raw: std.simd.f32x4.splat(x) } }
+@inline(always) pub fn w4(a: f32, b: f32, c: f32, d: f32) -> W { W { raw: std.simd.f32x4.from_array([a, b, c, d]) } }
+@inline(always) pub fn lanes(a: W) -> [f32; 4] { std.simd.f32x4.to_array(a.raw) }
+@inline(always) pub fn add(a: W, b: W) -> W { W { raw: std.simd.f32x4.add(a.raw, b.raw) } }
+@inline(always) pub fn sub(a: W, b: W) -> W { W { raw: std.simd.f32x4.sub(a.raw, b.raw) } }
+@inline(always) pub fn mul(a: W, b: W) -> W { W { raw: std.simd.f32x4.mul(a.raw, b.raw) } }
+@inline(always) pub fn div(a: W, b: W) -> W { W { raw: std.simd.f32x4.div(a.raw, b.raw) } }
+@inline(always) pub fn lo(a: W, b: W) -> W { W { raw: std.simd.f32x4.min(a.raw, b.raw) } }
+@inline(always) pub fn hi(a: W, b: W) -> W { W { raw: std.simd.f32x4.max(a.raw, b.raw) } }
+@inline(always) pub fn root2(a: W) -> W { W { raw: std.simd.f32x4.sqrt(a.raw) } }
+@inline(always) pub fn smallest(a: W) -> f32 { std.simd.f32x4.reduce_min(a.raw) }
+@inline(always) pub fn largest(a: W) -> f32 { std.simd.f32x4.reduce_max(a.raw) }
+@inline(always) pub fn load(xs: [f32], at: u64) -> W { W { raw: std.simd.f32x4.load_slice(xs, at) } }
+@inline(always) pub fn store(v: W, mut xs: [f32], at: u64) { std.simd.f32x4.store_slice(v.raw, mut xs, at) }
+/// a*b + c*d + e*f
+@inline(always) pub fn dot3(a: W, b: W, c: W, d: W, e: W, f: W) -> W { add(add(mul(a, b), mul(c, d)), mul(e, f)) }
+/// 1 where `x` is positive, 0 elsewhere. `x` must not be a tiny positive noise.
+@inline(always) pub fn positive(x: W) -> W { lo(w(1.0), hi(w(0.0), mul(x, w(10_000_000.0)))) }
+
+/// Three vector components of four strands.
+@derive(Copy)
+pub struct W3 {
+    x: W
+    y: W
+    z: W
+}
+
+@inline(always) pub fn w3(x: W, y: W, z: W) -> W3 { W3 { x, y, z } }
+@inline(always) pub fn W3.zero() -> W3 { W3 { x: w(0.0), y: w(0.0), z: w(0.0) } }
+@inline(always) pub fn W3.splat(v: V3) -> W3 { W3 { x: w(v.x), y: w(v.y), z: w(v.z) } }
+@inline(always) pub fn W3.add(a: W3, b: W3) -> W3 { W3 { x: add(a.x, b.x), y: add(a.y, b.y), z: add(a.z, b.z) } }
+@inline(always) pub fn W3.sub(a: W3, b: W3) -> W3 { W3 { x: sub(a.x, b.x), y: sub(a.y, b.y), z: sub(a.z, b.z) } }
+@inline(always) pub fn W3.scale(a: W3, s: W) -> W3 { W3 { x: mul(a.x, s), y: mul(a.y, s), z: mul(a.z, s) } }
+@inline(always) pub fn W3.dot(a: W3, b: W3) -> W { dot3(a.x, b.x, a.y, b.y, a.z, b.z) }
+/// Length that is never zero, so that it can divide.
+@inline(always) pub fn W3.len(a: W3) -> W { hi(root2(a.dot(a)), w(0.000000001)) }
+@inline(always) pub fn W3.load(xs: [f32], at: u64) -> W3 { W3 { x: load(xs, at), y: load(xs, at + 4), z: load(xs, at + 8) } }
+@inline(always) pub fn W3.store(a: W3, mut xs: [f32], at: u64) {
+    store(a.x, mut xs, at)
+    store(a.y, mut xs, at + 4)
+    store(a.z, mut xs, at + 8)
+}
+
+@inline(always) pub fn Xf.wide_turn(m: Xf, p: W3) -> W3 {
+    W3 {
+        x: dot3(w(m.cx.x), p.x, w(m.cy.x), p.y, w(m.cz.x), p.z)
+        y: dot3(w(m.cx.y), p.x, w(m.cy.y), p.y, w(m.cz.y), p.z)
+        z: dot3(w(m.cx.z), p.x, w(m.cy.z), p.y, w(m.cz.z), p.z)
+    }
+}
+@inline(always) pub fn Xf.wide_point(m: Xf, p: W3) -> W3 { m.wide_turn(p).add(W3.splat(m.t)) }
+@inline(always) pub fn Xf.wide_local(m: Xf, p: W3) -> W3 {
+    let q = p.sub(W3.splat(m.t))
+    W3 { x: q.dot(W3.splat(m.cx)), y: q.dot(W3.splat(m.cy)), z: q.dot(W3.splat(m.cz)) }
+}
+
+/// A symmetric 3x3 block: xx, xy, xz, yy, yz, zz.
+@derive(Copy)
+pub struct Sym {
+    xx: W
+    xy: W
+    xz: W
+    yy: W
+    yz: W
+    zz: W
+}
+
+@inline(always) pub fn Sym.zero() -> Sym { Sym.iso(w(0.0)) }
+@inline(always) pub fn Sym.iso(s: W) -> Sym { Sym { xx: s, xy: w(0.0), xz: w(0.0), yy: s, yz: w(0.0), zz: s } }
+/// s * n n^T
+@inline(always) pub fn Sym.outer(n: W3, s: W) -> Sym {
+    let q = n.scale(s)
+    Sym { xx: mul(q.x, n.x), xy: mul(q.x, n.y), xz: mul(q.x, n.z), yy: mul(q.y, n.y), yz: mul(q.y, n.z), zz: mul(q.z, n.z) }
+}
+@inline(always) pub fn Sym.add(a: Sym, b: Sym) -> Sym {
+    Sym { xx: add(a.xx, b.xx), xy: add(a.xy, b.xy), xz: add(a.xz, b.xz), yy: add(a.yy, b.yy), yz: add(a.yz, b.yz), zz: add(a.zz, b.zz) }
+}
+@inline(always) pub fn Sym.sub(a: Sym, b: Sym) -> Sym {
+    Sym { xx: sub(a.xx, b.xx), xy: sub(a.xy, b.xy), xz: sub(a.xz, b.xz), yy: sub(a.yy, b.yy), yz: sub(a.yz, b.yz), zz: sub(a.zz, b.zz) }
+}
+@inline(always) pub fn Sym.apply(a: Sym, v: W3) -> W3 {
+    W3 { x: dot3(a.xx, v.x, a.xy, v.y, a.xz, v.z), y: dot3(a.xy, v.x, a.yy, v.y, a.yz, v.z), z: dot3(a.xz, v.x, a.yz, v.y, a.zz, v.z) }
+}
+@inline(always) pub fn Sym.load(xs: [f32], at: u64) -> Sym {
+    Sym { xx: load(xs, at), xy: load(xs, at + 4), xz: load(xs, at + 8), yy: load(xs, at + 12), yz: load(xs, at + 16), zz: load(xs, at + 20) }
+}
+@inline(always) pub fn Sym.store(a: Sym, mut xs: [f32], at: u64) {
+    store(a.xx, mut xs, at)
+    store(a.xy, mut xs, at + 4)
+    store(a.xz, mut xs, at + 8)
+    store(a.yy, mut xs, at + 12)
+    store(a.yz, mut xs, at + 16)
+    store(a.zz, mut xs, at + 20)
+}
+
+/// A general 3x3 block, by rows.
+@derive(Copy)
+pub struct Mat {
+    r0: W3
+    r1: W3
+    r2: W3
+}
+
+@inline(always) pub fn Mat.from_sym(a: Sym) -> Mat { Mat { r0: w3(a.xx, a.xy, a.xz), r1: w3(a.xy, a.yy, a.yz), r2: w3(a.xz, a.yz, a.zz) } }
+@inline(always) pub fn Mat.sub(a: Mat, b: Mat) -> Mat { Mat { r0: a.r0.sub(b.r0), r1: a.r1.sub(b.r1), r2: a.r2.sub(b.r2) } }
+/// a * b^T
+@inline(always) pub fn Mat.times_transpose(a: Mat, b: Mat) -> Mat {
+    Mat {
+        r0: w3(a.r0.dot(b.r0), a.r0.dot(b.r1), a.r0.dot(b.r2))
+        r1: w3(a.r1.dot(b.r0), a.r1.dot(b.r1), a.r1.dot(b.r2))
+        r2: w3(a.r2.dot(b.r0), a.r2.dot(b.r1), a.r2.dot(b.r2))
+    }
+}
+/// a * b^T where the product is known to be symmetric.
+@inline(always) pub fn Mat.gram(a: Mat, b: Mat) -> Sym {
+    Sym { xx: a.r0.dot(b.r0), xy: a.r0.dot(b.r1), xz: a.r0.dot(b.r2), yy: a.r1.dot(b.r1), yz: a.r1.dot(b.r2), zz: a.r2.dot(b.r2) }
+}
+/// a * s for a symmetric s.
+@inline(always) pub fn Mat.times_sym(a: Mat, s: Sym) -> Mat { Mat { r0: s.apply(a.r0), r1: s.apply(a.r1), r2: s.apply(a.r2) } }
+@inline(always) pub fn Mat.apply(a: Mat, v: W3) -> W3 { w3(a.r0.dot(v), a.r1.dot(v), a.r2.dot(v)) }
+@inline(always) pub fn Mat.apply_transpose(a: Mat, v: W3) -> W3 {
+    w3(dot3(a.r0.x, v.x, a.r1.x, v.y, a.r2.x, v.z), dot3(a.r0.y, v.x, a.r1.y, v.y, a.r2.y, v.z), dot3(a.r0.z, v.x, a.r1.z, v.y, a.r2.z, v.z))
+}
+@inline(always) pub fn Mat.load(xs: [f32], at: u64) -> Mat { Mat { r0: W3.load(xs, at), r1: W3.load(xs, at + 12), r2: W3.load(xs, at + 24) } }
+@inline(always) pub fn Mat.store(a: Mat, mut xs: [f32], at: u64) {
+    a.r0.store(mut xs, at)
+    a.r1.store(mut xs, at + 12)
+    a.r2.store(mut xs, at + 24)
+}
+
+/// Inverse of a symmetric positive definite block by cofactors.
+@inline(always) pub fn Sym.inverse(a: Sym) -> Sym {
+    let c_xx = sub(mul(a.yy, a.zz), mul(a.yz, a.yz))
+    let c_xy = sub(mul(a.xz, a.yz), mul(a.xy, a.zz))
+    let c_xz = sub(mul(a.xy, a.yz), mul(a.xz, a.yy))
+    let det = dot3(a.xx, c_xx, a.xy, c_xy, a.xz, c_xz)
+    let inv = div(w(1.0), det)
+    Sym {
+        xx: mul(c_xx, inv)
+        xy: mul(c_xy, inv)
+        xz: mul(c_xz, inv)
+        yy: mul(sub(mul(a.xx, a.zz), mul(a.xz, a.xz)), inv)
+        yz: mul(sub(mul(a.xy, a.xz), mul(a.xx, a.yz)), inv)
+        zz: mul(sub(mul(a.xx, a.yy), mul(a.xy, a.xy)), inv)
+    }
+}

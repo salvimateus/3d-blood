@@ -1,0 +1,181 @@
+/// The scalp of the mannequin and the guide curves of its three hairstyles.
+namespace hair.demo
+
+const SCALP_CENTER: hair.V3 = hair.V3 { x: 0.0, y: 0.008, z: -0.010 }
+const BINS: u64 = 128
+/// Long hair rooted ahead of this depth falls in front of the shoulders.
+const SPLIT_FRONT: f32 = -0.022
+
+/// Lowest elevation of hair for each angle from the front, seen from the center of the skull.
+fn hairline(a: f32) -> f32 {
+    let table: [(f32, f32); 11] = [(0.0, 0.66), (0.45, 0.63), (0.75, 0.52), (1.02, 0.38), (1.17, 0.02), (1.33, 0.06), (1.47, 0.29), (1.75, 0.24), (2.05, -0.16), (2.45, -0.44), (3.1416, -0.54)]
+    let x = std.f32.abs(a)
+    for i in 1..11u64 {
+        if x <= table[i].0 {
+            let t = (x - table[i - 1].0) / (table[i].0 - table[i - 1].0)
+            // No root line is ruler straight.
+            return std.f32.lerp(table[i - 1].1, table[i].1, t) + 0.018 * std.f32.sin(a * 23.0) + 0.012 * std.f32.sin(a * 51.0 + 1.0)
+        }
+    }
+    table[10].1
+}
+
+/// How much a point of the skin belongs to the scalp, for the shading under the hair.
+pub fn scalp_cover(p: hair.V3) -> f32 {
+    let q = p.sub(SCALP_CENTER)
+    let l = q.length()
+    if l < 0.001 || p.y < -0.070 { return 0.0 }
+    let line = hairline(std.f32.atan2(q.x, q.z))
+    let e = std.f32.asin(std.f32.clamp(q.y / l, -1.0, 1.0))
+    hair.smooth(line - 0.030, line + 0.060, e)
+}
+
+/// Cumulative area of the scalp over the angle, to spread roots evenly.
+pub fn scalp_area() -> Vec<f32> {
+    let cdf: Vec<f32> = Vec.filled<f32>(BINS + 1, 0.0)
+    for i in 0..BINS {
+        let a = 0.0 - std.f32.PI + (i.to_f32() + 0.5) / BINS.to_f32() * std.f32.TAU
+        cdf[i + 1] = cdf[i] + 1.0 - std.f32.sin(hairline(a))
+    }
+    for i in 0..=BINS { cdf[i] = cdf[i] / cdf[BINS] }
+    cdf
+}
+
+/// The point of the skin at map coordinates (u, v), its normal, and how far it is from the hairline.
+pub fn scalp_point(cdf: [f32], u: f32, v: f32) -> (hair.V3, hair.V3, f32) {
+    let i: u64 = 0
+    while i + 1 < BINS && cdf[i + 1] < u { i += 1 }
+    let t = (u - cdf[i]) / std.f32.max(cdf[i + 1] - cdf[i], 0.000001)
+    let a = 0.0 - std.f32.PI + (i.to_f32() + hair.clamp01(t)) / BINS.to_f32() * std.f32.TAU
+    let low = std.f32.sin(hairline(a))
+    let se = std.f32.lerp(low, 0.9995, v)
+    let ce = std.f32.sqrt(std.f32.max(1.0 - se * se, 0.0))
+    let dir = hair.v3(ce * std.f32.sin(a), se, ce * std.f32.cos(a))
+    let near: f32 = 0.03
+    let far: f32 = 0.16
+    for _ in 0..18 {
+        let mid = 0.5 * (near + far)
+        if head_distance(SCALP_CENTER.add(dir.scale(mid))) < 0.0 { near = mid } else { far = mid }
+    }
+    let p = SCALP_CENTER.add(dir.scale(near))
+    let e: f32 = 0.002
+    let n = hair.v3(
+        head_distance(p.add(hair.v3(e, 0.0, 0.0))) - head_distance(p.sub(hair.v3(e, 0.0, 0.0))),
+        head_distance(p.add(hair.v3(0.0, e, 0.0))) - head_distance(p.sub(hair.v3(0.0, e, 0.0))),
+        head_distance(p.add(hair.v3(0.0, 0.0, e))) - head_distance(p.sub(hair.v3(0.0, 0.0, e)))
+    ).unit()
+    (p, n, v)
+}
+
+/// The x of the parting of each style: center, side, none.
+pub fn parting(style: u64) -> f32 {
+    if style == 0 { 0.0 } else if style == 1 { 0.028 } else { -10.0 }
+}
+
+pub fn side_of(style: u64, root: hair.V3) -> u32 {
+    // Curls have no visible parting, but at the front they still leave the face to each side.
+    if style == 2 { return if root.z < 0.030 { 0 } else if root.x > 0.0 { 1 } else { 2 } }
+    // Only the top of the head is parted: below the ears both sides mix.
+    if root.z < -0.060 || (root.y < 0.060 && root.z < -0.020) { return 0 }
+    let side: u32 = if root.x > parting(style) { 1 } else { 2 }
+    // Long hair that goes in front of the shoulders must not average with hair that goes behind.
+    // The wavy locks cross from front to back on the shoulder, so only the straight style splits.
+    if style == 0 && root.z > SPLIT_FRONT { side + 4 } else { side }
+}
+
+@inline fn tangent(t: hair.V3, n: hair.V3) -> hair.V3 { t.sub(n.scale(t.dot(n))) }
+
+/// Keeps long hair beside the face.
+fn clear_face(p: hair.V3, side: f32, amount: f32) -> hair.V3 {
+    if p.z < 0.010 || p.y > 0.088 || p.y < -0.190 { return p }
+    let half = std.f32.lerp(0.024, 0.074, hair.smooth(0.086, -0.012, p.y)) * amount
+    if std.f32.abs(p.x) >= half { return p }
+    hair.v3(side * half, p.y, p.z)
+}
+
+/// The groomed curve of the strand at `root`, `hair.POINTS` points in head space.
+pub fn grow(style: u64, root: hair.V3, normal: hair.V3, seed: f32, mut out: [hair.V3]) {
+    let count = out.len()
+    let layer = hair.smooth(-0.045, 0.100, root.y)
+    let front = hair.smooth(0.000, 0.070, root.z)
+    let side: f32 = if root.x > parting(style) { 1.0 } else { -1.0 }
+    let lateral: f32 = if root.x >= 0.0 { 1.0 } else { -1.0 }
+    let length: f32 = 0.0
+    let flow = hair.v3(0.0, -1.0, 0.0)
+    let start: f32 = 0.3
+    let gravity: f32 = 0.3
+    let lift: f32 = 0.006
+    let face: f32 = 1.0
+    // Only the hair of the top and the front leaves the parting sideways; the back falls straight.
+    let across = hair.smooth(-0.005, 0.085, root.y) * hair.smooth(-0.075, 0.015, root.z)
+    let fall = 0.15 + 0.85 * (1.0 - across)
+    if style == 0 {
+        // The front is layered to frame the face.
+        length = 0.385 + 0.014 * seed + 0.020 * (1.0 - layer) - 0.050 * front
+        flow = hair.v3(side * across, 0.0 - fall, -0.42 - 0.20 * (1.0 - front))
+        start = 0.22
+        gravity = 0.34
+        lift = 0.0030 + 0.0110 * layer
+    } else if style == 1 {
+        length = 0.330 + 0.014 * seed + 0.016 * (1.0 - layer) - 0.030 * front
+        flow = hair.v3(side * 0.90 * across, 0.0 - fall + 0.10 * front * (if side < 0.0 { 1.0 } else { 0.0 }), -0.52)
+        start = 0.24
+        gravity = 0.30
+        lift = 0.0045 + 0.0140 * layer
+    } else {
+        length = 0.160 + 0.050 * seed + 0.030 * (1.0 - layer)
+        flow = hair.v3(lateral * (0.5 + 0.6 * front), -0.60, -0.35)
+        start = 0.55
+        gravity = 0.20
+        lift = 0.0040 + 0.0180 * layer
+        face = 1.12
+    }
+    let t = tangent(flow.unit(), normal)
+    let t = if t.length() < 0.05 { tangent(hair.v3(0.0, -0.3, -1.0), normal).unit() } else { t.unit() }
+    let d = t.add(normal.scale(start)).unit()
+    let step = length / (count - 1).to_f32()
+    let p = root
+    out[0] = root
+    for k in 1..count {
+        let s = k.to_f32() / (count - 1).to_f32()
+        d = d.add(hair.v3(0.0, 0.0 - gravity * step / 0.020, 0.0)).unit()
+        if style < 2 && p.y < -0.085 {
+            // A hairdresser sends long hair in front of the shoulders or behind them. The front
+            // falls as a wide sheet, so each strand aims at its own place across the chest.
+            let ahead = root.z > SPLIT_FRONT
+            let near = hair.smooth(-0.085, -0.160, p.y)
+            let place = seed * 7.31 - std.f32.floor(seed * 7.31)
+            let wide: f32 = if style == 1 { 0.022 } else { 0.0 }
+            let limit = wide + (if ahead { 0.058 + 0.060 * place } else { 0.104 })
+            let aside = std.f32.max(std.f32.abs(p.x) - limit, 0.0)
+            let inward = if ahead { std.f32.max(limit - 0.020 - std.f32.abs(p.x), 0.0) } else { 0.0 }
+            let depth = if ahead { std.f32.max(0.040 + 0.030 * place - p.z, 0.0) } else { std.f32.min(-0.100 - p.z, 0.0) }
+            d = d.add(hair.v3(lateral * (inward * 3.0 - aside * 11.0), 0.0, depth * 9.0).scale(near)).unit()
+        }
+        let want = p.add(d.scale(step))
+        let offset = 0.0035 * hair.smooth(0.0, 0.12, s) + lift * hair.smooth(0.0, 0.35, s)
+        let next = push_skin(want, offset)
+        next = push_skin(clear_face(next, if style < 2 { side } else { lateral }, face), offset)
+        d = next.sub(p).unit()
+        p = p.add(d.scale(step))
+        out[k] = p
+    }
+    if style == 2 {
+        // A loose spiral under the ringlets. The waves of the wavy style are made on the render
+        // strands, where one phase can run through whole locks.
+        let amplitude: f32 = 0.0070
+        let pitch: f32 = 0.072
+        let phase = seed * std.f32.TAU
+        for k in 1..count {
+            let s = k.to_f32() / (count - 1).to_f32()
+            let along = s * length
+            let q = out[k]
+            let out_dir = hair.v3(q.x, 0.0, q.z + 0.010).unit()
+            let round = hair.v3(0.0, 1.0, 0.0).cross(out_dir)
+            let a = along / pitch * std.f32.TAU + phase
+            let ramp = hair.smooth(0.10, 0.42, s) * amplitude
+            let moved = q.add(out_dir.scale(std.f32.sin(a) * ramp)).add(round.scale(std.f32.cos(a) * ramp))
+            out[k] = push_skin(moved, 0.0035)
+        }
+    }
+}

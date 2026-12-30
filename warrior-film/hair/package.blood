@@ -1,0 +1,9 @@
+/// Real-time strand hair: augmented mass-spring guides in Blood, procedural strands on the GPU.
+Package {
+    name: "hair"
+    toolchain: "0.0.26"
+    entry: "hair.demo.root"
+    // The film export reads a motion file and writes the curves; the page asks for nothing.
+    caps: [.Fs, .Env, .Stdio]
+    ffi: Ffi { symbols: ["hair_*"] }
+}

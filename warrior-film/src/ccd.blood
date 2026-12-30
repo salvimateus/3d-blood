@@ -1,0 +1,107 @@
+namespace cloth
+
+/// Barycentric weights of the point of triangle abc closest to p (Ericson).
+pub fn closest_tri(p: V3, a: V3, b: V3, c: V3) -> [f64; 3] {
+    let ab = b.sub(a)
+    let ac = c.sub(a)
+    let ap = p.sub(a)
+    let d1 = ab.dot(ap)
+    let d2 = ac.dot(ap)
+    if d1 <= 0.0 && d2 <= 0.0 { return [1.0, 0.0, 0.0] }
+    let bp = p.sub(b)
+    let d3 = ab.dot(bp)
+    let d4 = ac.dot(bp)
+    if d3 >= 0.0 && d4 <= d3 { return [0.0, 1.0, 0.0] }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3)
+        return [1.0 - v, v, 0.0]
+    }
+    let cp = p.sub(c)
+    let d5 = ab.dot(cp)
+    let d6 = ac.dot(cp)
+    if d6 >= 0.0 && d5 <= d6 { return [0.0, 0.0, 1.0] }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6)
+        return [1.0 - w, 0.0, w]
+    }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+        return [0.0, 1.0 - w, w]
+    }
+    let k = 1.0 / (va + vb + vc)
+    let v = vb * k
+    let w = vc * k
+    [1.0 - v - w, v, w]
+}
+
+@inline fn unit_clamp(x: f64) -> f64 { std.f64.min(std.f64.max(x, 0.0), 1.0) }
+
+/// Parameters of the closest points of the segments p1-q1 and p2-q2.
+pub fn closest_seg(p1: V3, q1: V3, p2: V3, q2: V3) -> (f64, f64) {
+    let d1 = q1.sub(p1)
+    let d2 = q2.sub(p2)
+    let r = p1.sub(p2)
+    let a = d1.dot(d1)
+    let e = d2.dot(d2)
+    let f = d2.dot(r)
+    let c = d1.dot(r)
+    let b = d1.dot(d2)
+    let den = a * e - b * b
+    let s = if den > 1.0e-12 * a * e { unit_clamp((b * f - c * e) / den) } else { 0.0 }
+    let t = (b * s + f) / e
+    if t < 0.0 {
+        (unit_clamp(0.0 - c / a), 0.0)
+    } else if t > 1.0 {
+        (unit_clamp((b - c) / a), 1.0)
+    } else {
+        (s, t)
+    }
+}
+
+/// Weights such that p - q = sum w[k] x[k]. `ee` selects edge-edge (x0x1, x2x3), else vertex x0 against triangle x1x2x3.
+pub fn pair_weights(ee: bool, x: [V3; 4]) -> [f64; 4] {
+    if ee {
+        let (s, t) = closest_seg(x[0], x[1], x[2], x[3])
+        [1.0 - s, s, t - 1.0, 0.0 - t]
+    } else {
+        let b = closest_tri(x[0], x[1], x[2], x[3])
+        [1.0, 0.0 - b[0], 0.0 - b[1], 0.0 - b[2]]
+    }
+}
+
+pub fn pair_vector(w: [f64; 4], x: [V3; 4]) -> V3 {
+    x[0].scale(w[0]).mad(x[1], w[1]).mad(x[2], w[2]).mad(x[3], w[3])
+}
+
+pub fn pair_distance(ee: bool, x: [V3; 4]) -> f64 { pair_vector(pair_weights(ee, x), x).len() }
+
+/// Additive CCD (Li et al. 2021): the fraction of the displacement `d` that keeps the distance above `xi`.
+pub fn accd(ee: bool, x0: [V3; 4], d: [V3; 4], xi: f64, tmax: f64) -> f64 {
+    let mean = d[0].add(d[1]).add(d[2]).add(d[3]).scale(0.25)
+    let p: [V3; 4] = [d[0].sub(mean), d[1].sub(mean), d[2].sub(mean), d[3].sub(mean)]
+    let bound = if ee {
+        std.f64.max(p[0].len(), p[1].len()) + std.f64.max(p[2].len(), p[3].len())
+    } else {
+        p[0].len() + std.f64.max(p[1].len(), std.f64.max(p[2].len(), p[3].len()))
+    }
+    if bound <= 1.0e-300 { return tmax }
+    let x: [V3; 4] = [x0[0], x0[1], x0[2], x0[3]]
+    let gap = pair_distance(ee, x) - xi
+    if gap <= 0.0 { return 0.0 }
+    let target = 0.1 * gap
+    if gap - target > bound * tmax { return tmax }
+    let t = 0.0
+    let step = 0.9 * gap / bound
+    for it in 0..200 {
+        for k in 0..4 { x[k] = x[k].mad(p[k], step) }
+        let now = pair_distance(ee, x) - xi
+        if it > 0 && now < target { break }
+        t += step
+        if t >= tmax { return tmax }
+        step = 0.9 * now / bound
+    }
+    t
+}

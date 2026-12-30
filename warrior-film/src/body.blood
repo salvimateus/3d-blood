@@ -1,0 +1,137 @@
+/// The moving character as a collider of the cubic barrier solver: a distance grid of the body at
+/// rest, read through the inverse of its breathing. Contacts are taken at the vertices and at the
+/// middle of each edge.
+namespace cloth
+
+pub struct Body {
+    low: V3
+    cell: f64
+    nx: u64
+    ny: u64
+    nz: u64
+    values: Vec<f32>
+    /// -1 breathed out to 1 breathed in, at the end of the step.
+    breath: f64 = 0.0
+    /// The half thickness of the cloth, and the distance over it where contact starts.
+    room: f64 = 0.006
+    reach: f64 = 0.007
+    friction: f64 = 0.45
+}
+
+/// Distance to the character or the ground. Far from the grid it is a safe under-estimate.
+pub fn Body.distance(b: Body, p: V3) -> f64 {
+    let r = warrior.breath_offset(p.x, p.y, p.z, b.breath)
+    let q = v3(p.x - r.0, p.y - r.1, p.z - r.2)
+    let x = (q.x - b.low.x) / b.cell
+    let y = (q.y - b.low.y) / b.cell
+    let z = (q.z - b.low.z) / b.cell
+    let mx = (b.nx - 1).to_f64()
+    let my = (b.ny - 1).to_f64()
+    let mz = (b.nz - 1).to_f64()
+    let ground = p.y - 0.004
+    if !(x >= 0.0 && y >= 0.0 && z >= 0.0 && x < mx && y < my && z < mz) {
+        // The box of the grid keeps 3 cm around the body, so outside it the body is farther.
+        let dx = std.f64.max(std.f64.max(0.0 - x, x - mx), 0.0)
+        let dy = std.f64.max(std.f64.max(0.0 - y, y - my), 0.0)
+        let dz = std.f64.max(std.f64.max(0.0 - z, z - mz), 0.0)
+        return std.f64.min(0.03 + std.f64.sqrt(dx * dx + dy * dy + dz * dz) * b.cell, ground)
+    }
+    let ix = x.to_u64()
+    let iy = y.to_u64()
+    let iz = z.to_u64()
+    let fx = (x - ix.to_f64()).to_f32()
+    let fy = (y - iy.to_f64()).to_f32()
+    let fz = (z - iz.to_f64()).to_f32()
+    let at = (iz * b.ny + iy) * b.nx + ix
+    let dy = b.nx
+    let dz = b.nx * b.ny
+    let near = warrior.lerp(warrior.lerp(b.values[at], b.values[at + 1], fx), warrior.lerp(b.values[at + dy], b.values[at + dy + 1], fx), fy)
+    let far = warrior.lerp(warrior.lerp(b.values[at + dz], b.values[at + dz + 1], fx), warrior.lerp(b.values[at + dz + dy], b.values[at + dz + dy + 1], fx), fy)
+    std.f64.min(warrior.lerp(near, far, fz).to_f64(), ground)
+}
+
+pub fn Body.normal(b: Body, p: V3) -> V3 {
+    let e = b.cell * 0.75
+    v3(
+        b.distance(v3(p.x + e, p.y, p.z)) - b.distance(v3(p.x - e, p.y, p.z)),
+        b.distance(v3(p.x, p.y + e, p.z)) - b.distance(v3(p.x, p.y - e, p.z)),
+        b.distance(v3(p.x, p.y, p.z + e)) - b.distance(v3(p.x, p.y, p.z - e))
+    ).unit()
+}
+
+/// The barrier and friction of one point of the cloth against the body, as a contact of the two
+/// vertices `a` and `b` that make the point with half weight each (the same vertex twice for one).
+pub fn body_contact(body: Body, mesh: Mesh, hel: [M3], pat: Pattern, a: u32, b: u32, x: [V3], prev: [V3]) -> Option<Contact> {
+    let p = x[a.to_u64()].add(x[b.to_u64()]).scale(0.5)
+    let gap = body.distance(p) - body.room
+    if gap >= body.reach { return .None }
+    let g = std.f64.max(gap, 4.0e-4)
+    let n = body.normal(p)
+    let mass = 0.5 * (mesh.mass[a.to_u64()] + mesh.mass[b.to_u64()])
+    let h = hel[pat.diag[a.to_u64()].to_u64()]
+    let kappa = mass / (g * g) + std.f64.max(n.dot(h.mul(n)), 0.0)
+    let bar = barrier(g, body.reach, kappa)
+    let t = n.scale(bar.d1)
+    let m = M3.outer(n, n).scale(bar.d2)
+    let moved = p.sub(prev[a.to_u64()].add(prev[b.to_u64()]).scale(0.5))
+    let tang = moved.mad(n, 0.0 - moved.dot(n))
+    let kf = body.friction * (0.0 - bar.d1) / std.f64.max(1.0e-4, tang.len())
+    t = t.mad(tang, kf)
+    m = m.add(M3.diag(1.0).rank1(n, n, -1.0).scale(std.f64.min(kf, 4.0 * kappa)))
+    let half: [f64; 4] = if a == b { [1.0, 0.0, 0.0, 0.0] } else { [0.5, 0.5, 0.0, 0.0] }
+    let ids: [u32; 4] = [a, b, a, a]
+    .Some(Contact { ids, w: half, t, m, gap })
+}
+
+pub fn body_contacts(body: Body, mesh: Mesh, hel: [M3], pat: Pattern, x: [V3], prev: [V3], mut out: Vec<Contact>) {
+    for i in 0..x.len() {
+        // Pinned vertices hang from the clasps, which sit on the body.
+        if mesh.pin_of[i] != NONE { continue }
+        if body_contact(body, mesh, hel, pat, i.to_u32(), i.to_u32(), x, prev) is .Some(found) { out.push(found) }
+    }
+    for e in 0..mesh.edges.len() {
+        let ed = mesh.edges[e]
+        if mesh.pin_of[ed.a.to_u64()] != NONE || mesh.pin_of[ed.b.to_u64()] != NONE { continue }
+        if body_contact(body, mesh, hel, pat, ed.a, ed.b, x, prev) is .Some(found) { out.push(found) }
+    }
+}
+
+/// The largest share of the step `d` with no vertex or edge middle entering the body, by
+/// conservative advancement on the distance field.
+pub fn body_alpha(body: Body, mesh: Mesh, x: [V3], d: [V3], limit: f64) -> f64 {
+    let best = limit
+    let floor = body.room * 0.5
+    for i in 0..x.len() + mesh.edges.len() {
+        let p = V3 {}
+        let q = V3 {}
+        if i < x.len() {
+            if mesh.pin_of[i] != NONE { continue }
+            p = x[i]
+            q = d[i]
+        } else {
+            let ed = mesh.edges[i - x.len()]
+            if mesh.pin_of[ed.a.to_u64()] != NONE || mesh.pin_of[ed.b.to_u64()] != NONE { continue }
+            p = x[ed.a.to_u64()].add(x[ed.b.to_u64()]).scale(0.5)
+            q = d[ed.a.to_u64()].add(d[ed.b.to_u64()]).scale(0.5)
+        }
+        let len = q.len()
+        if len < 1.0e-9 { continue }
+        let gap = body.distance(p) - floor
+        if gap > len * best { continue }
+        // Already too close: only a move away is allowed, and in full.
+        if gap <= 0.0002 {
+            if body.distance(p.mad(q, 0.1)) > body.distance(p) { continue }
+            best = std.f64.min(best, 0.05)
+            continue
+        }
+        let t = 0.0
+        for _ in 0..24 {
+            let left = body.distance(p.mad(q, t)) - floor
+            if left <= 0.2 * gap { break }
+            t += 0.8 * left / len
+            if t >= best { break }
+        }
+        best = std.f64.min(best, std.f64.max(t, 0.02))
+    }
+    best
+}

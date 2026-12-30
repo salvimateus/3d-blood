@@ -1,0 +1,83 @@
+/// The life of the face over the shot: two blinks, small eye movements with a slow look toward the
+/// sun, and the brow and lids that tighten in the last gust. Everything works in head space.
+namespace warrior
+
+const BLINKS: [f32; 2] = [2.15, 6.55]
+
+/// One blink that starts at `start`: fast down, a short stay, slower up.
+fn blink_at(t: f32, start: f32) -> f32 {
+    let d = t - start
+    if d <= 0.0 || d >= 0.34 { return 0.0 }
+    step01(0.0, 0.095, d) * step01(0.34, 0.135, d)
+}
+
+/// 0 at ease, 1 when the last gust hits.
+pub fn tension_at(t: f32) -> f32 { step01(8.05, 8.75, t) * (1.0 - 0.35 * step01(9.35, 10.0, t)) }
+
+/// 0 open, 1 shut.
+pub fn closing_at(t: f32) -> f32 {
+    let blink = fmax(blink_at(t, BLINKS[0]), blink_at(t, BLINKS[1]))
+    fmax(blink, 0.15 * tension_at(t))
+}
+
+/// Where the eyes look, from straight ahead of the head: (toward +x, up) in radians. The eyes go to
+/// the sun first, the head follows, then small jumps, and up to the light at the end.
+pub fn gaze_at(t: f32) -> (f32, f32) {
+    let keys: [(f32, f32, f32); 11] = [
+        (0.00, 0.000, 0.000), (1.05, -0.005, 0.000), (1.14, 0.150, 0.015), (3.38, 0.128, 0.018), (3.45, 0.092, -0.006), (4.92, 0.075, -0.004),
+        (5.00, 0.038, 0.012), (7.70, 0.030, 0.008), (7.80, 0.105, 0.045), (9.00, 0.100, 0.040), (10.00, 0.108, 0.042)
+    ]
+    for i in 1..11u64 {
+        if t <= keys[i].0 {
+            let f = sat((t - keys[i - 1].0) / (keys[i].0 - keys[i - 1].0))
+            return (lerp(keys[i - 1].1, keys[i].1, f), lerp(keys[i - 1].2, keys[i].2, f))
+        }
+    }
+    (keys[10].1, keys[10].2)
+}
+
+/// How far the upper lid turns about the ball to meet the lower one, at `x` of the eye of `side`.
+fn lid_travel(x: f32, side: f32) -> f32 {
+    let inner = LID_EDGE[0]
+    let outer = LID_EDGE[18]
+    let u = sat((fabs(x) - inner) / (outer - inner))
+    let top = lid_point(LID_EDGE, true, u, side)
+    let low = lid_point(LID_EDGE, false, u, side)
+    std.f32.atan2(top.y, top.z - EYE_Z) - std.f32.atan2(low.y, low.z - EYE_Z) + 0.022
+}
+
+/// Turns a point of the upper lid down over the ball; `share` is how far it follows the lid.
+pub fn close_lid(p: P3, share: f32, t: f32) -> P3 {
+    let shut = closing_at(t) * share
+    if shut <= 0.0 { return p }
+    let side: f32 = if p.x >= 0.0 { 1.0 } else { -1.0 }
+    let turn = lid_travel(p.x, side) * shut
+    let c = std.f32.cos(turn)
+    let s = std.f32.sin(turn)
+    let z = p.z - EYE_Z
+    p3(p.x, p.y * c - z * s, EYE_Z + z * c + p.y * s)
+}
+
+/// The inner brow and the skin around it draw down and in.
+pub fn draw_brow(p: P3, t: f32) -> P3 {
+    let k = tension_at(t)
+    if k <= 0.0 || p.z < 0.055 { return p }
+    let side: f32 = if p.x >= 0.0 { 1.0 } else { -1.0 }
+    let u = (fabs(p.x) - 0.013) / 0.017
+    let v = (p.y - 0.017) / 0.009
+    let w = std.f32.exp(0.0 - u * u - v * v) * k * step01(0.0, 0.006, fabs(p.x))
+    p3(p.x - side * 0.0009 * w, p.y - 0.0017 * w, p.z + 0.0002 * w)
+}
+
+/// Turns a point of an eyeball toward where the eye looks.
+pub fn look(p: P3, t: f32) -> P3 {
+    let (yaw, pitch) = gaze_at(t)
+    let centre = p3(if p.x >= 0.0 { EYE_X } else { 0.0 - EYE_X }, 0.0, EYE_Z)
+    let q = p.sub(centre)
+    let cp = std.f32.cos(pitch)
+    let sp = std.f32.sin(pitch)
+    let q = p3(q.x, q.y * cp + q.z * sp, q.z * cp - q.y * sp)
+    let cy = std.f32.cos(yaw)
+    let sy = std.f32.sin(yaw)
+    centre.add(p3(q.x * cy + q.z * sy, q.y, q.z * cy - q.x * sy))
+}

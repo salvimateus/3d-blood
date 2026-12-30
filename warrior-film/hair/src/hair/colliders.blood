@@ -1,0 +1,92 @@
+/// Analytic colliders for the other objects of a scene, such as a hand: ellipsoids and capsules,
+/// rigid to the head or to the world. The character's own skin is a distance field (field.blood).
+namespace hair
+
+/// kind, frame, a (3), b (3), radius.
+/// Kind 0 is an ellipsoid with center `a` and radii `b`. Kind 1 is a capsule from `a` to `b`.
+/// Frame 0 moves with the head, frame 1 with the body.
+pub const COLLIDER_STRIDE: u64 = 9
+
+/// Signed distance and outward normal from one collider, in the space of the collider.
+pub fn collider_probe(c: [f32], at: u64, p: V3) -> (f32, V3) {
+    let a = v3(c[at + 2], c[at + 3], c[at + 4])
+    let b = v3(c[at + 5], c[at + 6], c[at + 7])
+    if c[at] < 0.5 {
+        let q = p.sub(a)
+        let u = v3(q.x / b.x, q.y / b.y, q.z / b.z)
+        let g = v3(u.x / b.x, u.y / b.y, u.z / b.z)
+        let k0 = u.length()
+        let k1 = std.f32.max(g.length(), 0.000001)
+        (k0 * (k0 - 1.0) / k1, g.scale(1.0 / k1))
+    } else {
+        let ab = b.sub(a)
+        let t = clamp01(p.sub(a).dot(ab) / std.f32.max(ab.dot(ab), 0.000001))
+        let q = p.sub(a.add(ab.scale(t)))
+        let l = std.f32.max(q.length(), 0.000001)
+        (l - c[at + 8], q.scale(1.0 / l))
+    }
+}
+
+/// Distance and normal of four points against one collider.
+@inline fn probe_wide(c: [f32], at: u64, p: W3, mut n: W3) -> W {
+    let a = W3.splat(v3(c[at + 2], c[at + 3], c[at + 4]))
+    let q = p.sub(a)
+    if c[at] < 0.5 {
+        let ir = W3.splat(v3(1.0 / c[at + 5], 1.0 / c[at + 6], 1.0 / c[at + 7]))
+        let u = w3(mul(q.x, ir.x), mul(q.y, ir.y), mul(q.z, ir.z))
+        let g = w3(mul(u.x, ir.x), mul(u.y, ir.y), mul(u.z, ir.z))
+        let k0 = root2(u.dot(u))
+        let k1 = g.len()
+        n = g.scale(div(w(1.0), k1))
+        div(mul(k0, sub(k0, w(1.0))), k1)
+    } else {
+        let ab = v3(c[at + 5] - c[at + 2], c[at + 6] - c[at + 3], c[at + 7] - c[at + 4])
+        let wide = W3.splat(ab)
+        let t = hi(w(0.0), lo(w(1.0), mul(q.dot(wide), w(1.0 / std.f32.max(ab.dot(ab), 0.000001)))))
+        let d = q.sub(wide.scale(t))
+        let l = d.len()
+        n = d.scale(div(w(1.0), l))
+        sub(l, w(c[at + 8]))
+    }
+}
+
+/// Whether all four points are too far from a collider to touch it.
+@inline fn out_of_reach(c: [f32], at: u64, p: W3) -> bool {
+    let a = v3(c[at + 2], c[at + 3], c[at + 4])
+    let b = v3(c[at + 5], c[at + 6], c[at + 7])
+    let round = c[at] < 0.5
+    let center = if round { a } else { a.mix(b, 0.5) }
+    let reach = 0.012 + if round { std.f32.max(b.x, std.f32.max(b.y, b.z)) } else { b.sub(a).length() * 0.5 + c[at + 8] }
+    let q = p.sub(W3.splat(center))
+    smallest(sub(q.dot(q), w(reach * reach))) > 0.0
+}
+
+/// Keeps four particles out of the colliders, with Coulomb friction relative to the moving surface.
+/// Says whether any of them touched.
+pub fn collide(colliders: [f32], head: Xf, head_before: Xf, h: f32, margin: W, friction: f32, mut p: W3, mut vel: W3) -> bool {
+    let touched = false
+    let local = head.wide_local(p)
+    for i in 0..colliders.len() / COLLIDER_STRIDE {
+        let at = i * COLLIDER_STRIDE
+        let on_head = colliders[at + 1] < 0.5
+        let q = if on_head { local } else { p }
+        if out_of_reach(colliders, at, q) { continue }
+        let n = W3.zero()
+        let d = probe_wide(colliders, at, q, mut n)
+        let depth = hi(w(0.0), sub(margin, d))
+        if largest(depth) <= 0.0 { continue }
+        if on_head { n = head.wide_turn(n) }
+        let contact = positive(depth)
+        let moving = if on_head { head.wide_point(local).sub(head_before.wide_point(local)).scale(w(1.0 / h)) } else { W3.zero() }
+        let rel = vel.sub(moving)
+        let vn = rel.dot(n)
+        let tangent = rel.sub(n.scale(vn))
+        let slide = hi(w(0.0), sub(w(1.0), div(mul(w(friction), hi(w(0.0), sub(w(0.0), vn))), tangent.len())))
+        let after = moving.add(n.scale(hi(vn, w(0.0)))).add(tangent.scale(slide))
+        vel = vel.add(after.sub(vel).scale(contact))
+        p = p.add(n.scale(depth))
+        local = head.wide_local(p)
+        touched = true
+    }
+    touched
+}

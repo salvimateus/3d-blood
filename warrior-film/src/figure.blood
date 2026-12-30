@@ -1,0 +1,286 @@
+/// The dressed warrior as distance fields, one for each garment. The character faces +z and holds
+/// the sword with the right hand, on the -x side.
+namespace warrior
+
+pub const PART_SKIN: u32 = 0
+pub const PART_TUNIC: u32 = 1
+pub const PART_TROUSERS: u32 = 2
+pub const PART_BOOTS: u32 = 3
+pub const PART_BELT: u32 = 4
+pub const PART_BRACERS: u32 = 5
+pub const PART_GLOVES: u32 = 6
+
+pub const UPPER_ARM: f32 = 0.310
+pub const FOREARM: f32 = 0.275
+
+/// The sword: tip in the rock, unit axis to the pommel, and the scale of the approved model.
+pub const SWORD_TIP: P3 = P3 { x: -0.385, y: -0.058, z: 0.165 }
+pub const SWORD_LEAN: f32 = 0.055
+pub const SWORD_SCALE: f32 = 1.12
+pub const SWORD_YAW: f32 = 0.22
+
+pub fn sword_axis() -> P3 { p3(std.f32.sin(SWORD_LEAN), std.f32.cos(SWORD_LEAN), 0.0) }
+
+/// A hand closed around an axis: `u` points to the palm, `v` is the way the fingers wrap.
+@derive(Copy)
+pub struct Hand {
+    c: P3
+    a: P3
+    u: P3
+    v: P3
+    radius: f32
+    close: f32
+    wrist: P3
+}
+
+@derive(Copy)
+pub struct Arm {
+    shoulder: P3
+    elbow: P3
+    wrist: P3
+}
+
+pub struct Figure {
+    arms: [Arm; 2]
+    hands: [Hand; 2]
+}
+
+fn elbow_of(shoulder: P3, wrist: P3, pole: P3) -> P3 {
+    let to = wrist.sub(shoulder)
+    let reach = fmin(to.length(), UPPER_ARM + FOREARM - 0.002)
+    let dir = to.unit()
+    let along = (UPPER_ARM * UPPER_ARM - FOREARM * FOREARM + reach * reach) / (2.0 * reach)
+    let out = std.f32.sqrt(fmax(UPPER_ARM * UPPER_ARM - along * along, 0.0))
+    let side = pole.sub(dir.scale(pole.dot(dir))).unit()
+    shoulder.add(dir.scale(along)).add(side.scale(out))
+}
+
+fn hand_at(c: P3, a: P3, u: P3, v: P3, radius: f32, close: f32) -> Hand {
+    let a = a.unit()
+    let u = u.sub(a.scale(u.dot(a))).unit()
+    let v = v.sub(a.scale(v.dot(a))).sub(u.scale(v.dot(u))).unit()
+    let wrist = c.add(u.scale(0.052)).add(v.scale(-0.022)).add(a.scale(0.012))
+    Hand { c, a, u, v, radius, close, wrist }
+}
+
+pub fn figure() -> Figure {
+    let grip = SWORD_TIP.add(sword_axis().scale(0.842 * SWORD_SCALE))
+    let right = hand_at(grip, sword_axis(), p3(-0.55, 0.0, -0.83), p3(-0.83, 0.0, 0.55), 0.0150, 1.0)
+    let left = hand_at(p3(0.268, 0.800, 0.040), p3(0.0, -0.25, 1.0), p3(0.45, 0.90, 0.0), p3(0.90, -0.45, 0.0), 0.0130, 1.02)
+    let s0 = p3(-0.192, 1.432, -0.018)
+    let s1 = p3(0.192, 1.432, -0.018)
+    let right_arm = Arm { shoulder: s0, elbow: elbow_of(s0, right.wrist, p3(-0.8, 0.0, -0.7)), wrist: right.wrist }
+    let left_arm = Arm { shoulder: s1, elbow: elbow_of(s1, left.wrist, p3(0.45, 0.0, -0.9)), wrist: left.wrist }
+    Figure { arms: [right_arm, left_arm], hands: [right, left] }
+}
+
+/// Chest, waist, pelvis and shoulder line of the tunic.
+fn trunk(p: P3) -> f32 {
+    let m = p3(fabs(p.x), p.y, p.z)
+    let d = oval(p, p3(0.0, 1.000, -0.002), p3(0.150, 0.115, 0.110))
+    d = smin(d, oval(p, p3(0.0, 1.120, 0.000), p3(0.134, 0.150, 0.100)), 0.045)
+    d = smin(d, oval(p, p3(0.0, 1.275, -0.004), p3(0.168, 0.170, 0.122)), 0.045)
+    d = smin(d, oval(m, p3(0.068, 1.352, 0.040), p3(0.092, 0.070, 0.062)), 0.030)
+    d = smin(d, oval(p, p3(0.0, 1.385, -0.022), p3(0.180, 0.085, 0.100)), 0.035)
+    d = smin(d, cone(m, p3(0.030, 1.490, -0.028), p3(0.168, 1.440, -0.022), 0.040, 0.048), 0.035)
+    d = smin(d, oval(m, p3(0.188, 1.412, -0.018), p3(0.066, 0.070, 0.068)), 0.028)
+    d
+}
+
+fn skirt(p: P3) -> f32 {
+    let t = sat((1.070 - p.y) / 0.34)
+    let angle = std.f32.atan2(p.x, p.z)
+    let fold = 1.0 + 0.055 * t * std.f32.sin(angle * 13.0 + 3.0 * noise(p3(angle * 2.0, p.y * 4.0, 0.0))) + 0.035 * t * std.f32.sin(angle * 23.0 + 1.0)
+    let rx = (0.142 + 0.072 * t) * fold
+    let rz = (0.106 + 0.052 * t) * fold
+    let d = (std.f32.hypot(p.x / rx, p.z / rz) - 1.0) * fmin(rx, rz)
+    d = smax(d, p.y - 1.060, 0.03)
+    d = smax(d, 0.725 - p.y, 0.008)
+    // Split at the front.
+    let slit = fmax(fabs(p.x) - fmax(0.930 - p.y, 0.0) * 0.34, 0.0 - p.z)
+    fmax(d, 0.0 - slit)
+}
+
+fn sleeve(s: Figure, side: u64, p: P3) -> f32 {
+    let a = s.arms[side]
+    let upper = a.shoulder.mix(a.elbow, 0.45)
+    let end = a.elbow.mix(a.wrist, 0.78)
+    let d = cone(p, a.shoulder, upper, 0.062, 0.052)
+    d = smin(d, cone(p, upper, a.elbow, 0.052, 0.045), 0.02)
+    d = smin(d, cone(p, a.elbow, end, 0.047, 0.033), 0.012)
+    // Cloth gathers at the elbow.
+    let near = step01(0.13, 0.02, p.sub(a.elbow).length())
+    d + 0.0042 * near * std.f32.sin(p.sub(a.elbow).dot(a.elbow.sub(a.shoulder).unit()) * 190.0 + 5.0 * noise(p.scale(22.0)))
+}
+
+/// A groove every `spacing` of `x`: the stitched channels of a padded tunic.
+fn stitch(x: f32, spacing: f32) -> f32 {
+    let f = x / spacing
+    let off = fabs(f - std.f32.floor(f) - 0.5) * spacing
+    let k = off / 0.0042
+    std.f32.exp(0.0 - k * k)
+}
+
+fn tunic(s: Figure, p: P3) -> f32 {
+    let body = smin(trunk(p), skirt(p), 0.02)
+    let arm = fmin(sleeve(s, 0, p), sleeve(s, 1, p))
+    let quilt = stitch(std.f32.atan2(p.x, p.z) * 0.14, 0.040) * step01(1.455, 1.40, p.y)
+    let body = body + 0.0026 * quilt
+    let arm = arm + 0.0016 * stitch(p.y + fabs(p.x) * 0.5, 0.045)
+    let d = smin(body, arm, 0.016)
+    // Cloth is never smooth.
+    d += 0.0030 * (noise(p3(p.x * 34.0, p.y * 55.0, p.z * 34.0)) - 0.5) * step01(1.20, 1.04, p.y)
+    d += 0.0016 * (noise(p.scale(60.0)) - 0.5)
+    // Standing collar, open at the throat.
+    let radial = std.f32.hypot(p.x, (p.z + 0.016) * 0.92)
+    let top = 1.530 - 0.020 * step01(-0.02, 0.07, p.z)
+    let collar = smax(smax(radial - 0.0665 - 0.10 * fmax(1.50 - p.y, 0.0), p.y - top, 0.005), 1.455 - p.y, 0.01)
+    d = smin(d, collar, 0.012)
+    if p.y > 1.455 {
+        let notch = fmax(fabs(p.x) - fmax(p.y - 1.475, 0.0) * 0.45, 0.0 - p.z)
+        d = fmax(d, 0.0 - notch)
+        d = smax(d, 0.0555 - radial, 0.004)
+    }
+    d
+}
+
+fn trousers(p: P3) -> f32 {
+    let right = p.x < 0.0
+    let m = p3(fabs(p.x), p.y, p.z)
+    let lead: f32 = if right { 0.045 } else { -0.035 }
+    let hip = p3(0.085, 0.930, -0.004)
+    let knee = p3(0.130, 0.520, 0.012 + lead * 0.5)
+    let ankle = p3(0.168, 0.100, lead)
+    let d = oval(p, p3(0.0, 0.965, -0.004), p3(0.138, 0.105, 0.100))
+    let leg = cone(m, hip, knee, 0.080, 0.054)
+    leg = smin(leg, cone(m, knee, ankle, 0.055, 0.040), 0.012)
+    d = smin(d, leg, 0.025)
+    let near = step01(0.17, 0.02, m.sub(knee).length())
+    d += 0.0026 * near * std.f32.sin(p.y * 115.0 + 9.0 * noise(p.scale(20.0))) * noise(p.scale(28.0)) * 1.6
+    d + 0.0022 * (noise(p3(p.x * 30.0, p.y * 45.0, p.z * 30.0)) - 0.5)
+}
+
+fn boots(p: P3) -> f32 {
+    let right = p.x < 0.0
+    let m = p3(fabs(p.x), p.y, p.z)
+    let lead: f32 = if right { 0.045 } else { -0.035 }
+    let knee = p3(0.130, 0.520, 0.012 + lead * 0.5)
+    let ankle = p3(0.168, 0.100, lead)
+    let top = knee.mix(ankle, 0.42)
+    let d = cone(m, top, ankle, 0.061, 0.049)
+    // Folded cuff.
+    d = smin(d, cone(m, top, knee.mix(ankle, 0.52), 0.067, 0.065), 0.004)
+    d = smax(d, m.y - top.y, 0.006)
+    let toe = p3(0.195, 0.038, lead + 0.135)
+    d = smin(d, cone(m, p3(0.168, 0.060, lead - 0.005), toe, 0.054, 0.044), 0.022)
+    d = smin(d, oval(m, p3(0.168, 0.048, lead - 0.018), p3(0.050, 0.052, 0.056)), 0.015)
+    d += 0.0028 * step01(0.09, 0.02, m.sub(ankle).length()) * std.f32.sin(p.y * 260.0 + 4.0 * noise(p.scale(30.0)))
+    // A flat sole with a welt.
+    let welt = smax(cone(m, p3(0.168, 0.012, lead - 0.020), p3(0.197, 0.012, lead + 0.138), 0.060, 0.051), m.y - 0.020, 0.002)
+    smax(fmin(d, welt), -0.006 - p.y, 0.002)
+}
+
+fn belt(p: P3) -> f32 {
+    let body = smin(trunk(p), skirt(p), 0.02)
+    let high = 1.052 - 0.018 * step01(0.0, 0.11, p.z)
+    let d = smax(body - 0.0075, fabs(p.y - high) - 0.029, 0.004)
+    let second = smax(body - 0.0105, fabs(p.y - high + 0.052 + p.x * 0.20) - 0.015, 0.003)
+    fmin(d, second) + 0.0007 * (noise(p.scale(120.0)) - 0.5)
+}
+
+fn bracer(s: Figure, side: u64, p: P3) -> f32 {
+    let arm = s.arms[side]
+    let a = arm.elbow.mix(arm.wrist, 0.36)
+    let b = arm.elbow.mix(arm.wrist, 0.92)
+    let dir = b.sub(a).unit()
+    let h = p.sub(a).dot(dir)
+    let len = b.sub(a).length()
+    let d = cone(p, a, b, 0.0465, 0.0370)
+    let rim = step01(0.010, 0.003, fabs(h - 0.006)) + step01(0.010, 0.003, fabs(h - len + 0.006))
+    let straps = step01(0.008, 0.004, fabs(h - len * 0.33)) + step01(0.008, 0.004, fabs(h - len * 0.66))
+    d -= 0.0028 * rim + 0.0022 * straps
+    smax(smax(d, 0.0 - h, 0.003), h - len, 0.003)
+}
+
+fn around(h: Hand, angle: f32, r: f32, along: f32) -> P3 {
+    h.c.add(h.a.scale(along)).add(h.u.scale(std.f32.cos(angle) * r)).add(h.v.scale(std.f32.sin(angle) * r))
+}
+
+fn glove(h: Hand, forearm: P3, p: P3) -> f32 {
+    if p.sub(h.c).length() > 0.19 { return p.sub(h.c).length() - 0.17 }
+    let palm: f32 = 10.0
+    let fingers: f32 = 10.0
+    for i in 0..4u32 {
+        let k = i.to_u64()
+        let along: [f32; 4] = [0.0310, 0.0102, -0.0106, -0.0305]
+        let thick: [f32; 4] = [0.0107, 0.0110, 0.0106, 0.0095]
+        let fr = thick[k]
+        let r = h.radius + fr
+        let z = along[k]
+        let knuckle = around(h, 1.15, r + 0.0075, z)
+        let mid = around(h, 1.15 + 1.25 * h.close, r + 0.0010, z * 0.98)
+        let distal = around(h, 1.15 + 2.30 * h.close, r, z * 0.96)
+        let tip = around(h, 1.15 + 3.15 * h.close, r - 0.0010, z * 0.94)
+        let finger = cone(p, knuckle, mid, fr * 1.06, fr)
+        finger = smin(finger, cone(p, mid, distal, fr, fr * 0.93), 0.002)
+        finger = smin(finger, cone(p, distal, tip, fr * 0.93, fr * 0.85), 0.002)
+        fingers = smin(fingers, finger, 0.0016)
+        palm = smin(palm, cone(p, h.wrist.add(h.a.scale(z * 0.45)), knuckle, 0.0165, fr * 1.12), 0.010)
+    }
+    // Thumb, on the pommel side.
+    let base = h.wrist.add(h.a.scale(0.020))
+    let first = around(h, -0.15, h.radius + 0.0240, 0.043)
+    let second = around(h, -1.05 * h.close, h.radius + 0.0135, 0.047)
+    let tip = around(h, -2.05 * h.close, h.radius + 0.0105, 0.043)
+    let thumb = cone(p, base, first, 0.0170, 0.0135)
+    thumb = smin(thumb, cone(p, first, second, 0.0135, 0.0115), 0.004)
+    thumb = smin(thumb, cone(p, second, tip, 0.0115, 0.0100), 0.002)
+    let d = smin(smin(palm, fingers, 0.004), thumb, 0.006)
+    // Cuff into the bracer.
+    let back = h.wrist.add(forearm.scale(0.060))
+    d = smin(d, cone(p, h.wrist, back, 0.0285, 0.0360), 0.012)
+    d + 0.0008 * (noise(p.scale(150.0)) - 0.5)
+}
+
+pub fn field(s: Figure, part: u32, p: P3) -> f32 {
+    if part >= PART_ROCK { return land_field(part, p) }
+    if part == PART_SKIN { return skin_field(p) }
+    if part == PART_TUNIC { return tunic(s, p) }
+    if part == PART_TROUSERS { return trousers(p) }
+    if part == PART_BOOTS { return boots(p) }
+    if part == PART_BELT { return belt(p) }
+    if part == PART_BRACERS { return fmin(bracer(s, 0, p), bracer(s, 1, p)) }
+    let a = s.arms[0]
+    let b = s.arms[1]
+    fmin(glove(s.hands[0], a.elbow.sub(a.wrist).unit(), p), glove(s.hands[1], b.elbow.sub(b.wrist).unit(), p))
+}
+
+/// Per vertex colour; the material multiplies it.
+pub fn paint(part: u32, p: P3, n: P3) -> u32 {
+    if part >= PART_ROCK { return land_paint(p, n) }
+    if part == PART_SKIN {
+        let c = skin_colour(p)
+        return rgb(c.x, c.y, c.z)
+    }
+    // Wear and dirt: darker low and in patches.
+    let dirt = 0.72 + 0.42 * fbm(p.scale(14.0), 4)
+    let low = 1.0 - 0.25 * step01(0.45, 0.0, p.y)
+    let edge = 1.0 + 0.10 * sat(n.y)
+    let v = sat(dirt * low * edge * 0.9)
+    rgb(v, v, v)
+}
+
+/// The whole character for collisions, without the sword.
+pub fn body_distance(s: Figure, p: P3) -> f32 {
+    // Only the neck of the skin: the head turns, and the hair system has its own field for it.
+    let d = fmin(tunic(s, p), smax(skin_field(p), p.y - 1.555, 0.004))
+    let d = fmin(d, fmin(trousers(p), boots(p)))
+    let d = fmin(d, belt(p))
+    let d = fmin(d, fmin(bracer(s, 0, p), bracer(s, 1, p)))
+    if p.y < 1.1 {
+        let a = s.arms[0]
+        let b = s.arms[1]
+        return fmin(d, fmin(glove(s.hands[0], a.elbow.sub(a.wrist).unit(), p), glove(s.hands[1], b.elbow.sub(b.wrist).unit(), p)))
+    }
+    d
+}

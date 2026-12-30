@@ -1,0 +1,179 @@
+/// Triangle meshes, the surface nets mesher over a distance field, and the scene file.
+namespace warrior
+
+pub struct Geo {
+    pos: Vec<P3>
+    nrm: Vec<P3>
+    /// 0xBBGGRR, read by the renderer as (byte / 255)^2.
+    col: Vec<u32>
+    idx: Vec<u32>
+}
+
+pub fn Geo.empty() -> Geo { Geo { pos: [], nrm: [], col: [], idx: [] } }
+
+pub fn Geo.vertex(mut m: Geo, p: P3, n: P3, colour: u32) -> u32 {
+    let i = m.pos.len().to_u32()
+    m.pos.push(p)
+    m.nrm.push(n)
+    m.col.push(colour)
+    i
+}
+
+pub fn Geo.quad(mut m: Geo, a: u32, b: u32, c: u32, d: u32) {
+    m.idx.push(a)
+    m.idx.push(b)
+    m.idx.push(c)
+    m.idx.push(a)
+    m.idx.push(c)
+    m.idx.push(d)
+}
+
+pub fn rgb(r: f32, g: f32, b: f32) -> u32 {
+    let x = (std.f32.sqrt(sat(r)) * 255.0).to_u32()
+    let y = (std.f32.sqrt(sat(g)) * 255.0).to_u32()
+    let z = (std.f32.sqrt(sat(b)) * 255.0).to_u32()
+    x | (y << 8) | (z << 16)
+}
+
+/// Area weighted normals from the triangles.
+pub fn Geo.smooth_normals(mut m: Geo) {
+    for i in 0..m.nrm.len() { m.nrm[i] = p3(0.0, 0.0, 0.0) }
+    let t: u64 = 0
+    while t < m.idx.len() {
+        let a = m.idx[t].to_u64()
+        let b = m.idx[t + 1].to_u64()
+        let c = m.idx[t + 2].to_u64()
+        let f = m.pos[b].sub(m.pos[a]).cross(m.pos[c].sub(m.pos[a]))
+        m.nrm[a] = m.nrm[a].add(f)
+        m.nrm[b] = m.nrm[b].add(f)
+        m.nrm[c] = m.nrm[c].add(f)
+        t += 3
+    }
+    for i in 0..m.nrm.len() { m.nrm[i] = m.nrm[i].unit() }
+}
+
+fn gradient(s: Figure, part: u32, p: P3, e: f32) -> P3 {
+    let a = field(s, part, p3(p.x + e, p.y - e, p.z - e))
+    let b = field(s, part, p3(p.x - e, p.y - e, p.z + e))
+    let c = field(s, part, p3(p.x - e, p.y + e, p.z - e))
+    let d = field(s, part, p3(p.x + e, p.y + e, p.z + e))
+    p3(a - b - c + d, 0.0 - a - b + c + d, 0.0 - a + b - c + d).unit()
+}
+
+/// Surface nets over one part of the figure. Only the blocks near the surface are sampled.
+pub fn polygonize(s: Figure, part: u32, low: P3, high: P3, cell: f32) -> Geo {
+    let m = Geo.empty()
+    let nx = ((high.x - low.x) / cell).to_u64() + 2
+    let ny = ((high.y - low.y) / cell).to_u64() + 2
+    let nz = ((high.z - low.z) / cell).to_u64() + 2
+    let values: Vec<f32> = Vec.filled<f32>(nx * ny * nz, 1.0)
+    let block: u64 = 8
+    let far = cell * 11.0
+    let bz: u64 = 0
+    while bz < nz {
+        let by: u64 = 0
+        while by < ny {
+            let bx: u64 = 0
+            while bx < nx {
+                let centre = low.add(p3(bx.to_f32() + 3.5, by.to_f32() + 3.5, bz.to_f32() + 3.5).scale(cell))
+                let d = field(s, part, centre)
+                let skip = fabs(d) > far
+                for z in bz..std.num.min(bz + block, nz) {
+                    for y in by..std.num.min(by + block, ny) {
+                        for x in bx..std.num.min(bx + block, nx) {
+                            let i = (z * ny + y) * nx + x
+                            values[i] = if skip { d } else { field(s, part, low.add(p3(x.to_f32(), y.to_f32(), z.to_f32()).scale(cell))) }
+                        }
+                    }
+                }
+                bx += block
+            }
+            by += block
+        }
+        bz += block
+    }
+
+    let cx = nx - 1
+    let cy = ny - 1
+    let cz = nz - 1
+    let none: u32 = 0xFFFF_FFFF
+    let owner: Vec<u32> = Vec.filled<u32>(cx * cy * cz, none)
+    let offsets: [u64; 8] = [0, 1, nx, nx + 1, nx * ny, nx * ny + 1, nx * ny + nx, nx * ny + nx + 1]
+    for z in 0..cz {
+        for y in 0..cy {
+            for x in 0..cx {
+                let base = (z * ny + y) * nx + x
+                let mask: u32 = 0
+                for i in 0..8u32 {
+                    if values[base + offsets[i.to_u64()]] < 0.0 { mask |= 1u32 << i }
+                }
+                if mask == 0 || mask == 255 { continue }
+                let sum = p3(0.0, 0.0, 0.0)
+                let crossings: f32 = 0.0
+                for i in 0..8u32 {
+                    for bit in 0..3u32 {
+                        let j = i | (1u32 << bit)
+                        if j == i { continue }
+                        let va = values[base + offsets[i.to_u64()]]
+                        let vb = values[base + offsets[j.to_u64()]]
+                        if (va < 0.0) == (vb < 0.0) { continue }
+                        let t = va / (va - vb)
+                        let a = p3((i & 1).to_f32(), ((i >> 1) & 1).to_f32(), ((i >> 2) & 1).to_f32())
+                        let b = p3((j & 1).to_f32(), ((j >> 1) & 1).to_f32(), ((j >> 2) & 1).to_f32())
+                        sum = sum.add(a.mix(b, t))
+                        crossings += 1.0
+                    }
+                }
+                let rough = low.add(p3(x.to_f32(), y.to_f32(), z.to_f32()).add(sum.scale(1.0 / crossings)).scale(cell))
+                // Project on the exact surface.
+                let n = gradient(s, part, rough, cell * 0.35)
+                let p = rough.sub(n.scale(std.f32.clamp(field(s, part, rough), 0.0 - cell * 0.6, cell * 0.6)))
+                let normal = gradient(s, part, p, cell * 0.35)
+                owner[(z * cy + y) * cx + x] = m.vertex(p, normal, paint(part, p, normal))
+            }
+        }
+    }
+
+    let strides: [u64; 3] = [1, nx, nx * ny]
+    let cell_strides: [u64; 3] = [1, cx, cx * cy]
+    for z in 1..cz {
+        for y in 1..cy {
+            for x in 1..cx {
+                let base = (z * ny + y) * nx + x
+                let here = (z * cy + y) * cx + x
+                let inside = values[base] < 0.0
+                for axis in 0..3 {
+                    if (values[base + strides[axis]] < 0.0) == inside { continue }
+                    let du = cell_strides[(axis + 1) % 3]
+                    let dv = cell_strides[(axis + 2) % 3]
+                    let a = owner[here - du - dv]
+                    let b = owner[here - dv]
+                    let c = owner[here]
+                    let d = owner[here - du]
+                    if a == none || b == none || c == none || d == none { continue }
+                    m.quad(a, if inside { b } else { d }, c, if inside { d } else { b })
+                }
+            }
+        }
+    }
+    m
+}
+
+// Scene file: "WSCN", object count, then for each object the name and the mesh. -------------------
+
+fn put_point(mut b: std.bytes.Bytes, p: P3) {
+    b.push_u32_le(p.x.to_bits())
+    b.push_u32_le(p.y.to_bits())
+    b.push_u32_le(p.z.to_bits())
+}
+
+pub fn pack(mut b: std.bytes.Bytes, name: str, m: Geo) {
+    b.push_u32_le(name.len().to_u32())
+    b.push_str(name)
+    b.push_u32_le(m.pos.len().to_u32())
+    b.push_u32_le((m.idx.len() / 3).to_u32())
+    for i in 0..m.pos.len() { put_point(mut b, m.pos[i]) }
+    for i in 0..m.nrm.len() { put_point(mut b, m.nrm[i]) }
+    for i in 0..m.col.len() { b.push_u32_le(m.col[i]) }
+    for i in 0..m.idx.len() { b.push_u32_le(m.idx[i]) }
+}

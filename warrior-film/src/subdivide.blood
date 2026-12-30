@@ -1,0 +1,154 @@
+/// Catmull-Clark, as in the head of ../../trainer.
+namespace warrior
+
+/// A point of the cage or of a finer mesh: position, lip colour, lid weight and nostril shade.
+@derive(Copy)
+struct Dot {
+    p: P3
+    lip: f32
+    lid: f32
+    dark: f32
+}
+
+fn Dot.add(a: Dot, b: Dot) -> Dot { Dot { p: a.p.add(b.p), lip: a.lip + b.lip, lid: a.lid + b.lid, dark: a.dark + b.dark } }
+fn Dot.scale(a: Dot, s: f32) -> Dot { Dot { p: a.p.scale(s), lip: a.lip * s, lid: a.lid * s, dark: a.dark * s } }
+fn no_dot() -> Dot { Dot { p: p3(0.0, 0.0, 0.0), lip: 0.0, lid: 0.0, dark: 0.0 } }
+
+/// Faces of any size: `corners` holds them one after the other, `starts` where each begins.
+struct Poly {
+    dots: Vec<Dot>
+    corners: Vec<u32>
+    starts: Vec<u32>
+}
+
+fn face_cage() -> Poly {
+    let out = Poly { dots: [], corners: [], starts: [] }
+    let points = CAGE_POINTS.len() / 6
+    for i in 0..points {
+        let o = i * 6
+        out.dots.push(Dot { p: p3(CAGE_POINTS[o], CAGE_POINTS[o + 1], CAGE_POINTS[o + 2]), lip: CAGE_POINTS[o + 3], lid: CAGE_POINTS[o + 4], dark: CAGE_POINTS[o + 5] })
+    }
+    let at: u64 = 0
+    while at < CAGE_FACES.len() {
+        let size = CAGE_FACES[at].to_u64()
+        out.starts.push(out.corners.len().to_u32())
+        for k in 0..size { out.corners.push(CAGE_FACES[at + 1 + k]) }
+        at += size + 1
+    }
+    out.starts.push(out.corners.len().to_u32())
+    out
+}
+
+/// One step of Catmull-Clark. An open edge keeps its own curve.
+fn subdivide(mesh: Poly) -> Poly {
+    let n = mesh.dots.len()
+    let faces = mesh.starts.len() - 1
+    let face_dots: Vec<Dot> = []
+    for f in 0..faces {
+        let from = mesh.starts[f].to_u64()
+        let to = mesh.starts[f + 1].to_u64()
+        let sum = no_dot()
+        for k in from..to { sum = sum.add(mesh.dots[mesh.corners[k].to_u64()]) }
+        face_dots.push(sum.scale(1.0 / (to - from).to_f32()))
+    }
+
+    // Each edge once, found from its lower corner.
+    let none: u32 = 0xFFFF_FFFF
+    let head_edge: Vec<u32> = Vec.filled<u32>(n, none)
+    let next_edge: Vec<u32> = []
+    let ends: Vec<u32> = []
+    let uses: Vec<u32> = []
+    let sums: Vec<Dot> = []
+    let edge_of: Vec<u32> = []
+    for f in 0..faces {
+        let from = mesh.starts[f].to_u64()
+        let to = mesh.starts[f + 1].to_u64()
+        for k in from..to {
+            let a = mesh.corners[k]
+            let b = mesh.corners[if k + 1 < to { k + 1 } else { from }]
+            let low = if a < b { a } else { b }
+            let high = if a < b { b } else { a }
+            let e = head_edge[low.to_u64()]
+            while e != none && ends[e.to_u64() * 2 + 1] != high { e = next_edge[e.to_u64()] }
+            if e == none {
+                e = uses.len().to_u32()
+                ends.push(low)
+                ends.push(high)
+                uses.push(0)
+                sums.push(no_dot())
+                next_edge.push(head_edge[low.to_u64()])
+                head_edge[low.to_u64()] = e
+            }
+            let i = e.to_u64()
+            uses[i] += 1
+            sums[i] = sums[i].add(face_dots[f])
+            edge_of.push(e)
+        }
+    }
+
+    // What each old corner sees around it.
+    let face_sum: Vec<Dot> = Vec.filled<Dot>(n, no_dot())
+    let face_count: Vec<u32> = Vec.filled<u32>(n, 0)
+    for f in 0..faces {
+        for k in mesh.starts[f].to_u64()..mesh.starts[f + 1].to_u64() {
+            let i = mesh.corners[k].to_u64()
+            face_sum[i] = face_sum[i].add(face_dots[f])
+            face_count[i] += 1
+        }
+    }
+    let mid_sum: Vec<Dot> = Vec.filled<Dot>(n, no_dot())
+    let mid_count: Vec<u32> = Vec.filled<u32>(n, 0)
+    let border_sum: Vec<Dot> = Vec.filled<Dot>(n, no_dot())
+    let border_count: Vec<u32> = Vec.filled<u32>(n, 0)
+    let edge_dots: Vec<Dot> = []
+    for e in 0..uses.len() {
+        let a = ends[e * 2].to_u64()
+        let b = ends[e * 2 + 1].to_u64()
+        let both = mesh.dots[a].add(mesh.dots[b])
+        let mid = both.scale(0.5)
+        mid_sum[a] = mid_sum[a].add(mid)
+        mid_sum[b] = mid_sum[b].add(mid)
+        mid_count[a] += 1
+        mid_count[b] += 1
+        if uses[e] == 2 {
+            edge_dots.push(both.add(sums[e]).scale(0.25))
+        } else {
+            edge_dots.push(mid)
+            border_sum[a] = border_sum[a].add(mesh.dots[b])
+            border_sum[b] = border_sum[b].add(mesh.dots[a])
+            border_count[a] += 1
+            border_count[b] += 1
+        }
+    }
+
+    let out = Poly { dots: [], corners: [], starts: [] }
+    for i in 0..n {
+        let old = mesh.dots[i]
+        if border_count[i] > 0 {
+            out.dots.push(old.scale(0.75).add(border_sum[i].scale(0.25 / border_count[i].to_f32())))
+        } else if face_count[i] == 0 {
+            out.dots.push(old)
+        } else {
+            let m = face_count[i].to_f32()
+            let q = face_sum[i].scale(1.0 / m)
+            let r = mid_sum[i].scale(2.0 / mid_count[i].to_f32())
+            out.dots.push(q.add(r).add(old.scale(m - 3.0)).scale(1.0 / m))
+        }
+    }
+    for f in 0..faces { out.dots.push(face_dots[f]) }
+    for e in 0..edge_dots.len() { out.dots.push(edge_dots[e]) }
+    for f in 0..faces {
+        let from = mesh.starts[f].to_u64()
+        let to = mesh.starts[f + 1].to_u64()
+        for k in from..to {
+            let before = if k > from { k - 1 } else { to - 1 }
+            out.starts.push(out.corners.len().to_u32())
+            out.corners.push(mesh.corners[k])
+            out.corners.push((n + faces).to_u32() + edge_of[k])
+            out.corners.push((n + f).to_u32())
+            out.corners.push((n + faces).to_u32() + edge_of[before])
+        }
+    }
+    out.starts.push(out.corners.len().to_u32())
+    out
+}

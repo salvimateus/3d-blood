@@ -1,0 +1,91 @@
+/// Parametric patches written into the caller's buffers. Each patch has its own vertices,
+/// so the boundary between two patches is a hard edge.
+namespace sword
+
+/// Position, normal, tangent, four surface coordinates and the material identifier.
+pub const VERTEX_FLOATS: u64 = 14
+
+pub const MAT_BLADE: f32 = 0.0
+pub const MAT_FORGED: f32 = 1.0
+pub const MAT_LEATHER: f32 = 2.0
+pub const MAT_STONE: f32 = 3.0
+pub const MAT_GUARD: f32 = 4.0
+
+/// One point of a surface. `out` only has to be on the outer side; it orients the normal.
+@derive(Copy)
+pub struct Sample {
+    p: V3
+    out: V3
+    a: f32 = 0.0
+    b: f32 = 0.0
+    c: f32 = 0.0
+    d: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Cursor {
+    verts: u64 = 0
+    indices: u64 = 0
+    overflow: bool = false
+}
+
+const DELTA: f32 = 0.0006
+
+/// Adds a grid of `cols` by `rows` quads over the parameters u and v in [0, 1].
+/// The tangent follows v.
+pub fn patch(mut cur: Cursor, mut verts: [f32], mut indices: [u32], material: f32, cols: u64, rows: u64, shape: (f32, f32) -> Sample) {
+    let width = cols + 1
+    let count = width * (rows + 1)
+    if (cur.verts + count) * VERTEX_FLOATS > verts.len() || cur.indices + cols * rows * 6 > indices.len() {
+        cur.overflow = true
+        return
+    }
+    let first = cur.verts
+    for row in 0..=rows {
+        let v = row.to_f32() / rows.to_f32()
+        for col in 0..=cols {
+            let u = col.to_f32() / cols.to_f32()
+            let s = shape(u, v)
+            // Points and tips collapse a whole edge; the normal is taken just inside.
+            let iu = std.f32.clamp(u, 0.002, 0.998)
+            let iv = std.f32.clamp(v, 0.0015, 0.9985)
+            let du = shape(iu + DELTA, iv).p.sub(shape(iu - DELTA, iv).p)
+            let dv = shape(iu, iv + DELTA).p.sub(shape(iu, iv - DELTA).p)
+            let raw = du.cross(dv).unit()
+            let n = if raw.dot(s.out) < 0.0 { raw.scale(-1.0) } else { raw }
+            let t = dv.unit()
+            let o = cur.verts * VERTEX_FLOATS
+            verts[o] = s.p.x
+            verts[o + 1] = s.p.y
+            verts[o + 2] = s.p.z
+            verts[o + 3] = n.x
+            verts[o + 4] = n.y
+            verts[o + 5] = n.z
+            verts[o + 6] = t.x
+            verts[o + 7] = t.y
+            verts[o + 8] = t.z
+            verts[o + 9] = s.a
+            verts[o + 10] = s.b
+            verts[o + 11] = s.c
+            verts[o + 12] = s.d
+            verts[o + 13] = material
+            cur.verts += 1
+        }
+    }
+    for row in 0..rows {
+        for col in 0..cols {
+            let a = (first + row * width + col).to_u32()
+            let b = a + 1
+            let c = a + width.to_u32()
+            let d = c + 1
+            let i = cur.indices
+            indices[i] = a
+            indices[i + 1] = b
+            indices[i + 2] = c
+            indices[i + 3] = b
+            indices[i + 4] = d
+            indices[i + 5] = c
+            cur.indices += 6
+        }
+    }
+}

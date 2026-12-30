@@ -1,0 +1,69 @@
+/// One-time construction: the mannequin, the guide grooms and the interpolation maps.
+namespace hair.demo
+
+const NEAR: u64 = 24
+
+/// Fills the grooms of every style. `rest` holds `STYLES` state buffers; `guide_roots` xyz.
+pub fn build_grooms(cdf: [f32], guides: u64, mut rest: [f32], mut guide_roots: [f32]) {
+    let curve: Vec<hair.V3> = Vec.filled<hair.V3>(hair.POINTS, hair.v3(0.0, 0.0, 0.0))
+    let block = guides / 4 * hair.GROUP_FLOATS
+    for g in 0..guides {
+        let (u, v) = hair.sequence(g.to_u32())
+        let (root, normal, _) = scalp_point(cdf, u, v)
+        guide_roots[g * 3] = root.x
+        guide_roots[g * 3 + 1] = root.y
+        guide_roots[g * 3 + 2] = root.z
+        for style in 0..STYLES {
+            grow(style, root, normal, hair.hash2(g.to_u32(), 3), mut curve.items.slice_mut(0, hair.POINTS))
+            for k in 0..hair.POINTS { hair.set_particle(mut rest[style * block..(style + 1) * block], g, k, curve[k]) }
+        }
+    }
+}
+
+/// `roots`: per map texel, (root, length factor) and (normal, seed).
+/// `maps`: per style and texel, (three guides, lock) and (three weights, side).
+pub fn build_maps(cdf: [f32], guide_roots: [f32], mut roots: [f32], mut maps: [f32]) {
+    let texels = MAP_U * MAP_V
+    let points: Vec<f32> = Vec.filled<f32>(texels * 3, 0.0)
+    for j in 0..MAP_V {
+        for i in 0..MAP_U {
+            let t = j * MAP_U + i
+            let u = (i.to_f32() + 0.5) / MAP_U.to_f32()
+            let v = (j.to_f32() + 0.5) / MAP_V.to_f32()
+            let (root, normal, _) = scalp_point(cdf, u, v)
+            points[t * 3] = root.x
+            points[t * 3 + 1] = root.y
+            points[t * 3 + 2] = root.z
+            // Baby hairs at the root line are short and thin.
+            let edge = hair.smooth(0.0, 0.075, v)
+            roots[t * 8] = root.x
+            roots[t * 8 + 1] = root.y
+            roots[t * 8 + 2] = root.z
+            roots[t * 8 + 3] = 0.30 + 0.70 * edge
+            roots[t * 8 + 4] = normal.x
+            roots[t * 8 + 5] = normal.y
+            roots[t * 8 + 6] = normal.z
+            roots[t * 8 + 7] = hair.hash2(t.to_u32(), 5)
+        }
+    }
+    let count = guide_roots.len() / 3
+    let near: Vec<u32> = Vec.filled<u32>(texels * NEAR, 0)
+    hair.nearest(points.view_of(), guide_roots, NEAR, mut near.items.slice_mut(0, texels * NEAR))
+    let texel_side: Vec<u32> = Vec.filled<u32>(texels, 0)
+    let guide_side: Vec<u32> = Vec.filled<u32>(count, 0)
+    let ids: Vec<f32> = Vec.filled<f32>(texels * 4, 0.0)
+    let weights: Vec<f32> = Vec.filled<f32>(texels * 4, 0.0)
+    for style in 0..STYLES {
+        for t in 0..texels { texel_side[t] = side_of(style, hair.v3(points[t * 3], points[t * 3 + 1], points[t * 3 + 2])) }
+        for g in 0..count { guide_side[g] = side_of(style, hair.v3(guide_roots[g * 3], guide_roots[g * 3 + 1], guide_roots[g * 3 + 2])) }
+        let locks = std.num.max(count / LOCK_SHARE[style], 1)
+        hair.weigh(points.view_of(), texel_side.view_of(), guide_roots, guide_side.view_of(), near.view_of(), NEAR, locks, mut ids.items.slice_mut(0, texels * 4), mut weights.items.slice_mut(0, texels * 4))
+        for t in 0..texels {
+            let o = (style * texels + t) * 8
+            for k in 0..4u64 {
+                maps[o + k] = ids[t * 4 + k]
+                maps[o + 4 + k] = weights[t * 4 + k]
+            }
+        }
+    }
+}

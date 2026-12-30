@@ -1,0 +1,255 @@
+/// The geometry of the shot: built one time, then posed for one still or for every frame of the film.
+namespace warrior
+
+/// How a part moves: not at all, with the breathing, with the breathing and the head turn, or from
+/// the cape simulation.
+pub const STILL: u32 = 0
+pub const BREATHES: u32 = 1
+pub const HEAD_TURNS: u32 = 2
+pub const SIMULATED: u32 = 3
+
+pub struct Part {
+    name: str
+    moves: u32
+    geo: Geo
+    /// How far each vertex follows the upper lid; empty where none does.
+    lid: Vec<f32>
+}
+
+fn part(mut parts: Vec<Part>, name: str, moves: u32, move geo: Geo) {
+    parts.push(Part { name: name.clone(), moves, geo, lid: [] })
+}
+
+/// Every part at rest, in the order of the scene file. The cape and its hem take the positions of
+/// `cape`, the first frame that will be shown.
+fn parts_of(s: Figure, cape: [P3], nu: u64, nv: u64) -> Vec<Part> needs { std.sys.Stdio } {
+    let parts: Vec<Part> = []
+    // Name, motion, then the part, box and cell of each garment.
+    let (head, lid) = face_mesh()
+    lifted(mut head)
+    parts.push(Part { name: "skin".clone(), moves: HEAD_TURNS, geo: move head, lid: move lid })
+    let (whites, irises, corneas, wet, corner) = eye_meshes()
+    lifted(mut whites)
+    lifted(mut irises)
+    lifted(mut corneas)
+    lifted(mut wet)
+    lifted(mut corner)
+    part(mut parts, "sclera", HEAD_TURNS, move whites)
+    part(mut parts, "iris", HEAD_TURNS, move irises)
+    part(mut parts, "cornea", HEAD_TURNS, move corneas)
+    part(mut parts, "wet", HEAD_TURNS, move wet)
+    part(mut parts, "caruncle", HEAD_TURNS, move corner)
+    note("face done")
+    part(mut parts, "tunic", BREATHES, polygonize(s, PART_TUNIC, p3(-0.50, 0.70, -0.22), p3(0.50, 1.55, 0.26), 0.0030))
+    part(mut parts, "trousers", STILL, polygonize(s, PART_TROUSERS, p3(-0.26, 0.05, -0.18), p3(0.26, 1.08, 0.18), 0.0036))
+    part(mut parts, "boots", STILL, polygonize(s, PART_BOOTS, p3(-0.30, -0.02, -0.16), p3(0.30, 0.40, 0.27), 0.0025))
+    part(mut parts, "belt", BREATHES, polygonize(s, PART_BELT, p3(-0.22, 0.93, -0.19), p3(0.22, 1.09, 0.18), 0.0022))
+    part(mut parts, "bracers", BREATHES, polygonize(s, PART_BRACERS, p3(-0.48, 0.82, -0.18), p3(0.42, 1.20, 0.20), 0.0018))
+    part(mut parts, "gloves", STILL, polygonize(s, PART_GLOVES, p3(-0.45, 0.66, -0.10), p3(0.38, 1.03, 0.24), 0.0013))
+    note("clothes done")
+
+    part(mut parts, "cape", SIMULATED, cape_mesh(cape, nu, nv))
+    part(mut parts, "hem", SIMULATED, hem_of(cape, nu))
+    let grid = body_grid(s, p3(-0.30, 1.0, -0.24), p3(0.30, 1.62, 0.30), 0.005)
+    let top = cape_top(grid)
+    let (metal, strap) = hardware(grid, top.view_of())
+    part(mut parts, "metal", BREATHES, move metal)
+    part(mut parts, "strap", BREATHES, move strap)
+
+    let (steel, forged, grip) = sword()
+    part(mut parts, "steel", STILL, move steel)
+    part(mut parts, "forged", STILL, move forged)
+    part(mut parts, "grip", STILL, move grip)
+    note("sword done")
+
+    part(mut parts, "rock", STILL, polygonize(s, PART_ROCK, p3(-2.3, -0.95, -1.2), p3(1.2, 0.55, 0.9), 0.0085))
+    part(mut parts, "cliff", STILL, polygonize(s, PART_CLIFF, p3(-2.7, -5.2, -1.35), p3(1.2, -0.90, 1.3), 0.036))
+    part(mut parts, "stones", STILL, polygonize(s, PART_STONES, p3(-0.78, -0.07, -0.05), p3(0.58, 0.09, 0.47), 0.0030))
+    note("rock done")
+
+    part(mut parts, "range1", STILL, range(95.0, 70.0, 130.0, -62.0, 40.0, 34.0, 2.3))
+    part(mut parts, "range2", STILL, range(230.0, 130.0, 300.0, -85.0, 78.0, 80.0, 5.1))
+    part(mut parts, "range3", STILL, range(520.0, 260.0, 650.0, -120.0, 165.0, 170.0, 9.7))
+    part(mut parts, "range4", STILL, range(1100.0, 500.0, 1400.0, -160.0, 330.0, 360.0, 4.4))
+    parts
+}
+
+/// The rolled hem along the first row of the cape.
+fn hem_of(cape: [P3], nu: u64) -> Geo {
+    let neckline: Vec<P3> = []
+    for i in 0..=nu { neckline.push(cape[i]) }
+    collar_hem(neckline.view_of())
+}
+
+/// The face's own movement at second `t`, before the head turns: lids, brow and eyeballs.
+fn enliven(mut geo: Geo, name: str, lid: [f32], t: f32) {
+    let skin = name == "skin"
+    if !skin && name != "sclera" && name != "iris" && name != "cornea" { return }
+    let up = p3(0.0, HEAD_Y, 0.0)
+    for i in 0..geo.pos.len() {
+        let p = geo.pos[i].sub(up)
+        let p = if skin { draw_brow(if i < lid.len() && lid[i] > 0.001 { close_lid(p, lid[i], t) } else { p }, t) } else { look(p, t) }
+        geo.pos[i] = p.add(up)
+    }
+}
+
+/// Moves a part at rest to its pose at second `t`.
+fn pose_part(mut geo: Geo, name: str, moves: u32, lid: [f32], t: f32) {
+    enliven(mut geo, name, lid, t)
+    if moves == HEAD_TURNS { pose_skin(mut geo, t) } else if moves == BREATHES { pose(mut geo, t) }
+}
+
+/// The slow move of the camera at second `t`: from the whole figure to the upper body.
+fn camera_at(t: f32) -> (P3, P3) {
+    let u = step01(0.0, 10.0, t)
+    (p3(1.25, 1.32, 4.90).mix(p3(0.42, 1.55, 2.30), u), p3(0.06, 0.80, 0.0).mix(p3(0.04, 1.40, 0.0), u))
+}
+
+fn shot_json(t: f32, nu: u64) -> str {
+    let (eye, target) = camera_at(t)
+    "{\"time\":$t,\"eye\":[${eye.x},${eye.y},${eye.z}],\"target\":[${target.x},${target.y},${target.z}],\"fovY\":30,\"headY\":$HEAD_Y,\"capeColumns\":$nu}"
+}
+
+fn scene_bytes(mut parts: Vec<Part>, t: f32) -> std.bytes.Bytes {
+    let scene = std.bytes.Bytes.new()
+    scene.push_str("WSCN")
+    scene.push_u32_le(parts.len().to_u32())
+    for i in 0..parts.len() {
+        let posed = Geo { pos: parts[i].geo.pos.clone(), nrm: parts[i].geo.nrm.clone(), col: parts[i].geo.col.clone(), idx: parts[i].geo.idx.clone() }
+        pose_part(mut posed, parts[i].name, parts[i].moves, parts[i].lid.view_of(), t)
+        // The renderer needs no normals: the skin sends its rest positions there, for the detail
+        // that must stay on it while the head turns.
+        if parts[i].name == "skin" {
+            for k in 0..posed.nrm.len() { posed.nrm[k] = parts[i].geo.pos[k] }
+        }
+        pack(mut scene, parts[i].name, posed)
+    }
+    scene
+}
+
+/// The points of the face's strands at second `t`, in world space.
+fn strand_points(strands: Strands, t: f32) -> Vec<P3> {
+    let out: Vec<P3> = []
+    for i in 0..strands.pos.len() {
+        let kind = strands.kind[i / strands.points]
+        let p = strands.pos[i]
+        let p = if kind == UPPER_LASH { close_lid(p, 1.0, t) } else if kind == BROW { draw_brow(p, t) } else { p }
+        out.push(breathe(turn_head(p.add(p3(0.0, HEAD_Y, 0.0)), head_yaw(t), 1.0), t))
+    }
+    out
+}
+
+/// The strands of the face in the pose of second `t`, as a HAIRBIN1 file of one frame.
+fn strand_bytes(strands: Strands, t: f32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("HAIRBIN1")
+    let count = strands.pos.len() / strands.points
+    for v in [1u32, count.to_u32(), strands.points.to_u32(), 0, 0] { b.push_u32_le(v) }
+    b.push_u32_le(24.0f32.to_bits())
+    for r in strands.radius { b.push_u32_le(r.to_bits()) }
+    for _ in 0..12 { b.push_u32_le(0) }
+    for p in strand_points(strands, t) { put_p3(mut b, p) }
+    b
+}
+
+fn write_strands(out: str, name: str, strands: Strands, t: f32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("$out/$name.hairbin", std.bytes.Bytes.into_vec(move strand_bytes(strands, t)))?
+}
+
+/// What the hair export reads of the face: its distance field.
+fn write_head_field(out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (head, _) = face_mesh()
+    std.sys.Fs.write("$out/head.field", std.bytes.Bytes.into_vec(move head_field(head)))?
+}
+
+/// One still at second `t`: the scene, the camera and the inputs of the hair export.
+fn run(out: str, t: f32, capes: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(out)?
+    let s = figure()
+    let (nu, nv, cape) = load_cape(capes, (t * FPS + 0.5).to_u64())?
+    let parts = parts_of(s, cape.view_of(), nu, nv)
+    std.sys.Fs.write("$out/scene.bin", std.bytes.Bytes.into_vec(move scene_bytes(mut parts, t)))?
+    std.sys.write_text("$out/shot.json", shot_json(t, nu))?
+    std.sys.write_text("$out/motion.json", motion_json(t, HAIR_FRAMES))?
+    let (head, _) = face_mesh()
+    let (dark, tail, fine) = face_strands(head)
+    write_strands(out, "face", dark, t)?
+    write_strands(out, "tail", tail, t)?
+    write_strands(out, "down", fine, t)?
+    write_head_field(out)?
+    std.sys.Fs.write("$out/body.field", std.bytes.Bytes.into_vec(move hair_field(s, cape.view_of(), nu, nv)))?
+    note("done")
+}
+
+fn put_p3(mut b: std.bytes.Bytes, p: P3) {
+    b.push_u32_le(p.x.to_bits())
+    b.push_u32_le(p.y.to_bits())
+    b.push_u32_le(p.z.to_bits())
+}
+
+/// The camera and the positions of every part that moves, at one frame.
+fn pose_bytes(mut parts: Vec<Part>, strands: (Strands, Strands, Strands), cape: [P3], nu: u64, nv: u64, t: f32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("POSE")
+    let (eye, target) = camera_at(t)
+    put_p3(mut b, eye)
+    put_p3(mut b, target)
+    let count: u32 = 0
+    for i in 0..parts.len() { if parts[i].moves != STILL { count += 1 } }
+    b.push_u32_le(count + 3)
+    for i in 0..parts.len() {
+        if parts[i].moves == STILL { continue }
+        let posed = Geo { pos: parts[i].geo.pos.clone(), nrm: parts[i].geo.nrm.clone(), col: [], idx: [] }
+        if parts[i].name == "cape" {
+            for k in 0..posed.pos.len() { posed.pos[k] = cape[k] }
+        } else if parts[i].name == "hem" {
+            let hem = hem_of(cape, nu)
+            for k in 0..posed.pos.len() { posed.pos[k] = hem.pos[k] }
+        } else {
+            pose_part(mut posed, parts[i].name, parts[i].moves, parts[i].lid.view_of(), t)
+        }
+        b.push_u32_le(parts[i].name.len().to_u32())
+        b.push_str(parts[i].name)
+        b.push_u32_le(posed.pos.len().to_u32())
+        for k in 0..posed.pos.len() { put_p3(mut b, posed.pos[k]) }
+    }
+    put_strands(mut b, "brows", strands.0, t)
+    put_strands(mut b, "tail", strands.1, t)
+    put_strands(mut b, "down", strands.2, t)
+    let _ = nv
+    b
+}
+
+fn put_strands(mut b: std.bytes.Bytes, name: str, strands: Strands, t: f32) {
+    let points = strand_points(strands, t)
+    b.push_u32_le(name.len().to_u32())
+    b.push_str(name)
+    b.push_u32_le(points.len().to_u32())
+    for p in points { put_p3(mut b, p) }
+}
+
+/// The whole film: the scene one time, one pose file per frame, and the inputs of the hair export.
+fn film(out: str, capes: str, frames: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$out/pose")?
+    let s = figure()
+    let (nu, nv, first) = load_cape(capes, 0)?
+    let parts = parts_of(s, first.view_of(), nu, nv)
+    std.sys.Fs.write("$out/scene.bin", std.bytes.Bytes.into_vec(move scene_bytes(mut parts, 0.0)))?
+    let (head, _) = face_mesh()
+    let strands = face_strands(head)
+    write_strands(out, "face", strands.0, 0.0)?
+    write_strands(out, "tail", strands.1, 0.0)?
+    write_strands(out, "down", strands.2, 0.0)?
+    write_head_field(out)?
+    for frame in 0..frames {
+        let (_, _, cape) = load_cape(capes, frame)?
+        let pose = pose_bytes(mut parts, strands, cape.view_of(), nu, nv, frame.to_f32() / FPS)
+        std.sys.Fs.write("$out/pose/${frame + 10000}.pose", std.bytes.Bytes.into_vec(move pose))?
+    }
+    std.sys.write_text("$out/shot.json", shot_json(0.0, nu))?
+    std.sys.write_text("$out/motion.json", motion_json((frames - 1).to_f32() / FPS, frames))?
+    // The body without the cape: the hair export adds the cape of each frame.
+    let away: Vec<P3> = Vec.filled<P3>(4, p3(9.0, 9.0, 9.0))
+    std.sys.Fs.write("$out/body.field", std.bytes.Bytes.into_vec(move hair_field(s, away.view_of(), 1, 1)))?
+    note("film data done")
+}

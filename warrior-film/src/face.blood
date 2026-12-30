@@ -1,0 +1,308 @@
+/// The warrior's head: the subdivided face cage, fitted on the skull that the hair was made for,
+/// with creases, skin paint and the ears. Head space (origin at eye height) until `lifted`.
+namespace warrior
+
+const LEVELS: u32 = 4
+
+/// The skull and neck of `skin_field`, without its ears: the surface that the hair grows on.
+fn scalp_field(p: P3) -> f32 {
+    let m = p3(fabs(p.x), p.y, p.z)
+    let d = oval(p, p3(0.0, 0.016, -0.010), p3(0.0755, 0.0920, 0.0945))
+    d = smin(d, oval(p, p3(0.0, -0.022, 0.015), p3(0.0610, 0.0800, 0.0670)), 0.028)
+    d = smin(d, cone(m, p3(0.038, -0.048, 0.008), p3(0.0, -0.075, 0.030), 0.012, 0.0125), 0.030)
+    smin(d, cone(p, p3(0.0, -0.040, -0.010), p3(0.0, -0.245, -0.018), 0.0465, 0.0525), 0.020)
+}
+
+fn scalp_normal(p: P3) -> P3 {
+    let e: f32 = 0.0008
+    p3(
+        scalp_field(p3(p.x + e, p.y, p.z)) - scalp_field(p3(p.x - e, p.y, p.z)),
+        scalp_field(p3(p.x, p.y + e, p.z)) - scalp_field(p3(p.x, p.y - e, p.z)),
+        scalp_field(p3(p.x, p.y, p.z + e)) - scalp_field(p3(p.x, p.y, p.z - e))
+    ).unit()
+}
+
+fn onto_scalp(p: P3) -> P3 {
+    let q = p
+    for _ in 0..10 {
+        let d = scalp_field(q)
+        if fabs(d) < 0.00005 { break }
+        q = q.sub(scalp_normal(q).scale(d))
+    }
+    q
+}
+
+/// 1 where the face of the cage stays, 0 where the old skull and neck stay.
+fn face_share(p: P3) -> f32 {
+    // Lower down, the jaw of the cage reaches further back.
+    let jaw = step01(-0.052, -0.068, p.y)
+    step01(lerp(0.006, -0.012, jaw), lerp(0.052, 0.030, jaw), p.z) * step01(0.062, 0.022, p.y) * step01(0.072, 0.048, fabs(p.x)) * step01(-0.140, -0.108, p.y)
+}
+
+/// A soft bump around (cx, cy), with radii rx and ry.
+fn hill(x: f32, y: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> f32 {
+    let u = (x - cx) / rx
+    let v = (y - cy) / ry
+    std.f32.exp(0.0 - u * u - v * v)
+}
+
+/// 1 on the segment from (ax, ay) to (bx, by), fading over `width`.
+fn stroke(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32, width: f32) -> f32 {
+    let dx = bx - ax
+    let dy = by - ay
+    let t = sat(((x - ax) * dx + (y - ay) * dy) / fmax(dx * dx + dy * dy, 0.0000001))
+    let d = std.f32.hypot(x - ax - dx * t, y - ay - dy * t)
+    let ends = step01(0.0, 0.18, t) * step01(1.0, 0.70, t)
+    std.f32.exp(0.0 - (d / width) * (d / width)) * (0.35 + 0.65 * ends)
+}
+
+/// How deep the lines of a face of 35 go, in metres: between the brows, on the forehead, at the
+/// outer corner of each eye and from the nose to the mouth.
+fn creases(p: P3) -> f32 {
+    if p.z < 0.045 { return 0.0 }
+    let x = p.x
+    let a = fabs(p.x)
+    let y = p.y
+    let wobble = (noise(p.scale(420.0)) - 0.5) * 0.0007
+    let frown = stroke(x + wobble, y, 0.0058, 0.0120, 0.0075, 0.0265, 0.00075) * 0.00030 + stroke(x + wobble, y, -0.0052, 0.0135, -0.0062, 0.0240, 0.00065) * 0.00020
+    let brow = stroke(x, y + wobble, -0.030, 0.0435, 0.028, 0.0450, 0.0008) * 0.00014 + stroke(x, y + wobble, -0.022, 0.0360, 0.032, 0.0345, 0.0007) * 0.00011
+    let crow = stroke(a, y + wobble, 0.0505, 0.0015, 0.0600, 0.0050, 0.00055) * 0.00024 + stroke(a, y + wobble, 0.0507, -0.0020, 0.0605, -0.0030, 0.00055) * 0.00022 + stroke(a, y + wobble, 0.0495, -0.0055, 0.0575, -0.0110, 0.0005) * 0.00016
+    let fold = stroke(a, y, 0.0185, -0.0430, 0.0300, -0.0610, 0.0012) * 0.00055 + stroke(a, y, 0.0300, -0.0610, 0.0335, -0.0730, 0.0012) * 0.00030
+    let under = stroke(a, y + wobble, 0.0200, -0.0112, 0.0420, -0.0100, 0.0009) * 0.00022
+    let wing = (stroke(a, y, 0.0142, -0.0322, 0.0196, -0.0392, 0.0010) + stroke(a, y, 0.0196, -0.0392, 0.0188, -0.0448, 0.0010) + stroke(a, y, 0.0188, -0.0448, 0.0138, -0.0476, 0.0009)) * 0.00042
+    let droop = stroke(a, y, 0.0262, -0.0712, 0.0292, -0.0815, 0.0011) * 0.00028
+    frown * 1.4 + brow + crow + fold + under + wing + droop
+}
+
+/// A small old cut through the left brow.
+fn scar(p: P3) -> f32 {
+    if p.z < 0.06 { return 0.0 }
+    stroke(p.x, p.y + (noise(p.scale(900.0)) - 0.5) * 0.0006, 0.0350, 0.0245, 0.0405, 0.0080, 0.00060)
+}
+
+/// Linear skin colour, and the roughness in the fourth part.
+fn face_colour(p: P3, n: P3, lip: f32, dark: f32) -> (P3, f32) {
+    let a = fabs(p.x)
+    let front = step01(0.030, 0.058, p.z)
+    let c = p3(0.415, 0.232, 0.150)
+    let rough: f32 = 0.47
+    // Mottled tone at two scales, and redness in patches.
+    c = c.mix(p3(0.335, 0.160, 0.100), sat((fbm(p.scale(120.0), 3) - 0.38) * 2.1))
+    c = c.mix(p3(0.470, 0.270, 0.180), sat((fbm(p.add(p3(3.0, 1.0, 7.0)).scale(260.0), 3) - 0.42) * 1.5))
+    c = c.mix(p3(0.410, 0.175, 0.125), sat((noise(p.scale(330.0)) - 0.55) * 1.3) * 0.3)
+    // A weathered forehead, warm cheeks, nose and ears, a cooler jaw.
+    c = c.mix(p3(0.400, 0.205, 0.125), step01(0.010, 0.045, p.y) * 0.45 * front)
+    let warm = (0.20 * hill(a, p.y, 0.038, -0.028, 0.026, 0.023) + 0.58 * hill(a, p.y, 0.0, -0.036, 0.012, 0.012) + 0.62 * hill(a, p.y, 0.014, -0.039, 0.007, 0.008) + 0.30 * hill(a, p.y, 0.0, -0.090, 0.016, 0.012)) * front
+    c = c.mix(p3(0.432, 0.165, 0.112), warm)
+    c = c.mix(p3(0.420, 0.150, 0.105), step01(0.070, 0.079, a) * step01(-0.052, -0.040, p.y) * step01(0.030, 0.018, p.y) * step01(0.012, 0.000, p.z) * 0.8)
+    c = c.mix(p3(0.330, 0.200, 0.150), hill(a, p.y, 0.022, -0.078, 0.028, 0.024) * 0.35 * front)
+    // Tired eyes: a violet shade under them and in the lids.
+    let under = hill(a, p.y, 0.027, -0.0110, 0.013, 0.0050) * front
+    c = c.mix(p3(0.250, 0.125, 0.135), under * 0.62)
+    let lids = hill(a, p.y, 0.030, 0.0075, 0.014, 0.0050) * front
+    c = c.mix(p3(0.330, 0.155, 0.135), lids * 0.55)
+    // The rim of each lid is darker and wet.
+    let rim = step01(0.0030, 0.0010, fabs(oval(p3(a, p.y, 0.0), p3(0.0300, 0.0004, 0.0), p3(0.0148, 0.0050, 0.01)))) * step01(0.066, 0.074, p.z)
+    c = c.mix(p3(0.230, 0.085, 0.070), rim * 0.75)
+    // The scar: pale, with a pink edge.
+    let cut = scar(p)
+    c = c.mix(p3(0.520, 0.250, 0.205), sat(cut * 1.3) * 0.75)
+    // The lips: a clear border, lines across them, and a dry lower edge.
+    if lip > 0.02 {
+        let inner = step01(0.0045, 0.0006, fabs(p.y + 0.0605))
+        let skin_lip = p3(0.335, 0.115, 0.095).mix(p3(0.255, 0.070, 0.065), inner)
+        let lines = step01(0.45, 0.75, noise(p3(p.x * 1500.0, p.y * 240.0, p.z * 300.0)))
+        let shade = skin_lip.scale(1.0 - 0.16 * lines)
+        let edge = step01(0.30, 0.62, lip)
+        c = c.mix(shade, edge)
+        // The pale ridge just outside the upper lip.
+        c = c.add(p3(0.050, 0.030, 0.020).scale(step01(0.08, 0.30, lip) * step01(0.55, 0.30, lip) * step01(-0.058, -0.052, p.y)))
+        rough = lerp(rough, 0.40 + 0.10 * lines, edge)
+    }
+    // The line between the lips and the dark of the nostrils.
+    c = c.mix(p3(0.075, 0.022, 0.018), step01(0.08, 0.42, dark))
+    // Shade under the brow strands, so that no bare skin shines between them.
+    let brow_y = 0.0136 + 0.0056 * step01(0.012, 0.034, a) - 0.0050 * step01(0.040, 0.054, a)
+    let brow = step01(0.0036, 0.0008, fabs(p.y - brow_y)) * step01(0.008, 0.015, a) * step01(0.050, 0.038, a) * front
+    c = c.mix(p3(0.200, 0.105, 0.062), brow * 0.24)
+    // Oil on the forehead, the nose and the chin.
+    let oil = fmax(hill(p.x, p.y, 0.0, 0.036, 0.030, 0.026), fmax(hill(p.x, p.y, 0.0, -0.020, 0.009, 0.028), 0.6 * hill(p.x, p.y, 0.0, -0.092, 0.014, 0.012))) * front
+    rough -= 0.07 * oil
+    rough += (noise(p.scale(520.0)) - 0.5) * 0.14
+    // Under the hair the skin takes its shade.
+    let q = p.sub(p3(0.0, 0.008, -0.010))
+    let l = q.length()
+    if l > 0.001 && p.y > -0.070 {
+        let at = hairline(std.f32.atan2(q.x, q.z)) + (noise(p.scale(300.0)) - 0.5) * 0.09
+        let e = std.f32.asin(std.f32.clamp(q.y / l, -1.0, 1.0))
+        c = c.mix(p3(0.070, 0.036, 0.020), step01(at - 0.04, at + 0.13, e) * step01(0.072, 0.086, l))
+    }
+    (c, sat(rough))
+}
+
+/// A colour with the roughness in the fourth byte.
+fn rgba(c: P3, a: f32) -> u32 { rgb(c.x, c.y, c.z) | ((sat(a) * 255.0).to_u32() << 24) }
+
+/// The head mesh: the cage, subdivided, fitted on the old skull and neck, sculpted and painted.
+pub fn face_mesh() -> (Geo, Vec<f32>) {
+    let mesh = face_cage()
+    for _ in 0..LEVELS { mesh = subdivide(mesh) }
+    let n = mesh.dots.len()
+    let faces = mesh.starts.len() - 1
+    let share: Vec<f32> = []
+    for i in 0..n {
+        let p = mesh.dots[i].p
+        let w = face_share(p)
+        share.push(w)
+        // Keep the lids, lips and nostrils as the cage has them.
+        if w < 0.999 { mesh.dots[i].p = onto_scalp(p).mix(p, w) }
+    }
+    // Smooth the band where the two surfaces meet.
+    for _ in 0..24 {
+        let sum: Vec<P3> = Vec.filled<P3>(n, p3(0.0, 0.0, 0.0))
+        let count: Vec<f32> = Vec.filled<f32>(n, 0.0)
+        for f in 0..faces {
+            let from = mesh.starts[f].to_u64()
+            for k in 0..4u64 {
+                let i = mesh.corners[from + k].to_u64()
+                let j = mesh.corners[from + (k + 1) % 4].to_u64()
+                sum[i] = sum[i].add(mesh.dots[j].p)
+                sum[j] = sum[j].add(mesh.dots[i].p)
+                count[i] += 1.0
+                count[j] += 1.0
+            }
+        }
+        for i in 0..n {
+            let w = share[i]
+            let band = sat(4.0 * w * (1.0 - w))
+            if band < 0.02 || count[i] == 0.0 { continue }
+            mesh.dots[i].p = mesh.dots[i].p.mix(sum[i].scale(1.0 / count[i]), 0.55 * band)
+        }
+    }
+
+    let m = Geo.empty()
+    for i in 0..n {
+        let p = mesh.dots[i].p
+        // A face is never the same on both sides.
+        let front = step01(0.04, 0.07, p.z)
+        p.y += 0.0010 * hill(p.x, p.y, 0.020, -0.0660, 0.010, 0.008) * front
+        p.y -= 0.0008 * hill(p.x, p.y, -0.034, 0.0190, 0.014, 0.008) * front
+        p.y += 0.0004 * hill(p.x, p.y, -0.029, 0.0000, 0.013, 0.008) * front
+        p.x += 0.0007 * hill(p.x, p.y, 0.0, -0.036, 0.016, 0.018) * front
+        p.x += 0.0008 * hill(p.x, p.y, 0.0, -0.096, 0.020, 0.012) * front
+        m.vertex(p, p3(0.0, 1.0, 0.0), 0)
+    }
+    for f in 0..faces {
+        let from = mesh.starts[f].to_u64()
+        m.quad(mesh.corners[from], mesh.corners[from + 1], mesh.corners[from + 2], mesh.corners[from + 3])
+    }
+    m.smooth_normals()
+    for i in 0..n {
+        let p = m.pos[i]
+        let deep = creases(p) + 0.00022 * scar(p)
+        // Below the pores: the skin is never a polished surface.
+        let round = 0.00090 * hill(fabs(p.x), p.y, 0.0150, -0.0405, 0.0038, 0.0046) * step01(0.06, 0.08, p.z)
+        let grain = (noise(p.scale(700.0)) - 0.5) * 0.00010 * step01(0.0, 0.03, p.z) + round
+        m.pos[i] = p.add(m.nrm[i].scale(grain - deep))
+    }
+    m.smooth_normals()
+    for i in 0..n {
+        let d = mesh.dots[i]
+        let (c, rough) = face_colour(m.pos[i], m.nrm[i], d.lip, d.dark)
+        // Creases also gather a little shade.
+        let shade = 1.0 - sat(creases(m.pos[i]) * 900.0) * 0.16 - 0.45 * sat(d.dark)
+        m.col[i] = rgba(c.scale(shade), rough)
+    }
+    ears(mut m, 1.0)
+    ears(mut m, -1.0)
+    // How far each vertex follows the upper lid.
+    let lid: Vec<f32> = Vec.filled<f32>(m.pos.len(), 0.0)
+    for i in 0..n { lid[i] = sat(mesh.dots[i].lid) }
+    (m, lid)
+}
+
+/// A point of an ear: `z` toward the face, `y` up, `out` away from the head.
+fn ear_point(side: f32, z: f32, y: f32, out: f32) -> P3 {
+    p3(side * (0.0692 + out + fmax(0.004 - z, 0.0) * 0.12), -0.0125 + y * 0.90, -0.0115 + z - y * 0.16)
+}
+
+fn crest(x: f32, centre: f32, width: f32) -> f32 {
+    let t = (x - centre) / width
+    std.f32.exp(0.0 - t * t)
+}
+
+/// How far the front of the ear stands out: a bowl, the inner fold, and a rim that folds over.
+fn ear_relief(rho: f32, turn: f32) -> f32 {
+    let deg = turn * 57.29578
+    let helix = step01(10.0, 55.0, deg) * step01(285.0, 225.0, deg)
+    let anti = step01(45.0, 90.0, deg) * step01(300.0, 250.0, deg)
+    let front = if deg > 180.0 { deg - 360.0 } else { deg }
+    let tragus = crest(front, -12.0, 24.0) * crest(rho, 0.80, 0.19)
+    let lobe = crest(deg, 272.0, 40.0) * step01(0.45, 0.95, rho)
+    0.0062 + 0.0018 * rho + helix * (0.0040 * crest(rho, 0.90, 0.095) - 0.0016 * crest(rho, 0.71, 0.085)) + anti * 0.0030 * crest(rho, 0.54, 0.105)
+        - 0.0028 * crest(rho, 0.0, 0.40) + 0.0044 * tragus + 0.0010 * lobe
+}
+
+/// One ear, as the trainer builds it: the front sheet from the middle to the edge, then back in.
+fn ears(mut m: Geo, side: f32) {
+    let sides: u64 = 72
+    let front: u64 = 28
+    let back: u64 = 10
+    let rings = front + back
+    let first = m.pos.len().to_u32()
+    let idx_first = m.idx.len()
+    for r in 0..rings {
+        for k in 0..sides {
+            let turn = k.to_f32() / sides.to_f32() * 6.2831853
+            let c = std.f32.cos(turn)
+            let s = std.f32.sin(turn)
+            let z = c * (if c > 0.0 { 0.0100 } else { 0.0158 })
+            let y = s * (if s > 0.0 { 0.0305 } else { 0.0262 })
+            let behind = r >= front
+            let rho = fmax(if behind { 1.0 - (r - front).to_f32() / (back - 1).to_f32() } else { r.to_f32() / (front - 1).to_f32() }, 0.02)
+            let out = if behind {
+                if r == front { ear_relief(1.0, turn) - 0.0016 } else { lerp(-0.0080, ear_relief(1.0, turn) - 0.0022, rho * rho) }
+            } else {
+                ear_relief(rho, turn)
+            }
+            let p = ear_point(side, -0.0020 + z * rho, y * rho, out)
+            let tone = p3(0.420, 0.190, 0.130).scale(if behind { 0.85 } else { 0.62 + 0.38 * step01(0.05, 0.65, rho) })
+            m.vertex(p, p3(side, 0.0, 0.0), rgba(tone, 0.45))
+        }
+    }
+    let s = sides.to_u32()
+    for r in 0..(rings - 1).to_u32() {
+        for k in 0..s {
+            let a = first + r * s + k
+            let b = first + r * s + (k + 1) % s
+            let c = first + (r + 1) * s + (k + 1) % s
+            let d = first + (r + 1) * s + k
+            if side > 0.0 { m.quad(a, b, c, d) } else { m.quad(a, d, c, b) }
+        }
+    }
+    let middle = m.vertex(ear_point(side, -0.0020, 0.0, ear_relief(0.0, 0.0) - 0.0006), p3(side, 0.0, 0.0), rgba(p3(0.20, 0.08, 0.055), 0.5))
+    for k in 0..s {
+        m.idx.push(middle)
+        m.idx.push(first + if side > 0.0 { k } else { (k + 1) % s })
+        m.idx.push(first + if side > 0.0 { (k + 1) % s } else { k })
+    }
+    // Normals of the ear alone: area weighted over its own triangles.
+    for i in first.to_u64()..m.nrm.len() { m.nrm[i] = p3(0.0, 0.0, 0.0) }
+    let t = idx_first
+    while t < m.idx.len() {
+        let a = m.idx[t].to_u64()
+        let b = m.idx[t + 1].to_u64()
+        let c = m.idx[t + 2].to_u64()
+        let f = m.pos[b].sub(m.pos[a]).cross(m.pos[c].sub(m.pos[a]))
+        m.nrm[a] = m.nrm[a].add(f)
+        m.nrm[b] = m.nrm[b].add(f)
+        m.nrm[c] = m.nrm[c].add(f)
+        t += 3
+    }
+    for i in first.to_u64()..m.nrm.len() { m.nrm[i] = m.nrm[i].unit() }
+}
+
+/// Moves a mesh from head space to the world.
+pub fn lifted(mut m: Geo) {
+    for i in 0..m.pos.len() { m.pos[i] = m.pos[i].add(p3(0.0, HEAD_Y, 0.0)) }
+}

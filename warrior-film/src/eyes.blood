@@ -1,0 +1,435 @@
+/// The eyes (white, iris behind a clear cornea, wet line and inner corner) and the strands of the
+/// face: brows, lashes and the fine down at its outline. Head space.
+namespace warrior
+
+const EYE_X: f32 = 0.0290
+const EYE_Z: f32 = 0.0646
+const BALL: f32 = 0.014338
+/// Radius of the circle where the cornea meets the white.
+const LIMBUS: f32 = 0.00614
+const TAU: f32 = 6.2831853
+
+fn eye_centre(side: f32) -> P3 { p3(side * EYE_X, 0.0, EYE_Z) }
+
+/// A surface of revolution about the line of sight: `ring(r)` gives radius, depth, colour.
+fn dish(mut m: Geo, side: f32, rows: u64, sides: u32, profile: [(f32, f32, P3)]) {
+    let centre = eye_centre(side)
+    let first = m.pos.len().to_u32()
+    for r in 0..rows {
+        for k in 0..sides {
+            let a = k.to_f32() / sides.to_f32() * TAU
+            let rho = profile[r].0
+            let p = centre.add(p3(rho * std.f32.cos(a), rho * std.f32.sin(a), profile[r].1))
+            let c = profile[r].2
+            m.vertex(p, p3(0.0, 0.0, 1.0), rgb(c.x, c.y, c.z))
+        }
+    }
+    for r in 0..(rows - 1).to_u32() {
+        for k in 0..sides {
+            let a = first + r * sides + k
+            let b = first + r * sides + (k + 1) % sides
+            m.quad(a, a + sides, b + sides, b)
+        }
+    }
+}
+
+/// The white of one eye: a ball with a round opening for the iris, pink toward the corners.
+fn white(mut m: Geo, side: f32) {
+    let sides: u32 = 128
+    let rows: u64 = 72
+    let centre = eye_centre(side)
+    let open = std.f32.asin(LIMBUS / BALL)
+    let first = m.pos.len().to_u32()
+    for r in 0..rows {
+        // Angle from the line of sight: from the back pole to the opening.
+        let angle = open + (3.1415 - open) * (1.0 - r.to_f32() / (rows - 1).to_f32())
+        for k in 0..sides {
+            let a = k.to_f32() / sides.to_f32() * TAU
+            let n = p3(std.f32.sin(angle) * std.f32.cos(a), std.f32.sin(angle) * std.f32.sin(a), std.f32.cos(angle))
+            let p = centre.add(n.scale(BALL))
+            let corner = step01(0.30, 0.75, fabs(n.x))
+            let c = p3(0.470, 0.420, 0.385).mix(p3(0.430, 0.235, 0.195), corner * 0.95)
+            // Fine veins run from the corners toward the iris.
+            let vein = step01(0.80, 0.96, 1.0 - fabs(noise(p3(p.x * 700.0, p.y * 2100.0, p.z * 700.0)) * 2.0 - 1.0))
+            c = c.mix(p3(0.350, 0.090, 0.075), vein * corner * 0.55)
+            // The dark ring where the iris begins.
+            c = c.mix(p3(0.085, 0.062, 0.050), step01(open + 0.085, open, angle) * 0.85)
+            // Shade of the lids on the ball.
+            c = c.scale(1.0 - 0.34 * step01(0.05, 0.36, n.y) - 0.12 * step01(0.05, 0.40, 0.0 - n.y))
+            m.vertex(p, n, rgb(c.x, c.y, c.z))
+        }
+    }
+    for r in 0..(rows - 1).to_u32() {
+        for k in 0..sides {
+            let a = first + r * sides + k
+            let b = first + r * sides + (k + 1) % sides
+            m.quad(a, b, b + sides, a + sides)
+        }
+    }
+}
+
+/// The iris: a shallow funnel behind the cornea, with fibres, a light collar, and the pupil.
+fn iris(mut m: Geo, side: f32) {
+    let sides: u32 = 160
+    let rows: u64 = 44
+    let pupil: f32 = 0.0019
+    let rim = std.f32.sqrt(BALL * BALL - LIMBUS * LIMBUS)
+    let centre = eye_centre(side)
+    let first = m.pos.len().to_u32()
+    for r in 0..rows {
+        let t = r.to_f32() / (rows - 1).to_f32()
+        let rho = 0.00002 + t * (LIMBUS + 0.0002)
+        for k in 0..sides {
+            let a = k.to_f32() / sides.to_f32() * TAU
+            let fibre = noise(p3(std.f32.cos(a) * 26.0 + side * 9.0, std.f32.sin(a) * 26.0, rho * 700.0))
+            let fine = noise(p3(std.f32.cos(a) * 60.0, std.f32.sin(a) * 60.0, rho * 1500.0 + side))
+            let base = p3(0.070, 0.085, 0.068).mix(p3(0.150, 0.165, 0.135), sat((fibre - 0.35) * 2.2))
+            let collar = step01(0.0014, 0.0, fabs(rho - 0.0028 - (fibre - 0.5) * 0.0010))
+            let c = base.mix(p3(0.190, 0.110, 0.038), collar * 0.75).scale(0.65 + 0.70 * fine)
+            c = c.mix(p3(0.022, 0.026, 0.022), step01(0.0047, 0.0058, rho))
+            c = c.mix(p3(0.002, 0.002, 0.002), step01(pupil + 0.00025, pupil - 0.00015, rho))
+            let depth = rim - 0.0004 - 0.0007 * (1.0 - t * t)
+            m.vertex(centre.add(p3(rho * std.f32.cos(a), rho * std.f32.sin(a), depth)), p3(0.0, 0.0, 1.0), rgb(c.x, c.y, c.z))
+        }
+    }
+    for r in 0..(rows - 1).to_u32() {
+        for k in 0..sides {
+            let a = first + r * sides + k
+            let b = first + r * sides + (k + 1) % sides
+            m.quad(a, a + sides, b + sides, b)
+        }
+    }
+}
+
+/// The clear dome over the iris.
+fn cornea(mut m: Geo, side: f32) {
+    let curve: f32 = 0.0084
+    let rim = std.f32.sqrt(BALL * BALL - LIMBUS * LIMBUS)
+    let base = rim - std.f32.sqrt(curve * curve - LIMBUS * LIMBUS)
+    let rows: u64 = 24
+    let profile: Vec<(f32, f32, P3)> = []
+    for r in 0..rows {
+        let rho = 0.00002 + r.to_f32() / (rows - 1).to_f32() * (LIMBUS - 0.00002)
+        profile.push((rho, base + std.f32.sqrt(curve * curve - rho * rho), p3(1.0, 1.0, 1.0)))
+    }
+    dish(mut m, side, rows, 128, profile.view_of())
+}
+
+fn edge_point(table: [f32], i: u64, side: f32) -> P3 { p3(side * table[i * 3], table[i * 3 + 1], table[i * 3 + 2]) }
+
+/// A point on the upper (inner corner 0 to outer 6) or lower edge of a lid, `u` from the inner
+/// corner to the outer one.
+fn lid_point(table: [f32], upper: bool, u: f32, side: f32) -> P3 {
+    let s = sat(u) * 6.0
+    let i = std.num.min(s.to_u64(), 5)
+    let f = s - i.to_f32()
+    let at: Vec<P3> = []
+    for k in 0..7u64 { at.push(edge_point(table, if upper { k } else { (12 - k) % 12 }, side)) }
+    let a = at[if i == 0 { 0 } else { i - 1 }]
+    let b = at[i]
+    let c = at[i + 1]
+    let d = at[std.num.min(i + 2, 6)]
+    let f2 = f * f
+    let f3 = f2 * f
+    b.scale(2.0).add(c.sub(a).scale(f)).add(a.scale(2.0).sub(b.scale(5.0)).add(c.scale(4.0)).sub(d).scale(f2)).add(b.scale(3.0).sub(a).sub(c.scale(3.0)).add(d).scale(f3)).scale(0.5)
+}
+
+/// A point of the surface that closes a corner of the eye: on the ball where the ball reaches, and
+/// at the depth of the lids past it. `v` runs from the upper lid (0) to the lower one (1).
+fn corner_point(side: f32, u: f32, v: f32) -> P3 {
+    let top = lid_point(LID_INNER, true, u, side)
+    let low = lid_point(LID_INNER, false, u, side)
+    let p = top.mix(low, v)
+    let centre = eye_centre(side)
+    let dx = p.x - centre.x
+    let dy = p.y - centre.y
+    let under = BALL * BALL - dx * dx - dy * dy
+    let ball = if under > 0.0 { centre.z + std.f32.sqrt(under) - 0.00012 } else { 0.0 }
+    let sink = 0.0006 * std.f32.sin(v * 3.14159)
+    // A sheet from the lids down to the ball. Where the ball stands in front of the lids' depth, the
+    // sheet stays just under it, so the ball and the iris cover it with no step.
+    p3(p.x, p.y, fmax(ball - 0.0001, p.z - sink - 0.0003))
+}
+
+fn corner_fill(side: f32, mut m: Geo, from: f32, to: f32, inner: bool) {
+    let across: u32 = 40
+    let down: u32 = 24
+    let first = m.pos.len().to_u32()
+    for i in 0..=across {
+        let u = from + (to - from) * i.to_f32() / across.to_f32()
+        for j in 0..=down {
+            let v = j.to_f32() / down.to_f32()
+            let p = corner_point(side, u, v)
+            let pink = if inner { p3(0.470, 0.240, 0.200) } else { p3(0.420, 0.235, 0.200) }
+            let white = p3(0.450, 0.355, 0.315)
+            let t = if inner { step01(0.05, 0.22, u) } else { step01(0.99, 0.90, u) }
+            let c = pink.mix(white, t).scale(0.94 + 0.12 * noise(p.scale(900.0)))
+            m.vertex(p, p3(0.0, 0.0, 1.0), rgb(c.x, c.y, c.z))
+        }
+    }
+    for i in 0..across {
+        for j in 0..down {
+            let a = first + i * (down + 1) + j
+            let b = a + down + 1
+            if side > 0.0 { m.quad(a, a + 1, b + 1, b) } else { m.quad(a, b, b + 1, a + 1) }
+        }
+    }
+}
+
+/// The wet line on the lower lid, and the small pink body at the inner corner.
+fn wet_parts(side: f32, mut wet: Geo, mut corner: Geo) {
+    let steps: u64 = 40
+    let sides: u32 = 10
+    let first = wet.pos.len().to_u32()
+    for i in 0..=steps {
+        let u = 0.12 + 0.82 * i.to_f32() / steps.to_f32()
+        let p = lid_point(LID_INNER, false, u, side).mix(lid_point(LID_EDGE, false, u, side), 0.30)
+        let out = p.sub(eye_centre(side)).unit()
+        let p = eye_centre(side).add(out.scale(BALL + 0.00045))
+        let along = lid_point(LID_INNER, false, u + 0.02, side).sub(lid_point(LID_INNER, false, u - 0.02, side)).unit()
+        let across = along.cross(out).unit()
+        let thick = 0.00034 * (0.35 + 0.65 * std.f32.sin(u * 3.14159))
+        for k in 0..sides {
+            let a = k.to_f32() / sides.to_f32() * TAU
+            let n = out.scale(std.f32.cos(a)).add(across.scale(std.f32.sin(a)))
+            wet.vertex(p.add(n.scale(thick)), n, rgb(1.0, 1.0, 1.0))
+        }
+    }
+    for i in 0..steps.to_u32() {
+        for k in 0..sides {
+            let a = first + i * sides + k
+            let b = first + i * sides + (k + 1) % sides
+            if side > 0.0 { wet.quad(a, a + sides, b + sides, b) } else { wet.quad(a, b, b + sides, a + sides) }
+        }
+    }
+    corner_fill(side, mut corner, 0.0, 0.31, true)
+    corner_fill(side, mut corner, 0.84, 1.0, false)
+    // The caruncle.
+    let at = corner_point(side, 0.085, 0.55).add(p3(0.0, 0.0, 0.0001))
+    let rows: u32 = 20
+    let base = corner.pos.len().to_u32()
+    for r in 0..=rows {
+        let lat = r.to_f32() / rows.to_f32() * 3.14159
+        for k in 0..24u32 {
+            let lon = k.to_f32() / 24.0 * TAU
+            let n = p3(std.f32.sin(lat) * std.f32.cos(lon), std.f32.cos(lat), std.f32.sin(lat) * std.f32.sin(lon))
+            let c = p3(0.430, 0.180, 0.150).scale(0.9 + 0.2 * noise(n.scale(5.0)))
+            corner.vertex(at.add(p3(n.x * 0.0024, n.y * 0.0012, n.z * 0.0008)), n, rgb(c.x, c.y, c.z))
+        }
+    }
+    for r in 0..rows {
+        for k in 0..24u32 {
+            let a = base + r * 24 + k
+            let b = base + r * 24 + (k + 1) % 24
+            corner.quad(a, b, b + 24, a + 24)
+        }
+    }
+}
+
+/// (white, iris, cornea, wet line, inner corner) of both eyes.
+pub fn eye_meshes() -> (Geo, Geo, Geo, Geo, Geo) {
+    let whites = Geo.empty()
+    let irises = Geo.empty()
+    let corneas = Geo.empty()
+    let wet = Geo.empty()
+    let corner = Geo.empty()
+    for s in 0..2u32 {
+        let side: f32 = if s == 0 { 1.0 } else { -1.0 }
+        white(mut whites, side)
+        iris(mut irises, side)
+        cornea(mut corneas, side)
+        wet_parts(side, mut wet, mut corner)
+    }
+    irises.smooth_normals()
+    irises.wind_outwards()
+    corneas.smooth_normals()
+    (whites, irises, corneas, wet, corner)
+}
+
+// Strands -----------------------------------------------------------------------------------------
+
+/// Curves of the same number of points, with a radius at each.
+pub struct Strands {
+    points: u64
+    pos: Vec<P3>
+    radius: Vec<f32>
+    /// One per strand: BROW, UPPER_LASH or another.
+    kind: Vec<u32>
+}
+
+pub const BROW: u32 = 0
+pub const UPPER_LASH: u32 = 1
+pub const LOWER_LASH: u32 = 2
+pub const DOWN: u32 = 3
+
+/// The front of the face as a height field: the outermost skin point in each cell.
+struct Front {
+    depth: Vec<f32>
+    normal: Vec<P3>
+}
+
+const FRONT_CELL: f32 = 0.0009
+const FRONT_W: u64 = 156
+const FRONT_H: u64 = 90
+
+fn front_of(skin: Geo) -> Front {
+    let depth: Vec<f32> = Vec.filled<f32>(FRONT_W * FRONT_H, -1.0)
+    let normal: Vec<P3> = Vec.filled<P3>(FRONT_W * FRONT_H, p3(0.0, 0.0, 1.0))
+    for i in 0..skin.pos.len() {
+        let p = skin.pos[i]
+        if p.z < 0.02 || p.y < -0.030 || p.y > 0.048 || fabs(p.x) > 0.069 { continue }
+        let x = ((p.x + 0.070) / FRONT_CELL).to_u64()
+        let y = ((p.y + 0.030) / FRONT_CELL).to_u64()
+        let at = y * FRONT_W + x
+        if p.z > depth[at] {
+            depth[at] = p.z
+            normal[at] = skin.nrm[i]
+        }
+    }
+    Front { depth, normal }
+}
+
+/// The skin at (x, y): the point and its normal, smoothed over the cells around.
+fn Front.at(f: Front, x: f32, y: f32) -> (P3, P3) {
+    let cx = std.num.clamp(((x + 0.070) / FRONT_CELL).to_u64(), 2, FRONT_W - 3)
+    let cy = std.num.clamp(((y + 0.030) / FRONT_CELL).to_u64(), 2, FRONT_H - 3)
+    let z: f32 = 0.0
+    let n = p3(0.0, 0.0, 0.0)
+    let total: f32 = 0.0
+    for dy in 0..5u64 {
+        for dx in 0..5u64 {
+            let at = (cy + dy - 2) * FRONT_W + cx + dx - 2
+            if f.depth[at] < 0.0 { continue }
+            let px = ((cx + dx - 2).to_f32() + 0.5) * FRONT_CELL - 0.070
+            let py = ((cy + dy - 2).to_f32() + 0.5) * FRONT_CELL - 0.030
+            let w = 1.0 / (0.0000004 + (px - x) * (px - x) + (py - y) * (py - y))
+            z += f.depth[at] * w
+            n = n.add(f.normal[at].scale(w))
+            total += w
+        }
+    }
+    let n = n.unit()
+    (p3(x, y, if total > 0.0 { z / total } else { 0.07 }), n)
+}
+
+fn random(i: u32, salt: i32) -> f32 { lattice(i.to_i32(), salt, 17) }
+
+/// Brow hairs: upward near the nose, along the arch in the middle, down at the tail. The tail has
+/// fewer, shorter and finer hairs, which go to `tail` for a lighter colour.
+fn brows(mut out: Strands, mut tail: Strands, f: Front) {
+    for s in 0..2u32 {
+        let side: f32 = if s == 0 { 1.0 } else { -1.0 }
+        for i in 0..600u32 {
+            let k = i + s * 1000
+            let t = random(k, 1)
+            let x = 0.0098 + 0.0398 * t
+            let end = step01(0.58, 1.0, t)
+            // The tail thins out to single hairs.
+            if random(k, 8) < 0.80 * end { continue }
+            // The inner end sits low, the arch rises to its outer third.
+            let line = 0.0126 + 0.0064 * step01(0.010, 0.036, x) - 0.0042 * step01(0.039, 0.052, x) - (if s == 1 { 0.0006 } else { 0.0 })
+            let half = 0.0044 * (1.0 - 0.55 * end) * (0.55 + 0.45 * step01(0.0, 0.12, t))
+            let spread = (random(k, 2) + random(k, 3) - 1.0) * half
+            // The cut left a bare line through the left brow.
+            if s == 0 && fabs(x - 0.0383 + (line + spread - 0.017) * 0.33) < 0.0007 { continue }
+            let angle = lerp(1.38, 0.62, step01(0.0, 0.28, t)) - 0.62 * step01(0.28, 0.68, t) - 0.40 * step01(0.68, 1.0, t)
+            // Hairs from below grow up, hairs from above grow down: they meet in the middle.
+            let angle = angle - spread / fmax(half, 0.0005) * 0.34 + (random(k, 4) - 0.5) * (0.34 + 0.8 * end)
+            let length = (0.0050 + 0.0036 * random(k, 5)) * (1.0 - 0.45 * end)
+            let (start, _) = f.at(side * x, line + spread)
+            let p = start
+            let dx = side * std.f32.cos(angle)
+            let dy = std.f32.sin(angle)
+            let thick = 0.000030 * (1.0 - 0.45 * end)
+            let thin = end > 0.05
+            for j in 0..out.points {
+                let along = j.to_f32() / (out.points - 1).to_f32()
+                let (on, n) = f.at(p.x, p.y)
+                let at = on.add(n.scale(0.00012 + 0.0011 * along * (0.4 + random(k, 6))))
+                let r = thick * (1.0 - 0.80 * along * along) * (0.75 + 0.5 * random(k, 7))
+                if thin {
+                    tail.pos.push(at)
+                    tail.radius.push(r)
+                } else {
+                    out.pos.push(at)
+                    out.radius.push(r)
+                }
+                let step = length / (out.points - 1).to_f32()
+                p = p.add(p3(dx * step, (dy - 0.55 * along) * step, 0.0))
+            }
+            if thin { tail.kind.push(BROW) } else { out.kind.push(BROW) }
+        }
+    }
+}
+
+/// Lashes on the outer edge of each lid: longer and denser above and toward the outer corner.
+fn lashes(mut out: Strands) {
+    for s in 0..2u32 {
+        let side: f32 = if s == 0 { 1.0 } else { -1.0 }
+        for row in 0..2u32 {
+            let upper = row == 0
+            let count: u32 = if upper { 150 } else { 70 }
+            for i in 0..count {
+                let k = i + s * 2000 + row * 500
+                let u = 0.06 + 0.92 * ((i.to_f32() + random(k, 11)) / count.to_f32())
+                // They gather in small tufts.
+                let tuft = (std.f32.floor(u * (if upper { 26.0 } else { 18.0 })) + 0.5) / (if upper { 26.0 } else { 18.0 })
+                let edge = lid_point(LID_EDGE, upper, u, side)
+                let out_dir = edge.sub(eye_centre(side)).unit()
+                let root = edge.add(out_dir.scale(0.00015 + 0.00035 * random(k, 12)))
+                let fan = lid_point(LID_EDGE, upper, u + 0.03, side).sub(lid_point(LID_EDGE, upper, u - 0.03, side)).unit().scale((u - 0.42) * 0.55)
+                let length = (if upper { 0.0050 + 0.0034 * std.f32.sin(u * 2.6) } else { 0.0026 + 0.0011 * std.f32.sin(u * 3.1) }) * (0.75 + 0.45 * random(k, 13))
+                let lift: f32 = if upper { 1.0 } else { -1.0 }
+                let d = out_dir.scale(0.25).add(p3(0.0, 0.0 - (if upper { 0.42 } else { 0.30 }) * lift, 1.0)).add(fan).unit()
+                let p = root
+                let step = length / (out.points - 1).to_f32()
+                out.kind.push(if upper { UPPER_LASH } else { LOWER_LASH })
+                for j in 0..out.points {
+                    let along = j.to_f32() / (out.points - 1).to_f32()
+                    let toward = lid_point(LID_EDGE, upper, tuft, side).sub(edge).scale(along * along * 0.45)
+                    out.pos.push(p.add(toward))
+                    out.radius.push((if upper { 0.000092 } else { 0.000050 }) * (1.0 - 0.86 * along) * (0.8 + 0.4 * random(k, 14)))
+                    // The curl: upper lashes turn up, lower ones down.
+                    d = d.add(p3(0.0, lift * (if upper { 0.21 } else { 0.11 }) * (0.6 + 0.8 * random(k, 15)) * (0.3 + along * 1.6), 0.0)).unit()
+                    p = p.add(d.scale(step))
+                }
+            }
+        }
+    }
+}
+
+/// Fine down on the sides of the cheeks, the jaw and the upper lip, where the sun catches it.
+fn down(mut out: Strands, skin: Geo) {
+    let made: u32 = 0
+    let i: u64 = 0
+    while i < skin.pos.len() && made < 5200 {
+        let p = skin.pos[i]
+        let n = skin.nrm[i]
+        let here = i.to_u32()
+        i += 1
+        if p.y > 0.035 || p.y < -0.112 || p.z < 0.015 { continue }
+        if n.z > 0.62 || random(here, 21) > 0.10 { continue }
+        if p.y < -0.048 && p.y > -0.080 && fabs(p.x) < 0.033 && p.z > 0.060 { continue }
+        made += 1
+        out.kind.push(DOWN)
+        let d = p3(n.x * 0.35, -0.75, 0.0).add(n.scale(0.75)).unit()
+        let length = 0.0008 + 0.0014 * random(here, 22)
+        for j in 0..out.points {
+            let along = j.to_f32() / (out.points - 1).to_f32()
+            out.pos.push(p.add(d.scale(length * along)).add(p3(0.0, -0.0004 * along * along, 0.0)))
+            out.radius.push(0.0000065 * (1.0 - 0.7 * along))
+        }
+    }
+}
+
+/// (brows and lashes, tail of the brows, down) for the head mesh in head space.
+pub fn face_strands(skin: Geo) -> (Strands, Strands, Strands) {
+    let dark = Strands { points: 8, pos: [], radius: [], kind: [] }
+    let tail = Strands { points: 8, pos: [], radius: [], kind: [] }
+    let front = front_of(skin)
+    brows(mut dark, mut tail, front)
+    lashes(mut dark)
+    let fine = Strands { points: 4, pos: [], radius: [], kind: [] }
+    down(mut fine, skin)
+    (dark, tail, fine)
+}

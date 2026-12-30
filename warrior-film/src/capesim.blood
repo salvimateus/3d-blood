@@ -1,0 +1,264 @@
+/// The cape of the film: a half circle of heavy wool in the cubic barrier solver, against the
+/// breathing body, hung from the two clasps and blown by the wind of the shot.
+namespace warrior
+
+const SPAN: f32 = 1.22
+/// Half angle of the cone on which the flat pattern starts, around the neck.
+const CONE: f32 = 0.70
+/// Seconds before the shot: the cloth settles on the shoulders, then the wind rises.
+const PREROLL: f32 = 2.0
+const STEPS_PER_FRAME: u64 = 4
+
+fn q3(p: P3) -> cloth.V3 { cloth.v3(p.x.to_f64(), p.y.to_f64(), p.z.to_f64()) }
+fn back3(p: cloth.V3) -> P3 { p3(p.x.to_f32(), p.y.to_f32(), p.z.to_f32()) }
+
+/// The body and the sword as a distance grid, for the solver.
+fn collider(s: Figure) -> cloth.Body {
+    let low = p3(-0.60, -0.03, -0.38)
+    let high = p3(0.58, 1.70, 0.36)
+    let g = body_grid(s, low, high, 0.007)
+    let axis = sword_axis()
+    let a = SWORD_TIP.add(axis.scale(0.05))
+    let b = SWORD_TIP.add(axis.scale(1.06))
+    let hilt = turn_sword(p3(0.0, 0.878, 0.0)).add(SWORD_TIP)
+    let left = turn_sword(p3(-0.115, 0.874, 0.0)).add(SWORD_TIP)
+    let right = turn_sword(p3(0.115, 0.874, 0.0)).add(SWORD_TIP)
+    let knob = turn_sword(p3(0.0, 1.028, 0.0)).add(SWORD_TIP)
+    for z in 0..g.nz {
+        for y in 0..g.ny {
+            for x in 0..g.nx {
+                let p = low.add(p3(x.to_f32(), y.to_f32(), z.to_f32()).scale(g.cell))
+                let at = (z * g.ny + y) * g.nx + x
+                // The cross guard, in its two arms, and the pommel.
+                let guard = fmin(cone(p, hilt, left, 0.017, 0.015), cone(p, hilt, right, 0.017, 0.015))
+                let pommel = p.sub(knob).length() - 0.038
+                g.values[at] = fmin(g.values[at], fmin(cone(p, a, b, 0.022, 0.030), fmin(guard, pommel)))
+            }
+        }
+    }
+    cloth.Body { low: q3(low), cell: g.cell.to_f64(), nx: g.nx, ny: g.ny, nz: g.nz, values: g.values.clone() }
+}
+
+/// The flat pattern is an annular sector; `x` starts as the cone that it rolls into without stretch.
+fn pattern(nu: u64, nv: u64, top_length: f32, mat: cloth.Material) -> cloth.Mesh {
+    // The ends start behind the arms, so the cloth passes over the shoulders and not in front.
+    let around: f32 = 2.5
+    let top_radius = top_length / around
+    let slant = top_radius / std.f32.sin(CONE)
+    let sector = around * std.f32.sin(CONE)
+    let m = cloth.Mesh.empty()
+    for j in 0..=nv {
+        let v = j.to_f32() / nv.to_f32()
+        for i in 0..=nu {
+            let u = i.to_f32() / nu.to_f32() - 0.5
+            let angle = u * around
+            let radius = top_radius + v * SPAN * std.f32.sin(CONE)
+            m.x.push(q3(p3(radius * std.f32.sin(angle), 1.515 - v * SPAN * std.f32.cos(CONE), -0.005 - radius * std.f32.cos(angle))))
+            let flat = slant + v * SPAN
+            m.uv.push(cloth.v3((flat * std.f32.sin(u * sector)).to_f64(), (flat * std.f32.cos(u * sector)).to_f64(), 0.0))
+            m.mass.push(0.0)
+            m.pin_of.push(cloth.NONE)
+        }
+    }
+    for j in 0..nv {
+        for i in 0..nu {
+            let a = j * (nu + 1) + i
+            let b = a + 1
+            let c = a + nu + 1
+            let d = c + 1
+            if (i + j) % 2 == 0 {
+                m.add_tri(a, b, d, mat)
+                m.add_tri(a, d, c, mat)
+            } else {
+                m.add_tri(a, b, c, mat)
+                m.add_tri(b, d, c, mat)
+            }
+        }
+    }
+    m.build_edges(0, mat)
+    m
+}
+
+/// A pinned vertex: where it starts, a point on the way, and its place at the clasp.
+@derive(Copy)
+struct Clasp {
+    from: P3
+    over: P3
+    to: P3
+}
+
+/// The wind at a point of the cloth: the wind of the shot, with gusts and eddies that travel with it.
+fn flow(p: P3, t: f32) -> P3 {
+    let w = wind_at(t)
+    let along = w.unit()
+    let q = p.sub(along.scale(t * 4.2))
+    let gust = 0.45 + 1.1 * noise(q.scale(1.7))
+    let eddy = p3(noise(q.scale(2.6).add(p3(7.0, 0.0, 0.0))) - 0.5, noise(q.scale(2.6).add(p3(0.0, 13.0, 0.0))) - 0.5, noise(q.scale(2.6).add(p3(0.0, 0.0, 29.0))) - 0.5)
+    w.scale(gust).add(eddy.scale(6.5))
+}
+
+/// The pressure of the air on each triangle, as an acceleration of its vertices.
+fn blow(mut sim: cloth.Sim, t: f32, strength: f32) {
+    let n = sim.x.len()
+    let force: Vec<P3> = Vec.filled<P3>(n, p3(0.0, 0.0, 0.0))
+    for k in 0..sim.mesh.tris.len() {
+        let tri = sim.mesh.tris[k]
+        let a = tri.i[0].to_u64()
+        let b = tri.i[1].to_u64()
+        let c = tri.i[2].to_u64()
+        let pa = back3(sim.x[a])
+        let pb = back3(sim.x[b])
+        let pc = back3(sim.x[c])
+        let normal = pb.sub(pa).cross(pc.sub(pa))
+        let area = normal.length() * 0.5
+        let normal = normal.unit()
+        let speed = back3(sim.v[a].add(sim.v[b]).add(sim.v[c])).scale(1.0 / 3.0)
+        let air = flow(pa.add(pb).add(pc).scale(1.0 / 3.0), t).scale(strength).sub(speed)
+        let across = air.dot(normal)
+        // Pressure across the face, and a little drag along it.
+        let f = normal.scale(0.17 * across * fabs(across)).add(air.scale(0.012)).scale(area / 3.0)
+        force[a] = force[a].add(f)
+        force[b] = force[b].add(f)
+        force[c] = force[c].add(f)
+    }
+    for i in 0..n { sim.air[i] = q3(force[i].scale(1.0 / fmax(sim.mesh.mass[i].to_f32(), 0.000001))) }
+}
+
+fn cape_file(dir: str, frame: u64) -> str { "$dir/${frame + 10000}.cape" }
+
+fn save_cape(dir: str, frame: u64, nu: u64, nv: u64, x: [cloth.V3]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(x.len() * 12 + 8)
+    b.push_u32_le(nu.to_u32())
+    b.push_u32_le(nv.to_u32())
+    for i in 0..x.len() {
+        b.push_u32_le(x[i].x.to_f32().to_bits())
+        b.push_u32_le(x[i].y.to_f32().to_bits())
+        b.push_u32_le(x[i].z.to_f32().to_bits())
+    }
+    std.sys.Fs.write(cape_file(dir, frame), std.bytes.Bytes.into_vec(move b))?
+}
+
+/// The cape of one frame: (columns, rows, positions).
+pub fn load_cape(dir: str, frame: u64) -> (u64, u64, Vec<P3>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.sys.Fs.read(cape_file(dir, frame))?
+    let nu = cloth.read_u32(b, 0).to_u64()
+    let nv = cloth.read_u32(b, 4).to_u64()
+    let x: Vec<P3> = []
+    for i in 0..(nu + 1) * (nv + 1) {
+        let at = 8 + i * 12
+        x.push(p3(std.f32.from_bits(cloth.read_u32(b, at)), std.f32.from_bits(cloth.read_u32(b, at + 4)), std.f32.from_bits(cloth.read_u32(b, at + 8))))
+    }
+    (nu, nv, x)
+}
+
+/// Sample points of the cloth's edges that are inside the body or the sword.
+fn inside_body(body: cloth.Body, mesh: cloth.Mesh, x: [cloth.V3]) -> u64 {
+    let count: u64 = 0
+    for e in 0..mesh.edges.len() {
+        let ed = mesh.edges[e]
+        if mesh.pin_of[ed.a.to_u64()] != cloth.NONE && mesh.pin_of[ed.b.to_u64()] != cloth.NONE { continue }
+        for k in 0..5u64 {
+            let s = k.to_f64() * 0.25
+            if body.distance(x[ed.a.to_u64()].scale(1.0 - s).mad(x[ed.b.to_u64()], s)) < 0.0 { count += 1 }
+        }
+    }
+    count
+}
+
+/// `cape OUT COLUMNS ROWS FRAMES [RESUME]` writes one file for each frame of the shot into OUT.
+pub fn simulate_cape(args: Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let out: str = args[1].clone()
+    let nu = cloth.arg_u64(args, 2, 110)
+    let nv = cloth.arg_u64(args, 3, 70)
+    let frames = cloth.arg_u64(args, 4, 240)
+    let resume = cloth.arg_u64(args, 5, 0)
+    std.sys.Fs.make_dir_all(out)?
+
+    let s = figure()
+    let shoulders = body_grid(s, p3(-0.30, 1.32, -0.22), p3(0.30, 1.60, 0.24), 0.004)
+    let top = cape_top(shoulders)
+    let along: Vec<f32> = [0.0]
+    for i in 1..top.len() { along.push(along[i - 1] + top[i].sub(top[i - 1]).length()) }
+    let length = along[along.len() - 1]
+
+    let mat = cloth.Material { density: 0.42, stretch: 130.0, shear: 40.0, bend: 2.2e-4 }
+    let mesh = pattern(nu, nv, length, mat)
+    // The pins: two columns and two rows at each end of the neckline.
+    let clasps: Vec<Clasp> = []
+    let pinned: Vec<u64> = []
+    for side in 0..2u64 {
+        let way: f32 = if side == 0 { -1.0 } else { 1.0 }
+        let end = top[if side == 0 { 0 } else { top.len() - 1 }]
+        let next = top[if side == 0 { 6 } else { top.len() - 7 }]
+        for j in 0..2u64 {
+            for i in 0..2u64 {
+                let v = j * (nu + 1) + (if side == 0 { i } else { nu - i })
+                let du = length / nu.to_f32()
+                let dv = SPAN / nv.to_f32()
+                let to = end.add(next.sub(end).unit().scale(du * i.to_f32())).add(p3(way * 0.25, -1.0, 0.15).unit().scale(dv * j.to_f32()))
+                let to = to.add(p3(0.0, 0.0, 0.006))
+                let from = back3(mesh.x[v])
+                let over = p3(way * (0.19 + 0.01 * i.to_f32()), 1.520 - dv * j.to_f32(), 0.100)
+                pinned.push(v)
+                clasps.push(Clasp { from, over, to })
+                mesh.add_pin(v, way.to_f64(), cloth.V3 {})
+            }
+        }
+    }
+
+    let dt = 1.0 / (24.0 * STEPS_PER_FRAME.to_f64())
+    let prm = cloth.Params { dt, xi: 0.006, ghat: 0.005, tau: 0.03, eps: 0.03, damping: 1.1, pin_gap: 0.008, mu: 0.35, max_pcg: 250 }
+    let body = collider(s)
+    let sim = cloth.Sim.new(move mesh, mat, prm, move body)
+    cloth.log_line("vertices=${sim.x.len()} triangles=${sim.mesh.tris.len()} neckline=$length")
+
+    let first: u64 = 0
+    let t: f64 = 0.0 - PREROLL.to_f64()
+    if resume > 0 {
+        t = cloth.load_state(out, resume, mut sim.x, mut sim.v)?
+        first = resume + 1
+        cloth.log_line("resumed after frame $resume")
+    }
+    let worst_self: u64 = 0
+    let worst_body: u64 = 0
+    let preroll_frames = (PREROLL * 24.0).to_u64()
+    let began = std.perf.now_ns()
+    for step in (if resume > 0 { preroll_frames + first } else { 0 })..preroll_frames + frames {
+        let goal = (step.to_f64() - preroll_frames.to_f64()) / 24.0
+        let stats = cloth.Stats {}
+        let t0 = std.perf.now_ns()
+        let steps: u64 = 0
+        while goal - t > 1.0e-5 && steps < 60 {
+            let h = std.f64.min(dt, goal - t)
+            let now = (t + h).to_f32()
+            // Pins walk from the pattern over the shoulders to the clasps in the first second.
+            let walk = step01(0.0 - PREROLL, 0.0 - PREROLL + 1.1, now)
+            let pins: Vec<cloth.V3> = []
+            for k in 0..clasps.len() {
+                let c = clasps[k]
+                let a = c.from.mix(c.over, sat(walk * 2.0))
+                let p = a.mix(c.to, sat(walk * 2.0 - 1.0))
+                let r = breath_offset(c.to.x.to_f64(), c.to.y.to_f64(), c.to.z.to_f64(), breath(now).to_f64())
+                pins.push(q3(p).add(cloth.v3(r.0, r.1, r.2).scale(walk.to_f64())))
+            }
+            sim.body.breath = breath(now).to_f64()
+            blow(mut sim, now, step01(-0.9, 0.1, now))
+            t += sim.step(h, pins, mut stats)
+            steps += 1
+        }
+        if step < preroll_frames {
+            if step % 8 == 0 { cloth.log_line("preroll=$step contacts=${stats.contacts} min_alpha=${stats.min_alpha} ms=${(std.perf.now_ns() - t0) / 1_000_000}") }
+            continue
+        }
+        let frame = step - preroll_frames
+        save_cape(out, frame, nu, nv, sim.x)?
+        if frame % 12 == 0 && frame > 0 { cloth.save_state(out, frame, t, sim.x, sim.v)? }
+        let rep = cloth.inspect(sim.mesh, sim.x, 0.012)
+        let inside = inside_body(sim.body, sim.mesh, sim.x)
+        worst_self += rep.crossings
+        worst_body += inside
+        let ms = (std.perf.now_ns() - t0) / 1_000_000
+        cloth.log_line("frame=$frame self_crossings=${rep.crossings} body_inside=$inside self_distance=${rep.min_distance} stretch=${rep.max_stretch} newton=${stats.newton} pcg=${stats.pcg} contacts=${stats.contacts} ms=$ms")
+    }
+    cloth.log_line("TOTAL frames=$frames self_crossings=$worst_self body_inside=$worst_body seconds=${(std.perf.now_ns() - began) / 1_000_000_000}")
+}

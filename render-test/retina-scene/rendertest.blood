@@ -1,0 +1,165 @@
+// The shared scene of ../gen/gen.mjs in Retina. Copy to third_party/retina/src/cortos/ to build.
+//   cortos.rendertest.exe scene_dir jobs.txt
+// Each job line: frame x0 y0 width height samples seed exact out_base
+// (x0, y0, width, height) is a window of the 1920x1080 frame, in pixels from the top left.
+// Writes out_base.pfm (linear light) and out_base.aux (light, albedo and normals, f32 RGB, top row first).
+// The values below mirror scene/scene.json.
+namespace cortos.rendertest
+
+priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+priv fn u32_en(b: Vec<u8>, i: u64) -> u32 {
+    b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24)
+}
+
+priv fn f32_en(b: Vec<u8>, i: u64) -> f32 { std.f32.from_bits(u32_en(b, i)) }
+
+priv struct Lectura { malla: motor.Malla, fin: u64 }
+
+priv fn lee_malla(b: Vec<u8>, at: u64, colores: bool) -> Lectura {
+    let nv = u32_en(b, at).to_u64()
+    let nt = u32_en(b, at + 4).to_u64()
+    let pos = at + 8
+    let nrm = pos + nv * 12
+    let col = nrm + nv * 12
+    let idx = col + (nv * 3 + 3) / 4 * 4
+    let m = motor.Malla.vacia()
+    for i in 0..nv {
+        let p = v3(f32_en(b, pos + i * 12), f32_en(b, pos + i * 12 + 4), f32_en(b, pos + i * 12 + 8))
+        let n = v3(f32_en(b, nrm + i * 12), f32_en(b, nrm + i * 12 + 4), f32_en(b, nrm + i * 12 + 8))
+        let c = b[col + i * 3].to_u32() | (b[col + i * 3 + 1].to_u32() << 8) | (b[col + i * 3 + 2].to_u32() << 16)
+        let u: f32 = if colores { c.to_f32() } else { 0.0 }
+        let v: f32 = if colores { -1.0 } else { 0.0 }
+        motor.formas.vertice(mut m, p, n, u, v)
+    }
+    for i in 0..nt * 3 { m.indices.push(u32_en(b, idx + i * 4)) }
+    Lectura { malla: m, fin: idx + nt * 12 }
+}
+
+priv fn lee_pelo(b: Vec<u8>, at: u64) -> motor.Malla {
+    let ns = u32_en(b, at).to_u64()
+    let np = u32_en(b, at + 4).to_u64()
+    let m = motor.Malla.vacia()
+    let puntos: Vec<math.Vec3> = Vec.with_capacity(np)
+    let p = at + 8
+    for s in 0..ns {
+        puntos.clear()
+        for k in 0..np {
+            let o = p + (s * np + k) * 12
+            puntos.push(v3(f32_en(b, o), f32_en(b, o + 4), f32_en(b, o + 8)))
+        }
+        let _ = m.hebra(puntos, 0.000065, 0.000012)
+    }
+    m
+}
+
+priv fn pon(mut e: motor.Escena, move m: motor.Malla, mat: motor.Material) {
+    let malla = e.malla(move m)
+    let k = e.material(mat)
+    let _ = e.objeto(malla, k, math.Transform.IDENTITY)
+}
+
+priv fn escena(fijo: Vec<u8>, anim: Vec<u8>) -> motor.Escena {
+    let e = motor.Escena.nueva()
+    let piel = motor.Material { base: v3(0.45, 0.22, 0.14), rugosidad: 0.46, ior: 1.4, translucido: 1.0, alcance: v3(0.0048, 0.0022, 0.0011) }
+    let roca = motor.Material { base: v3(1.0, 1.0, 1.0), rugosidad: 0.82, ior: 1.5, patron: .Vertices }
+    let acero = motor.Material { base: v3(0.56, 0.565, 0.57), rugosidad: 0.2, metal: 1.0 }
+    let forja = motor.Material { base: v3(0.32, 0.29, 0.24), rugosidad: 0.4, metal: 1.0 }
+    let cuero = motor.Material { base: v3(0.052, 0.023, 0.011), rugosidad: 0.52 }
+    let capa = motor.Material { base: v3(0.11, 0.012, 0.009), rugosidad: 0.85, ior: 1.45, tela: v3(0.22, 0.045, 0.03), tela_rugosidad: 0.45 }
+    let at: u64 = 4
+    let a = lee_malla(fijo, at, false)
+    at = a.fin
+    pon(mut e, a.malla.clone(), piel)
+    let r = lee_malla(fijo, at, true)
+    at = r.fin
+    pon(mut e, r.malla.clone(), roca)
+    let s = lee_malla(fijo, at, false)
+    at = s.fin
+    pon(mut e, s.malla.clone(), acero)
+    let f = lee_malla(fijo, at, false)
+    at = f.fin
+    pon(mut e, f.malla.clone(), forja)
+    let l = lee_malla(fijo, at, false)
+    pon(mut e, l.malla.clone(), cuero)
+    let c = lee_malla(anim, 0, false)
+    pon(mut e, c.malla.clone(), capa)
+    let pelo = e.pelo(motor.Pelo { melanina: 0.62, rojizo: 0.45, rugosidad: 0.28, rugosidad_transversal: 0.32, inclinacion: 2.0, ior: 1.55 })
+    let hebras = e.malla(lee_pelo(anim, c.fin))
+    let _ = e.objeto(hebras, pelo, math.Transform.IDENTITY)
+    e.cielo = motor.Cielo {
+        cenit: v3(0.1, 0.2, 0.48), horizonte: v3(0.78, 0.56, 0.42), suelo: v3(0.16, 0.12, 0.09), curva: 0.5
+        sol: v3(0.8, 0.36, -0.22).normalize_or_zero(), luz_sol: v3(6.0, 4.3, 2.7), radio_sol: 0.5
+    }
+    e.bruma = motor.Bruma { color: v3(0.55, 0.45, 0.4), densidad: 0.045 }
+    e
+}
+
+priv struct Trabajo { fotograma: u32, x0: u32, y0: u32, ancho: u32, alto: u32, muestras: u32, semilla: u32, exacto: u32, salida: str, limpia: bool }
+
+priv fn trabajos(texto: str) -> Vec<Trabajo> {
+    let todos: Vec<Trabajo> = []
+    for linea in texto.split("\n") {
+        let c: Vec<str> = []
+        for x in linea.trim().split(" ") { if x.len() > 0 { c.push(x.clone()) } }
+        if c.len() < 9 { continue }
+        let n: Vec<u32> = []
+        for i in 0..8u64 { n.push(std.num.parse_u32(c[i]) ?? 0) }
+        todos.push(Trabajo { fotograma: n[0], x0: n[1], y0: n[2], ancho: n[3], alto: n[4], muestras: n[5], semilla: n[6], exacto: n[7], salida: c[8].clone(), limpia: c.len() > 9 && c[9] == "denoise" })
+    }
+    todos
+}
+
+priv fn encuadra(mut e: motor.Escena, t: Trabajo) {
+    let medio = std.f32.tan(15.0 * 3.14159265 / 180.0)
+    let dx = (t.x0.to_f32() + t.ancho.to_f32() * 0.5 - 960.0) / 540.0 * medio
+    let dy = (540.0 - t.y0.to_f32() - t.alto.to_f32() * 0.5) / 540.0 * medio
+    let fov = 2.0 * std.f32.atan(medio * t.alto.to_f32() / 1080.0) * 180.0 / 3.14159265
+    e.camara = motor.Camara { ojo: v3(0.22, 1.47, 2.45), mira: v3(0.1, 1.31, 0.0), fov, desvio_x: dx, desvio_y: dy }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, image.Error, std.Malformed } {
+    let a = std.os.args()
+    if a.len() < 2 {
+        std.sys.Stdio.eprintln("uso: scene_dir jobs.txt")
+        return 2
+    }
+    let carpeta = a[0].clone()
+    let lista = trabajos(std.sys.Fs.read_text(a[1])?)
+    let t0 = std.perf.now_ns()
+    let fijo = std.sys.Fs.read("$carpeta/static.bin")?
+    provide { std.Unsafe, std.tasks.PoolTasks } {
+        provide { motor.nativo.Win, motor.nativo.Llama } {
+            try {
+                for t in lista {
+                    let i = std.perf.now_ns()
+                    let cero = if t.fotograma < 10 { "0" } else { "" }
+                    let anim = std.sys.Fs.read("$carpeta/anim_$cero${t.fotograma}.bin")?
+                    let e = escena(fijo, anim)
+                    encuadra(mut e, t)
+                    let j = std.perf.now_ns()
+                    let aj = motor.Ajustes {
+                        ancho: t.ancho, alto: t.alto, trozos: 1, muestras: t.muestras, obturador: 0.0, limpiar: t.limpia
+                        exacto: t.exacto == 1, filtro_pixel: .Harris, ancho_filtro: 1.5, tope: 100000.0, cache: 0, semilla: t.semilla
+                    }
+                    let r = motor.Render.nuevo(aj, e, motor.Shaders.lee("shaders")?)?
+                    defer r.cierra()
+                    let k = std.perf.now_ns()
+                    let tiempos = r.fotograma(mut e, t.fotograma, { s, mut x => {} })?
+                    let fin = std.perf.now_ns()
+                    std.sys.Fs.write("${t.salida}.pfm", r.pfm()?)?
+                    std.sys.Fs.write("${t.salida}.aux", r.vuelca()?)?
+                    std.sys.Stdio.write_out("RESULT ${t.salida} ${r.g.nombre} | spp ${t.muestras} | read_ms ${(j - i) / 1000000} | load_ms ${(k - j) / 1000000} | trace_ms ${tiempos.trazado} | denoise_ms ${tiempos.limpieza} | frame_ms ${(fin - k) / 1000000} | gpu_MB ${r.g.pico_local / 1048576} | alloc_MB ${r.g.pico_reservado / 1048576}\n")?
+                }
+                std.sys.Stdio.write_out("TOTAL_ms ${(std.perf.now_ns() - t0) / 1000000}\n")?
+                0
+            } catch {
+                motor.gpu.Error { donde, codigo } => {
+                    std.sys.Stdio.eprintln("$donde ($codigo)")
+                    1
+                }
+                _ => ?
+            }
+        }
+    }
+}

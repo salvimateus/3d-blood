@@ -1,0 +1,73 @@
+namespace cloth
+
+/// True when the segment pq crosses the triangle abc (Moller-Trumbore).
+pub fn segment_hits(p: V3, q: V3, a: V3, b: V3, c: V3) -> bool {
+    let d = q.sub(p)
+    let e1 = b.sub(a)
+    let e2 = c.sub(a)
+    let h = d.cross(e2)
+    let det = e1.dot(h)
+    if std.f64.abs(det) < 1.0e-18 { return false }
+    let f = 1.0 / det
+    let s = p.sub(a)
+    let u = f * s.dot(h)
+    if u < 0.0 || u > 1.0 { return false }
+    let k = s.cross(e1)
+    let v = f * d.dot(k)
+    if v < 0.0 || u + v > 1.0 { return false }
+    let t = f * e2.dot(k)
+    t >= 0.0 && t <= 1.0
+}
+
+@derive(Copy)
+pub struct Report {
+    crossings: u64 = 0
+    min_distance: f64 = 1.0e9
+    max_stretch: f64 = 0.0
+}
+
+/// Counts edge-triangle crossings between elements with no shared vertex, and the closest approach within `reach`.
+pub fn inspect(m: Mesh, x: [V3], reach: f64) -> Report needs { std.tasks.Tasks } {
+    let (tb, eb) = prim_boxes(m, x, x)
+    let tri_bvh = Bvh.build(tb)
+    let edge_bvh = Bvh.build(eb)
+    let parts: u64 = 96
+    let total = x.len() + m.edges.len()
+    let out: Vec<Report> = Vec.filled(parts, Report {})
+    std.tasks.par_for_chunks_mut(mut out.items.slice_mut(0, parts), 1) { (ch: u64, mut part: [Report]) -> () =>
+        let hits: Vec<u32> = []
+        let cands: Vec<Cand> = []
+        let rep = Report {}
+        for q in 0..(total + parts - 1) / parts {
+            let i = q * parts + ch
+            if i >= total { break }
+            cands.clear()
+            candidates(m, tri_bvh, edge_bvh, i, x, x, reach, mut hits, mut cands)
+            for k in 0..cands.len() {
+                rep.min_distance = std.f64.min(rep.min_distance, pair_distance(cands[k].ee, corners(x, cands[k].ids)))
+            }
+            if i >= x.len() {
+                let e = m.edges[i - x.len()]
+                hits.clear()
+                tri_bvh.query(edge_box(m, i - x.len(), x), mut hits)
+                for h in 0..hits.len() {
+                    let t = m.tris[hits[h].to_u64()]
+                    if t.i[0] == e.a || t.i[1] == e.a || t.i[2] == e.a || t.i[0] == e.b || t.i[1] == e.b || t.i[2] == e.b { continue }
+                    if segment_hits(x[e.a.to_u64()], x[e.b.to_u64()], x[t.i[0].to_u64()], x[t.i[1].to_u64()], x[t.i[2].to_u64()]) { rep.crossings += 1 }
+                }
+            }
+        }
+        part[0] = rep
+    }
+    let all = Report {}
+    for i in 0..parts {
+        all.crossings += out[i].crossings
+        all.min_distance = std.f64.min(all.min_distance, out[i].min_distance)
+    }
+    for t in 0..m.tris.len() {
+        let tri = m.tris[t]
+        let (fu, fv) = def_grad(tri, x[tri.i[0].to_u64()], x[tri.i[1].to_u64()], x[tri.i[2].to_u64()])
+        all.max_stretch = std.f64.max(all.max_stretch, singular(fu, fv).s1)
+    }
+    all
+}

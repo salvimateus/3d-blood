@@ -1,0 +1,113 @@
+/// The neckline of the cape on the shoulders, and the render mesh of the simulated cloth.
+namespace warrior
+
+/// A distance field sampled on a grid.
+pub struct Grid {
+    low: P3
+    cell: f32
+    nx: u64
+    ny: u64
+    nz: u64
+    values: Vec<f32>
+}
+
+pub fn body_grid(s: Figure, low: P3, high: P3, cell: f32) -> Grid {
+    let nx = ((high.x - low.x) / cell).to_u64() + 2
+    let ny = ((high.y - low.y) / cell).to_u64() + 2
+    let nz = ((high.z - low.z) / cell).to_u64() + 2
+    let values: Vec<f32> = Vec.filled<f32>(nx * ny * nz, 1.0)
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                values[(z * ny + y) * nx + x] = body_distance(s, low.add(p3(x.to_f32(), y.to_f32(), z.to_f32()).scale(cell)))
+            }
+        }
+    }
+    Grid { low, cell, nx, ny, nz, values }
+}
+
+pub fn Grid.at(g: Grid, p: P3) -> f32 {
+    let x = (p.x - g.low.x) / g.cell
+    let y = (p.y - g.low.y) / g.cell
+    let z = (p.z - g.low.z) / g.cell
+    if !(x >= 0.0 && y >= 0.0 && z >= 0.0 && x < (g.nx - 1).to_f32() && y < (g.ny - 1).to_f32() && z < (g.nz - 1).to_f32()) { return 1.0 }
+    let ix = x.to_u64()
+    let iy = y.to_u64()
+    let iz = z.to_u64()
+    let fx = x - ix.to_f32()
+    let fy = y - iy.to_f32()
+    let fz = z - iz.to_f32()
+    let at = (iz * g.ny + iy) * g.nx + ix
+    let dy = g.nx
+    let dz = g.nx * g.ny
+    let a = lerp(lerp(g.values[at], g.values[at + 1], fx), lerp(g.values[at + dy], g.values[at + dy + 1], fx), fy)
+    let b = lerp(lerp(g.values[at + dz], g.values[at + dz + 1], fx), lerp(g.values[at + dz + dy], g.values[at + dz + dy + 1], fx), fy)
+    lerp(a, b, fz)
+}
+
+pub fn Grid.normal(g: Grid, p: P3) -> P3 {
+    let e = g.cell
+    p3(
+        g.at(p3(p.x + e, p.y, p.z)) - g.at(p3(p.x - e, p.y, p.z)),
+        g.at(p3(p.x, p.y + e, p.z)) - g.at(p3(p.x, p.y - e, p.z)),
+        g.at(p3(p.x, p.y, p.z + e)) - g.at(p3(p.x, p.y, p.z - e))
+    ).unit()
+}
+
+const TOP_POINTS: u64 = 118
+const CLEAR: f32 = 0.017
+
+fn spline(c: [P3], t: f32) -> P3 {
+    let n = c.len()
+    let s = t * (n - 1).to_f32()
+    let i = std.num.min(s.to_u64(), n - 2)
+    let f = s - i.to_f32()
+    let a = c[if i == 0 { 0 } else { i - 1 }]
+    let b = c[i]
+    let d = c[i + 1]
+    let e = c[std.num.min(i + 2, n - 1)]
+    let f2 = f * f
+    let f3 = f2 * f
+    b.scale(2.0).add(d.sub(a).scale(f)).add(a.scale(2.0).sub(b.scale(5.0)).add(d.scale(4.0)).sub(e).scale(f2)).add(b.scale(3.0).sub(a).sub(d.scale(3.0)).add(e).scale(f3)).scale(0.5)
+}
+
+/// The line that the cape hangs from, laid on the shoulders from clasp to clasp.
+pub fn cape_top(g: Grid) -> Vec<P3> {
+    let control: [P3; 11] = [
+        p3(-0.128, 1.405, 0.130), p3(-0.160, 1.455, 0.085), p3(-0.188, 1.505, 0.005), p3(-0.165, 1.505, -0.070), p3(-0.095, 1.500, -0.118),
+        p3(0.000, 1.490, -0.132), p3(0.095, 1.500, -0.118), p3(0.165, 1.505, -0.070), p3(0.188, 1.505, 0.005), p3(0.160, 1.455, 0.085), p3(0.128, 1.405, 0.130)
+    ]
+    let line: Vec<P3> = []
+    for i in 0..=TOP_POINTS {
+        let p = spline(control, i.to_f32() / TOP_POINTS.to_f32())
+        for _ in 0..30 {
+            let d = g.at(p)
+            p = p.add(g.normal(p).scale((CLEAR - d) * 0.5))
+        }
+        line.push(p)
+    }
+    line
+}
+
+pub fn cape_mesh(x: [P3], nu: u64, nv: u64) -> Geo {
+    let m = Geo.empty()
+    let cols = nu + 1
+    for j in 0..=nv {
+        for i in 0..=nu {
+            let u = i.to_f32() / nu.to_f32()
+            let v = j.to_f32() / nv.to_f32()
+            let band = step01(0.022, 0.016, fmin(fmin(u, 1.0 - u) * 2.6, (1.0 - v) * 1.2))
+            let wear = 0.72 + 0.45 * fbm(p3(u * 22.0, v * 11.0, 0.4), 4) - 0.30 * step01(0.72, 1.0, v) * noise(p3(u * 70.0, v * 30.0, 1.0))
+            let c = sat(wear * (1.0 - 0.45 * band))
+            m.vertex(x[j * cols + i], p3(0.0, 0.0, 1.0), rgb(c, c, c))
+        }
+    }
+    for j in 0..nv.to_u32() {
+        for i in 0..nu.to_u32() {
+            let a = j * cols.to_u32() + i
+            m.quad(a, a + cols.to_u32(), a + cols.to_u32() + 1, a + 1)
+        }
+    }
+    m.smooth_normals()
+    m
+}

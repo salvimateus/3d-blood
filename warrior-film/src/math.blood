@@ -1,0 +1,108 @@
+/// Vectors, noise and distance primitives. World space: +y up, +z to the camera, meters.
+namespace warrior
+
+@derive(Copy)
+pub struct P3 {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+}
+
+@inline pub fn p3(x: f32, y: f32, z: f32) -> P3 { P3 { x, y, z } }
+@inline pub fn P3.add(a: P3, b: P3) -> P3 { p3(a.x + b.x, a.y + b.y, a.z + b.z) }
+@inline pub fn P3.sub(a: P3, b: P3) -> P3 { p3(a.x - b.x, a.y - b.y, a.z - b.z) }
+@inline pub fn P3.scale(a: P3, s: f32) -> P3 { p3(a.x * s, a.y * s, a.z * s) }
+@inline pub fn P3.dot(a: P3, b: P3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn P3.length(a: P3) -> f32 { std.f32.sqrt(a.dot(a)) }
+@inline pub fn P3.cross(a: P3, b: P3) -> P3 { p3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+@inline pub fn P3.mix(a: P3, b: P3, t: f32) -> P3 { a.add(b.sub(a).scale(t)) }
+@inline pub fn P3.unit(a: P3) -> P3 {
+    let l = a.length()
+    if l < 0.00000001 { p3(0.0, 1.0, 0.0) } else { a.scale(1.0 / l) }
+}
+
+@inline pub fn fmin(a: f32, b: f32) -> f32 { std.f32.min(a, b) }
+@inline pub fn fmax(a: f32, b: f32) -> f32 { std.f32.max(a, b) }
+@inline pub fn fabs(a: f32) -> f32 { std.f32.abs(a) }
+@inline pub fn sat(x: f32) -> f32 { fmin(fmax(x, 0.0), 1.0) }
+@inline pub fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+@inline pub fn step01(a: f32, b: f32, x: f32) -> f32 {
+    let t = sat((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+
+@inline pub fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = fmax(k - fabs(a - b), 0.0) / k
+    fmin(a, b) - h * h * k * 0.25
+}
+@inline pub fn smax(a: f32, b: f32, k: f32) -> f32 { 0.0 - smin(0.0 - a, 0.0 - b, k) }
+
+/// Capsule whose radius goes from `ra` to `rb`.
+pub fn cone(p: P3, a: P3, b: P3, ra: f32, rb: f32) -> f32 {
+    let ab = b.sub(a)
+    let t = sat(p.sub(a).dot(ab) / fmax(ab.dot(ab), 0.000001))
+    p.sub(a.add(ab.scale(t))).length() - lerp(ra, rb, t)
+}
+
+pub fn oval(p: P3, c: P3, r: P3) -> f32 {
+    let q = p.sub(c)
+    let u = p3(q.x / r.x, q.y / r.y, q.z / r.z)
+    let k0 = u.length()
+    let k1 = fmax(p3(u.x / r.x, u.y / r.y, u.z / r.z).length(), 0.000001)
+    k0 * (k0 - 1.0) / k1
+}
+
+/// Deterministic hash of a lattice point to [0, 1).
+@overflow(wrap)
+pub fn lattice(x: i32, y: i32, z: i32) -> f32 {
+    let h: u32 = x.to_u32() * 374_761_393 + y.to_u32() * 668_265_263 + z.to_u32() * 1_274_126_177
+    h = (h ^ (h >> 13)) * 1_103_515_245
+    h = h ^ (h >> 16)
+    (h >> 8).to_f32() / 16_777_216.0
+}
+
+pub fn noise(p: P3) -> f32 {
+    let fx = std.f32.floor(p.x)
+    let fy = std.f32.floor(p.y)
+    let fz = std.f32.floor(p.z)
+    let ix = fx.to_i32()
+    let iy = fy.to_i32()
+    let iz = fz.to_i32()
+    let tx = p.x - fx
+    let ty = p.y - fy
+    let tz = p.z - fz
+    let u = tx * tx * (3.0 - 2.0 * tx)
+    let v = ty * ty * (3.0 - 2.0 * ty)
+    let w = tz * tz * (3.0 - 2.0 * tz)
+    let a = lerp(lattice(ix, iy, iz), lattice(ix + 1, iy, iz), u)
+    let b = lerp(lattice(ix, iy + 1, iz), lattice(ix + 1, iy + 1, iz), u)
+    let c = lerp(lattice(ix, iy, iz + 1), lattice(ix + 1, iy, iz + 1), u)
+    let d = lerp(lattice(ix, iy + 1, iz + 1), lattice(ix + 1, iy + 1, iz + 1), u)
+    lerp(lerp(a, b, v), lerp(c, d, v), w)
+}
+
+pub fn fbm(p: P3, octaves: u32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 0.5
+    let q = p
+    for _ in 0..octaves {
+        sum += amp * noise(q)
+        q = q.scale(2.13)
+        amp = amp * 0.5
+    }
+    sum
+}
+
+/// Ridged noise: sharp crests.
+pub fn ridged(p: P3, octaves: u32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 0.5
+    let q = p
+    for _ in 0..octaves {
+        let n = 1.0 - fabs(noise(q) * 2.0 - 1.0)
+        sum += amp * n * n
+        q = q.scale(2.07)
+        amp = amp * 0.5
+    }
+    sum
+}

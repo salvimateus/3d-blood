@@ -1,0 +1,56 @@
+/// The head's distance field for the hair: the old head of the mannequin away from the face, and
+/// the new face near its surface, with the eyeballs.
+namespace warrior
+
+/// The box of the head field of the hair system (`hair.demo.FIELDS`), in head space.
+const HEAD_LOW: P3 = P3 { x: -0.105, y: -0.130, z: -0.120 }
+const HEAD_CELL: f32 = 0.003
+const HEAD_NX: u64 = 71
+const HEAD_NY: u64 = 87
+const HEAD_NZ: u64 = 83
+
+/// The values of the field, x fastest, little endian; `face` is the head mesh in head space.
+pub fn head_field(face: Geo) -> std.bytes.Bytes {
+    let total = HEAD_NX * HEAD_NY * HEAD_NZ
+    let near: Vec<f32> = Vec.filled<f32>(total, 1.0)
+    let sign: Vec<f32> = Vec.filled<f32>(total, 1.0)
+    for i in 0..face.pos.len() {
+        let p = face.pos[i]
+        let n = face.nrm[i]
+        let gx = ((p.x - HEAD_LOW.x) / HEAD_CELL).to_i32()
+        let gy = ((p.y - HEAD_LOW.y) / HEAD_CELL).to_i32()
+        let gz = ((p.z - HEAD_LOW.z) / HEAD_CELL).to_i32()
+        if gx < 4 || gy < 4 || gz < 4 || gx.to_u64() + 5 >= HEAD_NX || gy.to_u64() + 5 >= HEAD_NY || gz.to_u64() + 5 >= HEAD_NZ { continue }
+        for dz in 0..8u64 {
+            for dy in 0..8u64 {
+                for dx in 0..8u64 {
+                    let x = gx.to_u64() + dx - 3
+                    let y = gy.to_u64() + dy - 3
+                    let z = gz.to_u64() + dz - 3
+                    let q = HEAD_LOW.add(p3(x.to_f32(), y.to_f32(), z.to_f32()).scale(HEAD_CELL))
+                    let d = q.sub(p)
+                    let dist = d.length()
+                    let at = (z * HEAD_NY + y) * HEAD_NX + x
+                    if dist < near[at] {
+                        near[at] = dist
+                        sign[at] = if d.dot(n) >= 0.0 { 1.0 } else { -1.0 }
+                    }
+                }
+            }
+        }
+    }
+    let b = std.bytes.Bytes.new()
+    for z in 0..HEAD_NZ {
+        for y in 0..HEAD_NY {
+            for x in 0..HEAD_NX {
+                let q = HEAD_LOW.add(p3(x.to_f32(), y.to_f32(), z.to_f32()).scale(HEAD_CELL))
+                let old = skin_field(q.add(p3(0.0, HEAD_Y, 0.0)))
+                let at = (z * HEAD_NY + y) * HEAD_NX + x
+                let d = if near[at] < 0.009 { lerp(near[at] * sign[at], old, step01(0.006, 0.009, near[at])) } else { old }
+                let eye = q.sub(p3(if q.x >= 0.0 { EYE_X } else { 0.0 - EYE_X }, 0.0, EYE_Z)).length() - BALL
+                b.push_u32_le(fmin(d, eye).to_bits())
+            }
+        }
+    }
+    b
+}

@@ -1,0 +1,103 @@
+/// Small vector and rigid transform types of the hair system.
+namespace hair
+
+@derive(Copy)
+pub struct V3 {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+}
+
+@inline pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline pub fn V3.add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+@inline pub fn V3.sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+@inline pub fn V3.scale(a: V3, s: f32) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+@inline pub fn V3.mul(a: V3, b: V3) -> V3 { V3 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z } }
+@inline pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn V3.length(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+@inline pub fn V3.cross(a: V3, b: V3) -> V3 {
+    V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+@inline pub fn V3.unit(a: V3) -> V3 {
+    let m = a.length()
+    if m < 0.000001 { v3(0.0, 1.0, 0.0) } else { a.scale(1.0 / m) }
+}
+@inline pub fn V3.mix(a: V3, b: V3, t: f32) -> V3 { a.add(b.sub(a).scale(t)) }
+
+@inline pub fn clamp01(x: f32) -> f32 { std.f32.min(std.f32.max(x, 0.0), 1.0) }
+
+@inline pub fn smooth(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = clamp01((x - edge0) / (edge1 - edge0))
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Deterministic hash of two integers to [0, 1).
+@overflow(wrap)
+pub fn hash2(a: u32, b: u32) -> f32 {
+    let h: u32 = a * 374_761_393 + b * 668_265_263 + 2_147_483_647
+    h = (h ^ (h >> 13)) * 1_274_126_177
+    h = (h ^ (h >> 16)) * 2_246_822_519
+    h = h ^ (h >> 13)
+    (h >> 8).to_f32() / 16_777_216.0
+}
+
+/// A rigid transform: the three columns of the rotation, then the translation.
+@derive(Copy)
+pub struct Xf {
+    cx: V3
+    cy: V3
+    cz: V3
+    t: V3
+}
+
+pub fn Xf.identity() -> Xf {
+    Xf { cx: v3(1.0, 0.0, 0.0), cy: v3(0.0, 1.0, 0.0), cz: v3(0.0, 0.0, 1.0), t: v3(0.0, 0.0, 0.0) }
+}
+
+@inline pub fn Xf.turn(m: Xf, p: V3) -> V3 {
+    v3(m.cx.x * p.x + m.cy.x * p.y + m.cz.x * p.z, m.cx.y * p.x + m.cy.y * p.y + m.cz.y * p.z, m.cx.z * p.x + m.cy.z * p.y + m.cz.z * p.z)
+}
+
+@inline pub fn Xf.point(m: Xf, p: V3) -> V3 { m.turn(p).add(m.t) }
+
+/// Brings a world point back to the local space of the transform.
+@inline pub fn Xf.local(m: Xf, p: V3) -> V3 {
+    let q = p.sub(m.t)
+    v3(q.dot(m.cx), q.dot(m.cy), q.dot(m.cz))
+}
+
+/// Yaw, then pitch, then roll, about `pivot`, followed by `shift`.
+pub fn Xf.euler(yaw: f32, pitch: f32, roll: f32, pivot: V3, shift: V3) -> Xf {
+    let sy = std.f32.sin(yaw)
+    let cy = std.f32.cos(yaw)
+    let sp = std.f32.sin(pitch)
+    let cp = std.f32.cos(pitch)
+    let sr = std.f32.sin(roll)
+    let cr = std.f32.cos(roll)
+    // R = Ry(yaw) * Rx(pitch) * Rz(roll)
+    let m = Xf {
+        cx: v3(cy * cr + sy * sp * sr, cp * sr, 0.0 - sy * cr + cy * sp * sr)
+        cy: v3(0.0 - cy * sr + sy * sp * cr, cp * cr, sy * sr + cy * sp * cr)
+        cz: v3(sy * cp, 0.0 - sp, cy * cp)
+        t: v3(0.0, 0.0, 0.0)
+    }
+    Xf { cx: m.cx, cy: m.cy, cz: m.cz, t: pivot.add(shift).sub(m.turn(pivot)) }
+}
+
+pub fn Xf.store(m: Xf, mut out: [f32], at: u64) {
+    let v: [V3; 4] = [m.cx, m.cy, m.cz, m.t]
+    for i in 0..4u64 {
+        out[at + i * 3] = v[i].x
+        out[at + i * 3 + 1] = v[i].y
+        out[at + i * 3 + 2] = v[i].z
+    }
+}
+
+pub fn Xf.load(xs: [f32], at: u64) -> Xf {
+    Xf {
+        cx: v3(xs[at], xs[at + 1], xs[at + 2])
+        cy: v3(xs[at + 3], xs[at + 4], xs[at + 5])
+        cz: v3(xs[at + 6], xs[at + 7], xs[at + 8])
+        t: v3(xs[at + 9], xs[at + 10], xs[at + 11])
+    }
+}

@@ -1,0 +1,166 @@
+/// Metal and leather hardware, and the sword placed in the world.
+namespace warrior
+
+/// A tube along `line`.
+fn tube(mut m: Geo, line: [P3], radius: f32, sides: u64, colour: u32) {
+    let first = m.pos.len().to_u32()
+    let n = line.len()
+    for i in 0..n {
+        let t = line[std.num.min(i + 1, n - 1)].sub(line[if i == 0 { 0 } else { i - 1 }]).unit()
+        let a = t.cross(p3(0.0, 0.0, 1.0)).unit()
+        let b = t.cross(a)
+        for k in 0..sides {
+            let w = k.to_f32() / sides.to_f32() * 6.2831853
+            let out = a.scale(std.f32.cos(w)).add(b.scale(std.f32.sin(w)))
+            m.vertex(line[i].add(out.scale(radius)), out, colour)
+        }
+    }
+    let s = sides.to_u32()
+    for i in 0..n.to_u32() - 1 {
+        for k in 0..s {
+            let a = first + i * s + k
+            let b = first + i * s + (k + 1) % s
+            m.quad(a, b, b + s, a + s)
+        }
+    }
+}
+
+/// A domed round brooch facing `normal`.
+fn brooch(mut m: Geo, centre: P3, normal: P3, radius: f32) {
+    let f = normal.unit()
+    let a = f.cross(p3(0.0, 1.0, 0.0)).unit()
+    let b = a.cross(f)
+    let profile: [(f32, f32); 9] = [(0.02, 0.36), (0.22, 0.35), (0.34, 0.25), (0.40, 0.14), (0.68, 0.13), (0.78, 0.22), (0.92, 0.20), (1.0, 0.08), (0.96, -0.20)]
+    let first = m.pos.len().to_u32()
+    let sides: u32 = 48
+    for i in 0..9u64 {
+        for k in 0..sides {
+            let w = k.to_f32() / sides.to_f32() * 6.2831853
+            let out = a.scale(std.f32.cos(w)).add(b.scale(std.f32.sin(w)))
+            m.vertex(centre.add(out.scale(profile[i].0 * radius)).add(f.scale(profile[i].1 * radius)), f, rgb(0.9, 0.9, 0.9))
+        }
+    }
+    for i in 0..8u32 {
+        for k in 0..sides {
+            let p = first + i * sides + k
+            let q = first + i * sides + (k + 1) % sides
+            m.quad(p, p + sides, q + sides, q)
+        }
+    }
+}
+
+/// The front of the body at (x, y): the first hit of a ray coming from the camera side.
+fn front(g: Grid, x: f32, y: f32) -> f32 {
+    let z: f32 = 0.30
+    while z > -0.2 {
+        if g.at(p3(x, y, z)) < 0.0 { break }
+        z -= 0.002
+    }
+    z
+}
+
+/// The rolled hem along the top of the cape, from clasp to clasp.
+pub fn collar_hem(top: [P3]) -> Geo {
+    let m = Geo.empty()
+    tube(mut m, top, 0.0095, 14, rgb(0.75, 0.75, 0.75))
+    m.wind_outwards()
+    m
+}
+
+/// Brooches, the strap between them and the belt buckle. Returns (metal, leather).
+pub fn hardware(g: Grid, top: [P3]) -> (Geo, Geo) {
+    let metal = Geo.empty()
+    let leather = Geo.empty()
+    let ends: [P3; 2] = [top[0], top[top.len() - 1]]
+    for e in ends {
+        let at = p3(e.x, e.y - 0.004, front(g, e.x, e.y - 0.004) + 0.012)
+        brooch(mut metal, at, g.normal(at).add(p3(0.0, 0.0, 0.4)), 0.030)
+    }
+    let strap: Vec<P3> = []
+    for i in 0..=30 {
+        let t = i.to_f32() / 30.0
+        let x = lerp(ends[0].x, ends[1].x, t)
+        let y = ends[0].y - 0.004 - 0.038 * std.f32.sin(t * 3.14159)
+        strap.push(p3(x, y, front(g, x, y) + 0.006))
+    }
+    tube(mut leather, strap, 0.0075, 10, rgb(0.8, 0.8, 0.8))
+    // The buckle: a rounded frame and its tongue.
+    let cx: f32 = 0.012
+    let y: f32 = 1.034
+    let z = front(g, cx, y) + 0.007
+    let frame: Vec<P3> = []
+    for i in 0..=48 {
+        let w = i.to_f32() / 48.0 * 6.2831853
+        let c = std.f32.cos(w)
+        let s = std.f32.sin(w)
+        let k = std.f32.sqrt(std.f32.sqrt(c * c * c * c + s * s * s * s))
+        frame.push(p3(cx + 0.038 * c / k, y + 0.030 * s / k, z))
+    }
+    tube(mut metal, frame, 0.0062, 14, rgb(0.9, 0.9, 0.9))
+    let tongue: Vec<P3> = [p3(cx - 0.036, y, z + 0.002), p3(cx, y, z + 0.008), p3(cx + 0.038, y, z + 0.003)]
+    tube(mut metal, tongue, 0.0036, 10, rgb(0.9, 0.9, 0.9))
+    (metal, leather)
+}
+
+/// The approved sword (sword-realistic), in three materials: steel, forged fittings, grip leather.
+pub fn sword() -> (Geo, Geo, Geo) {
+    let verts: Vec<f32> = Vec.filled<f32>(170_000 * 14, 0.0)
+    let indices: Vec<u32> = Vec.filled<u32>(900_000, 0)
+    let cur = sword.Cursor {}
+    sword.build_blade(mut cur, mut verts.items.slice_mut(0, verts.len()), mut indices.items.slice_mut(0, indices.len()))
+    sword.build_hilt(mut cur, mut verts.items.slice_mut(0, verts.len()), mut indices.items.slice_mut(0, indices.len()))
+    let steel = Geo.empty()
+    let forged = Geo.empty()
+    let grip = Geo.empty()
+    let none: u32 = 0xFFFF_FFFF
+    let map: Vec<u32> = Vec.filled<u32>(cur.verts, none)
+    let t: u64 = 0
+    while t < cur.indices {
+        let id = verts[indices[t].to_u64() * 14 + 13]
+        for k in 0..3u64 {
+            let i = indices[t + k].to_u64()
+            if map[i] == none {
+                let o = i * 14
+                let p = turn_sword(p3(verts[o], verts[o + 1], verts[o + 2]).scale(0.1 * SWORD_SCALE)).add(SWORD_TIP)
+                let n = turn_sword(p3(verts[o + 3], verts[o + 4], verts[o + 5])).unit()
+                // Worn spots and nicks of the model, kept as vertex tone.
+                let dirt = 0.82 + 0.28 * fbm(p3(p.x * 90.0, p.y * 25.0, p.z * 90.0), 3)
+                let v = sat(dirt * (1.0 - 0.45 * step01(0.16, 0.0, p.y)))
+                let colour = rgb(v, v, v)
+                map[i] = if id == sword.MAT_BLADE { steel.vertex(p, n, colour) } else if id == sword.MAT_LEATHER { grip.vertex(p, n, colour) } else { forged.vertex(p, n, colour) }
+            }
+            let j = map[i]
+            if id == sword.MAT_BLADE { steel.idx.push(j) } else if id == sword.MAT_LEATHER { grip.idx.push(j) } else { forged.idx.push(j) }
+        }
+        t += 3
+    }
+    steel.wind_outwards()
+    forged.wind_outwards()
+    grip.wind_outwards()
+    (steel, forged, grip)
+}
+
+fn turn_sword(p: P3) -> P3 {
+    let cy = std.f32.cos(SWORD_YAW)
+    let sy = std.f32.sin(SWORD_YAW)
+    let q = p3(p.x * cy + p.z * sy, p.y, p.z * cy - p.x * sy)
+    let cl = std.f32.cos(SWORD_LEAN)
+    let sl = std.f32.sin(SWORD_LEAN)
+    p3(q.x * cl + q.y * sl, q.y * cl - q.x * sl, q.z)
+}
+
+/// Makes each triangle's winding agree with its vertex normals.
+pub fn Geo.wind_outwards(mut m: Geo) {
+    let t: u64 = 0
+    while t < m.idx.len() {
+        let a = m.idx[t].to_u64()
+        let b = m.idx[t + 1].to_u64()
+        let c = m.idx[t + 2].to_u64()
+        let face = m.pos[b].sub(m.pos[a]).cross(m.pos[c].sub(m.pos[a]))
+        if face.dot(m.nrm[a].add(m.nrm[b]).add(m.nrm[c])) < 0.0 {
+            m.idx[t + 1] = c.to_u32()
+            m.idx[t + 2] = b.to_u32()
+        }
+        t += 3
+    }
+}

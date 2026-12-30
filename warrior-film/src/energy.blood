@@ -1,0 +1,172 @@
+namespace cloth
+
+/// Local gradient and SPD Hessian of one triangle.
+@derive(Copy)
+pub struct TriLocal {
+    g: [V3; 3]
+    h: [M3; 9]
+}
+
+pub fn tri_zero() -> TriLocal { TriLocal { g: [V3 {}; 3], h: [M3 {}; 9] } }
+
+pub fn def_grad(t: Tri, x0: V3, x1: V3, x2: V3) -> (V3, V3) {
+    let fu = x0.scale(t.bu[0]).mad(x1, t.bu[1]).mad(x2, t.bu[2])
+    let fv = x0.scale(t.bv[0]).mad(x1, t.bv[1]).mad(x2, t.bv[2])
+    (fu, fv)
+}
+
+/// Singular values of the 3x2 deformation gradient, with the right singular vector of the larger one.
+@derive(Copy)
+pub struct Sigma {
+    s1: f64
+    s2: f64
+    c: f64
+    s: f64
+}
+
+pub fn singular(fu: V3, fv: V3) -> Sigma {
+    let a = fu.dot(fu)
+    let b = fu.dot(fv)
+    let c = fv.dot(fv)
+    let m = 0.5 * (a + c)
+    let h = 0.5 * (a - c)
+    let d = std.f64.sqrt(h * h + b * b)
+    let th = 0.5 * std.f64.atan2(2.0 * b, a - c)
+    Sigma {
+        s1: std.f64.sqrt(std.f64.max(m + d, 0.0)),
+        s2: std.f64.sqrt(std.f64.max(m - d, 0.0)),
+        c: std.f64.cos(th),
+        s: std.f64.sin(th),
+    }
+}
+
+pub fn membrane_energy(t: Tri, mat: Material, x0: V3, x1: V3, x2: V3) -> f64 {
+    let (fu, fv) = def_grad(t, x0, x1, x2)
+    let du = fu.len() - 1.0
+    let dv = fv.len() - 1.0
+    let sh = fu.dot(fv)
+    t.area * 0.5 * (mat.stretch * du * du + mat.stretch * dv * dv + mat.shear * sh * sh)
+}
+
+/// Baraff-Witkin membrane with the compressive part of the Hessian clamped.
+pub fn membrane(t: Tri, mat: Material, x0: V3, x1: V3, x2: V3) -> TriLocal {
+    let (fu, fv) = def_grad(t, x0, x1, x2)
+    let lu = std.f64.max(fu.len(), 1.0e-9)
+    let lv = std.f64.max(fv.len(), 1.0e-9)
+    let nu = fu.scale(1.0 / lu)
+    let nv = fv.scale(1.0 / lv)
+    let ks = mat.stretch * t.area
+    let kh = mat.shear * t.area
+    let sh = fu.dot(fv)
+    let pu = std.f64.max(0.0, 1.0 - 1.0 / lu)
+    let pv = std.f64.max(0.0, 1.0 - 1.0 / lv)
+    let mu = M3.diag(pu).rank1(nu, nu, 1.0 - pu)
+    let mv = M3.diag(pv).rank1(nv, nv, 1.0 - pv)
+    let out = tri_zero()
+    let w: [V3; 3] = [V3 {}; 3]
+    for a in 0..3 {
+        out.g[a] = nu.scale(ks * (lu - 1.0) * t.bu[a]).mad(nv, ks * (lv - 1.0) * t.bv[a]).mad(fv, kh * sh * t.bu[a]).mad(fu, kh * sh * t.bv[a])
+        w[a] = fv.scale(t.bu[a]).mad(fu, t.bv[a])
+    }
+    for a in 0..3 {
+        for b in 0..3 {
+            out.h[a * 3 + b] = mu.scale(ks * t.bu[a] * t.bu[b]).add(mv.scale(ks * t.bv[a] * t.bv[b])).rank1(w[a], w[b], kh)
+        }
+    }
+    out
+}
+
+/// Strain-limiting energy of eq. (8) for one triangle.
+pub fn strain_energy(t: Tri, tau: f64, eps: f64, kappa: f64, x0: V3, x1: V3, x2: V3) -> f64 {
+    let (fu, fv) = def_grad(t, x0, x1, x2)
+    let s = singular(fu, fv)
+    barrier(1.0 + tau + eps - s.s1, eps, kappa).e + barrier(1.0 + tau + eps - s.s2, eps, kappa).e
+}
+
+@derive(Copy)
+pub struct Mode {
+    lambda: f64 = 0.0
+    q: [V3; 3]
+}
+
+/// Adds the strain-limiting gradient and Hessian, with the eigen system of an isotropic function of the singular values.
+pub fn add_strain(mut out: TriLocal, t: Tri, s: Sigma, fu: V3, fv: V3, eps: f64, limit: f64, kappa: f64) {
+    let b1 = barrier(limit - s.s1, eps, kappa)
+    let b2 = barrier(limit - s.s2, eps, kappa)
+    // Derivatives with respect to sigma change the sign of the gap derivative.
+    let f1 = 0.0 - b1.d1
+    let f2 = 0.0 - b2.d1
+    let s1 = std.f64.max(s.s1, 1.0e-9)
+    let s2 = std.f64.max(s.s2, 1.0e-9)
+    let u1 = fu.scale(s.c).mad(fv, s.s).scale(1.0 / s1)
+    let u2 = fv.scale(s.c).mad(fu, 0.0 - s.s).scale(1.0 / s2)
+    let n = u1.cross(u2).unit()
+    let p1: [f64; 3] = [0.0; 3]
+    let p2: [f64; 3] = [0.0; 3]
+    for a in 0..3 {
+        p1[a] = s.c * t.bu[a] + s.s * t.bv[a]
+        p2[a] = s.c * t.bv[a] - s.s * t.bu[a]
+        out.g[a] = out.g[a].mad(u1, f1 * p1[a]).mad(u2, f2 * p2[a])
+    }
+    let r = std.f64.sqrt(0.5)
+    let gap = s1 - s2
+    let sym = if gap > 1.0e-6 { (f1 - f2) / gap } else { b1.d2 }
+    let zero: [V3; 3] = [V3 {}; 3]
+    let modes: [Mode; 6] = [Mode { q: zero }; 6]
+    modes[0].lambda = b1.d2
+    modes[1].lambda = b2.d2
+    modes[2].lambda = (f1 + f2) / (s1 + s2)
+    modes[3].lambda = std.f64.max(sym, 0.0)
+    modes[4].lambda = f1 / s1
+    modes[5].lambda = f2 / s2
+    for a in 0..3 {
+        modes[0].q[a] = u1.scale(p1[a])
+        modes[1].q[a] = u2.scale(p2[a])
+        modes[2].q[a] = u2.scale(p1[a] * r).mad(u1, 0.0 - p2[a] * r)
+        modes[3].q[a] = u1.scale(p2[a] * r).mad(u2, p1[a] * r)
+        modes[4].q[a] = n.scale(p1[a])
+        modes[5].q[a] = n.scale(p2[a])
+    }
+    for k in 0..6 {
+        if modes[k].lambda > 0.0 {
+            for a in 0..3 {
+                for b in 0..3 {
+                    out.h[a * 3 + b] = out.h[a * 3 + b].rank1(modes[k].q[a], modes[k].q[b], modes[k].lambda)
+                }
+            }
+        }
+    }
+}
+
+pub fn dihedral(x1: V3, x2: V3, x3: V3, x4: V3) -> f64 {
+    let n1 = x1.sub(x3).cross(x1.sub(x4)).unit()
+    let n2 = x2.sub(x4).cross(x2.sub(x3)).unit()
+    let e = x4.sub(x3).unit()
+    std.f64.atan2(n1.cross(n2).dot(e), n1.dot(n2))
+}
+
+@derive(Copy)
+pub struct HingeLocal {
+    theta: f64 = 0.0
+    g: [V3; 4]
+}
+
+/// Dihedral angle and its gradient (Bridson et al. 2003), in the order w0, w1, p0, p1.
+pub fn hinge_grad(x1: V3, x2: V3, x3: V3, x4: V3) -> HingeLocal {
+    let n1 = x1.sub(x3).cross(x1.sub(x4))
+    let n2 = x2.sub(x4).cross(x2.sub(x3))
+    let e = x4.sub(x3)
+    let le = e.len()
+    let l1 = n1.dot(n1)
+    let l2 = n2.dot(n2)
+    let zero: [V3; 4] = [V3 {}; 4]
+    if l1 < 1.0e-20 || l2 < 1.0e-20 || le < 1.0e-10 { return HingeLocal { g: zero } }
+    let a = n1.scale(1.0 / l1)
+    let b = n2.scale(1.0 / l2)
+    let g1 = a.scale(le)
+    let g2 = b.scale(le)
+    let g3 = a.scale(x1.sub(x4).dot(e) / le).mad(b, x2.sub(x4).dot(e) / le)
+    let g4 = a.scale(0.0 - x1.sub(x3).dot(e) / le).mad(b, 0.0 - x2.sub(x3).dot(e) / le)
+    let g: [V3; 4] = [g1.scale(-1.0), g2.scale(-1.0), g3.scale(-1.0), g4.scale(-1.0)]
+    HingeLocal { theta: dihedral(x1, x2, x3, x4), g }
+}

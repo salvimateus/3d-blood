@@ -1,0 +1,41 @@
+/// Visual and physical parameters of the demo.
+namespace hair.demo
+
+pub const STYLES: u64 = 3
+pub const MAP_U: u64 = 256
+pub const MAP_V: u64 = 160
+/// Fixed simulation step, in seconds.
+pub const STEP: f32 = 0.0083333333
+
+/// Integrity, angular, bending, twist: long straight, long wavy, curly.
+pub const STIFFNESS: [f32; 12] = [
+    110.0, 7.0, 12_000.0, 1_500.0,
+    150.0, 14.0, 30_000.0, 6_000.0,
+    260.0, 30.0, 50_000.0, 16_000.0
+]
+
+/// Room that each style keeps over the skin.
+pub const MARGIN: f32 = 0.0022
+
+/// Guides per lock of each style: curls gather in thick locks.
+pub const LOCK_SHARE: [u64; 3] = [14, 7, 5]
+
+/// Curl radius, curl pitch, wave amplitude, wave length, clump, frizz, strand width, length
+/// jitter and lock radius of the render strands, per style.
+pub const LOOK: [f32; 27] = [
+    0.0, 0.050, 0.0006, 0.090, 0.82, 0.00025, 0.000110, 0.045, 0.0085,
+    0.0, 0.070, 0.0110, 0.125, 0.66, 0.0004, 0.000085, 0.055, 0.0068,
+    0.0085, 0.040, 0.0, 0.050, 0.93, 0.0007, 0.000085, 0.14, 0.0042
+]
+
+/// Linear albedo: black, dark brown, light brown, blonde, ginger, then two fantasy colors.
+pub const COLORS: [f32; 21] = [
+    0.012, 0.010, 0.010,
+    0.060, 0.030, 0.016,
+    0.190, 0.098, 0.042,
+    0.620, 0.430, 0.205,
+    0.420, 0.110, 0.028,
+    0.640, 0.150, 0.270,
+    0.022, 0.230, 0.290
+]
+pub const COLOR_COUNT: u64 = 7

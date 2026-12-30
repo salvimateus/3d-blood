@@ -1,0 +1,88 @@
+/// The interface of the worker with the module.
+namespace hair.demo
+
+/// Sizes of the buffers for `guides` guide strands (a multiple of four).
+@export("hair_sizes")
+pub fn hair_sizes(guides: u32, mut out: [u32]) {
+    if out.len() < 16 { return }
+    let n = guides.to_u64()
+    let state = n / 4 * hair.GROUP_FLOATS
+    out[0] = state.to_u32()
+    out[1] = (state * STYLES).to_u32()
+    out[2] = hair.SCRATCH_FLOATS.to_u32()
+    out[3] = hair.GRID_FLOATS.to_u32()
+    out[4] = (n * hair.POINTS * 4).to_u32()
+    out[5] = STATE_FLOATS.to_u32()
+    out[6] = UNIFORM_FLOATS.to_u32()
+    out[7] = IN_COUNT.to_u32()
+    out[8] = MAP_U.to_u32()
+    out[9] = MAP_V.to_u32()
+    out[10] = STYLES.to_u32()
+    out[11] = hair.POINTS.to_u32()
+    out[12] = (MAP_U * MAP_V * 8).to_u32()
+    out[13] = (STYLES * MAP_U * MAP_V * 8).to_u32()
+    out[14] = 120_000
+    out[15] = 720_000
+}
+
+@export("hair_field_floats")
+pub fn hair_field_floats() -> u32 { field_floats().to_u32() }
+
+/// Samples the skin of the mannequin into its distance fields.
+@export("hair_fields")
+pub fn hair_fields(mut out: [f32]) {
+    if out.len() < field_floats() { return }
+    build_fields(mut out)
+}
+
+@export("hair_bust")
+pub fn hair_bust(cell: f32, mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    build_bust(cell, mut verts, mut indices, mut counts)
+}
+
+/// Grooms the four styles and the interpolation maps for `guides` guide strands.
+@export("hair_build")
+pub fn hair_build(guides: u32, mut rest: [f32], mut roots: [f32], mut maps: [f32]) {
+    let n = guides.to_u64()
+    if n < 4 || n % 4 != 0 { return }
+    let cdf = scalp_area()
+    let guide_roots: Vec<f32> = Vec.filled<f32>(n * 3, 0.0)
+    build_grooms(cdf.view_of(), n, mut rest, mut guide_roots.items.slice_mut(0, n * 3))
+    if roots.len() >= MAP_U * MAP_V * 8 { build_maps(cdf.view_of(), guide_roots.view_of(), mut roots, mut maps) }
+}
+
+@export("hair_frame")
+pub fn hair_frame(mut state: [f32], input: [f32], mut uniforms: [f32], rest: [f32], skin: [f32], mut x: [f32], mut v: [f32], mut before: [f32], mut rest_now: [f32], mut scratch: [f32], mut grid: [f32], mut guides: [f32]) {
+    frame(mut state, input, mut uniforms, rest, skin, mut x, mut v, mut before, mut rest_now, mut scratch, mut grid, mut guides)
+}
+
+/// Anchor: the compiler only keeps in the .wasm what the root can reach.
+@export("hair_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let sizes: [u32; 16] = [0; 16]
+        let counts: [u32; 2] = [0; 2]
+        let verts: [f32; 16] = [0.0; 16]
+        let indices: [u32; 6] = [0; 6]
+        let state: [f32; 64] = [0.0; 64]
+        let input: [f32; 24] = [0.0; 24]
+        let uniforms: [f32; 96] = [0.0; 96]
+        let a: [f32; 240] = [0.0; 240]
+        let b: [f32; 240] = [0.0; 240]
+        let c: [f32; 240] = [0.0; 240]
+        let d: [f32; 240] = [0.0; 240]
+        let e: [f32; 240] = [0.0; 240]
+        let f: [f32; 240] = [0.0; 240]
+        let g: [f32; 240] = [0.0; 240]
+        let h: [f32; 240] = [0.0; 240]
+        hair_sizes(4, mut sizes)
+        let _size = hair_field_floats()
+        let small: [f32; 4] = [0.0; 4]
+        hair_fields(mut small)
+        hair_bust(0.01, mut verts, mut indices, mut counts)
+        hair_build(4, mut a, mut b, mut c)
+        hair_frame(mut state, input, mut uniforms, a, small, mut b, mut c, mut d, mut e, mut f, mut g, mut h)
+        return sizes[0]
+    }
+    0
+}
