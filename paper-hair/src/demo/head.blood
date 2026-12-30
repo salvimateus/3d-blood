@@ -1,0 +1,258 @@
+/// The mannequin of a hairdresser: a distance field for the mesh, and the colliders of the hair.
+namespace hair.demo
+
+@inline fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = std.f32.max(k - std.f32.abs(a - b), 0.0) / k
+    std.f32.min(a, b) - h * h * k * 0.25
+}
+
+@inline fn smax(a: f32, b: f32, k: f32) -> f32 { 0.0 - smin(0.0 - a, 0.0 - b, k) }
+
+fn ellipsoid(p: hair.V3, c: hair.V3, r: hair.V3) -> f32 {
+    let q = p.sub(c)
+    let u = hair.v3(q.x / r.x, q.y / r.y, q.z / r.z)
+    let k0 = u.length()
+    let k1 = std.f32.max(hair.v3(u.x / r.x, u.y / r.y, u.z / r.z).length(), 0.000001)
+    k0 * (k0 - 1.0) / k1
+}
+
+fn cone(p: hair.V3, a: hair.V3, b: hair.V3, ra: f32, rb: f32) -> f32 {
+    let ab = b.sub(a)
+    let t = hair.clamp01(p.sub(a).dot(ab) / ab.dot(ab))
+    p.sub(a.add(ab.scale(t))).length() - std.f32.lerp(ra, rb, t)
+}
+
+/// The head alone, from the crown to the chin, with its ears.
+pub fn head_distance(p: hair.V3) -> f32 {
+    let m = hair.v3(std.f32.abs(p.x), p.y, p.z)
+    let d = ellipsoid(p, hair.v3(0.0, 0.016, -0.010), hair.v3(0.0755, 0.0920, 0.0945))
+    d = smin(d, ellipsoid(p, hair.v3(0.0, -0.022, 0.015), hair.v3(0.0610, 0.0800, 0.0670)), 0.028)
+    // Cheekbones, jaw and chin. The two sides of the jaw cross, so that no cleft marks the chin.
+    d = smin(d, ellipsoid(m, hair.v3(0.033, -0.022, 0.045), hair.v3(0.0235, 0.0195, 0.0245)), 0.022)
+    d = smin(d, cone(m, hair.v3(0.038, -0.048, 0.008), hair.v3(-0.006, -0.083, 0.050), 0.012, 0.0125), 0.030)
+    d = smin(d, ellipsoid(p, hair.v3(0.0, -0.073, 0.047), hair.v3(0.0200, 0.0180, 0.0240)), 0.026)
+    // Eye sockets, then the closed lids over the eyeballs.
+    d = smax(d, 0.0 - ellipsoid(m, hair.v3(0.0290, 0.0030, 0.0960), hair.v3(0.0200, 0.0140, 0.0170)), 0.022)
+    d = smin(d, ellipsoid(m, hair.v3(0.0295, -0.0005, 0.0685), hair.v3(0.0155, 0.0110, 0.0130)), 0.0045)
+    d = smin(d, cone(m, hair.v3(-0.004, 0.0185, 0.0755), hair.v3(0.043, 0.0180, 0.0645), 0.0060, 0.0036), 0.018)
+    // The soft mass around the mouth, which joins the cheeks and the chin.
+    d = smin(d, ellipsoid(p, hair.v3(0.0, -0.054, 0.0540), hair.v3(0.0250, 0.0220, 0.0245)), 0.020)
+    // Nose: bridge, tip and wings.
+    d = smin(d, cone(p, hair.v3(0.0, 0.0090, 0.0740), hair.v3(0.0, -0.0270, 0.0935), 0.0042, 0.0055), 0.010)
+    d = smin(d, ellipsoid(p, hair.v3(0.0, -0.0285, 0.0925), hair.v3(0.0068, 0.0058, 0.0070)), 0.005)
+    d = smin(d, ellipsoid(m, hair.v3(0.0070, -0.0312, 0.0860), hair.v3(0.0052, 0.0042, 0.0058)), 0.0045)
+    // Lips; the shader draws the line between them.
+    d = smin(d, ellipsoid(p, hair.v3(0.0, -0.0508, 0.0755), hair.v3(0.0175, 0.0050, 0.0085)), 0.0070)
+    d = smin(d, ellipsoid(p, hair.v3(0.0, -0.0602, 0.0740), hair.v3(0.0145, 0.0057, 0.0088)), 0.0070)
+    // Ears.
+    let ear = ellipsoid(m, hair.v3(0.0740, -0.0100, -0.0120), hair.v3(0.0085, 0.0270, 0.0175))
+    let ear = smax(ear, 0.0 - ellipsoid(m, hair.v3(0.0850, -0.0120, -0.0080), hair.v3(0.0065, 0.0150, 0.0090)), 0.004)
+    smin(d, ear, 0.006)
+}
+
+/// The whole bust: head, neck, shoulders and the flat cut with its stand.
+pub fn bust_distance(p: hair.V3) -> f32 {
+    let m = hair.v3(std.f32.abs(p.x), p.y, p.z)
+    let d = head_distance(p)
+    let neck = cone(p, hair.v3(0.0, -0.040, -0.010), hair.v3(0.0, -0.190, -0.020), 0.0450, 0.0480)
+    d = smin(d, neck, 0.020)
+    let body = cone(m, hair.v3(0.0, -0.198, -0.022), hair.v3(0.142, -0.258, -0.026), 0.047, 0.036)
+    body = smin(body, ellipsoid(p, hair.v3(0.0, -0.292, -0.016), hair.v3(0.140, 0.112, 0.078)), 0.045)
+    d = smin(d, body, 0.042)
+    d = smax(d, -0.338 - p.y, 0.006)
+    // A turned wooden stand under the cut.
+    let radial = std.f32.hypot(p.x, (p.z + 0.016) * 1.5)
+    let base = std.f32.max(radial - 0.078, std.f32.abs(p.y + 0.355) - 0.017)
+    std.f32.min(d, base - 0.002)
+}
+
+/// What turns with the head: the head itself and the top of the neck under the jaw.
+pub fn head_part(p: hair.V3) -> f32 {
+    smin(head_distance(p), cone(p, hair.v3(0.0, -0.040, -0.010), hair.v3(0.0, -0.096, -0.014), 0.0450, 0.0455), 0.020)
+}
+
+/// What stays with the body: neck, shoulders and stand.
+pub fn body_part(p: hair.V3) -> f32 {
+    let m = hair.v3(std.f32.abs(p.x), p.y, p.z)
+    let neck = cone(p, hair.v3(0.0, -0.070, -0.012), hair.v3(0.0, -0.190, -0.020), 0.0453, 0.0480)
+    let body = cone(m, hair.v3(0.0, -0.198, -0.022), hair.v3(0.142, -0.258, -0.026), 0.047, 0.036)
+    body = smin(body, ellipsoid(p, hair.v3(0.0, -0.292, -0.016), hair.v3(0.140, 0.112, 0.078)), 0.045)
+    let d = smax(smin(neck, body, 0.042), -0.338 - p.y, 0.006)
+    let radial = std.f32.hypot(p.x, (p.z + 0.016) * 1.5)
+    std.f32.min(d, std.f32.max(radial - 0.078, std.f32.abs(p.y + 0.355) - 0.017) - 0.002)
+}
+
+/// Origin, cell, size and frame of the two distance fields: the head, then the body.
+pub const FIELDS: [f32; 16] = [
+    -0.105, -0.130, -0.120, 0.0030, 71.0, 87.0, 83.0, 0.0,
+    -0.208, -0.380, -0.128, 0.0040, 105.0, 91.0, 57.0, 1.0
+]
+
+/// Floats of the field buffer.
+pub fn field_floats() -> u64 { 1 + 2 * hair.FIELD_HEADER + 71 * 87 * 83 + 105 * 91 * 57 }
+
+pub fn build_fields(mut out: [f32]) {
+    out[0] = 2.0
+    let at: u64 = 1
+    for f in 0..2u64 {
+        for i in 0..8u64 { out[at + i] = FIELDS[f * 8 + i] }
+        let cell = FIELDS[f * 8 + 3]
+        let nx = FIELDS[f * 8 + 4].to_u64()
+        let ny = FIELDS[f * 8 + 5].to_u64()
+        let nz = FIELDS[f * 8 + 6].to_u64()
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let p = hair.v3(FIELDS[f * 8] + x.to_f32() * cell, FIELDS[f * 8 + 1] + y.to_f32() * cell, FIELDS[f * 8 + 2] + z.to_f32() * cell)
+                    out[at + hair.FIELD_HEADER + (z * ny + y) * nx + x] = if f == 0 { head_part(p) } else { body_part(p) }
+                }
+            }
+        }
+        at += hair.FIELD_HEADER + nx * ny * nz
+    }
+}
+
+/// Moves a groom point out of the bust until it is `room` away from the skin.
+pub fn push_skin(p: hair.V3, room: f32) -> hair.V3 {
+    let q = p
+    for _ in 0..3 {
+        let d = bust_distance(q)
+        if d >= room { break }
+        q = q.add(bust_normal(q, 0.0012).scale(room - d))
+    }
+    q
+}
+
+pub const BUST_VERTEX_FLOATS: u64 = 9
+const LOW: hair.V3 = hair.V3 { x: -0.200, y: -0.378, z: -0.125 }
+const HIGH: hair.V3 = hair.V3 { x: 0.200, y: 0.116, z: 0.118 }
+const BLOCK: u64 = 8
+
+/// Surface nets over the bust. A vertex is position, normal, occlusion and the weight of the head.
+/// `counts` receives the vertex and index counts.
+pub fn build_bust(cell: f32, mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let nx = ((HIGH.x - LOW.x) / cell).to_u64() + 2
+    let ny = ((HIGH.y - LOW.y) / cell).to_u64() + 2
+    let nz = ((HIGH.z - LOW.z) / cell).to_u64() + 2
+    let values: Vec<f32> = Vec.filled<f32>(nx * ny * nz, 1.0)
+    // Sample finely only in the blocks that the surface can cross.
+    let half = BLOCK.to_f32() * 0.5 * cell
+    let reach = BLOCK.to_f32() * cell * 1.4
+    for bz in 0..(nz + BLOCK - 1) / BLOCK {
+        for by in 0..(ny + BLOCK - 1) / BLOCK {
+            for bx in 0..(nx + BLOCK - 1) / BLOCK {
+                let center = bust_distance(hair.v3(LOW.x + (bx * BLOCK).to_f32() * cell + half, LOW.y + (by * BLOCK).to_f32() * cell + half, LOW.z + (bz * BLOCK).to_f32() * cell + half))
+                let far = std.f32.abs(center) > reach
+                for z in bz * BLOCK..std.num.min(bz * BLOCK + BLOCK, nz) {
+                    for y in by * BLOCK..std.num.min(by * BLOCK + BLOCK, ny) {
+                        for x in bx * BLOCK..std.num.min(bx * BLOCK + BLOCK, nx) {
+                            values[(z * ny + y) * nx + x] = if far { center } else { bust_distance(hair.v3(LOW.x + x.to_f32() * cell, LOW.y + y.to_f32() * cell, LOW.z + z.to_f32() * cell)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let cx = nx - 1
+    let cy = ny - 1
+    let cz = nz - 1
+    let none: u32 = 0xFFFF_FFFF
+    let owner: Vec<u32> = Vec.filled<u32>(cx * cy * cz, none)
+    let count: u64 = 0
+    let used: u64 = 0
+    let offsets: [u64; 8] = [0, 1, nx, nx + 1, nx * ny, nx * ny + 1, nx * ny + nx, nx * ny + nx + 1]
+    for z in 0..cz {
+        for y in 0..cy {
+            for x in 0..cx {
+                let base = (z * ny + y) * nx + x
+                let mask: u32 = 0
+                for i in 0..8u32 {
+                    if values[base + offsets[i.to_u64()]] < 0.0 { mask |= 1u32 << i }
+                }
+                if mask == 0 || mask == 255 { continue }
+                let sum = hair.v3(0.0, 0.0, 0.0)
+                let crossings: f32 = 0.0
+                for i in 0..8u32 {
+                    for bit in 0..3u32 {
+                        let j = i | (1u32 << bit)
+                        if j == i { continue }
+                        let va = values[base + offsets[i.to_u64()]]
+                        let vb = values[base + offsets[j.to_u64()]]
+                        if (va < 0.0) == (vb < 0.0) { continue }
+                        let t = va / (va - vb)
+                        let a = hair.v3((i & 1).to_f32(), ((i >> 1) & 1).to_f32(), ((i >> 2) & 1).to_f32())
+                        let b = hair.v3((j & 1).to_f32(), ((j >> 1) & 1).to_f32(), ((j >> 2) & 1).to_f32())
+                        sum = sum.add(a.mix(b, t))
+                        crossings += 1.0
+                    }
+                }
+                if count >= verts.len() / BUST_VERTEX_FLOATS { continue }
+                let p = hair.v3(LOW.x + x.to_f32() * cell, LOW.y + y.to_f32() * cell, LOW.z + z.to_f32() * cell).add(sum.scale(cell / crossings))
+                vertex(p, mut verts, count * BUST_VERTEX_FLOATS)
+                owner[(z * cy + y) * cx + x] = count.to_u32()
+                count += 1
+            }
+        }
+    }
+    let strides: [u64; 3] = [1, nx, nx * ny]
+    let cell_strides: [u64; 3] = [1, cx, cx * cy]
+    for z in 1..cz {
+        for y in 1..cy {
+            for x in 1..cx {
+                let base = (z * ny + y) * nx + x
+                let here = (z * cy + y) * cx + x
+                let inside = values[base] < 0.0
+                for axis in 0..3 {
+                    if (values[base + strides[axis]] < 0.0) == inside { continue }
+                    let du = cell_strides[(axis + 1) % 3]
+                    let dv = cell_strides[(axis + 2) % 3]
+                    let a = owner[here - du - dv]
+                    let b = owner[here - dv]
+                    let c = owner[here]
+                    let d = owner[here - du]
+                    if a == none || b == none || c == none || d == none || used + 6 > indices.len() { continue }
+                    indices[used] = a
+                    indices[used + 1] = if inside { b } else { d }
+                    indices[used + 2] = c
+                    indices[used + 3] = a
+                    indices[used + 4] = c
+                    indices[used + 5] = if inside { d } else { b }
+                    used += 6
+                }
+            }
+        }
+    }
+    counts[0] = count.to_u32()
+    counts[1] = used.to_u32()
+}
+
+fn bust_normal(p: hair.V3, e: f32) -> hair.V3 {
+    let a = bust_distance(p.add(hair.v3(e, 0.0 - e, 0.0 - e)))
+    let b = bust_distance(p.add(hair.v3(0.0 - e, 0.0 - e, e)))
+    let c = bust_distance(p.add(hair.v3(0.0 - e, e, 0.0 - e)))
+    let d = bust_distance(p.add(hair.v3(e, e, e)))
+    hair.v3(a - b - c + d, 0.0 - a - b + c + d, 0.0 - a + b - c + d).unit()
+}
+
+fn vertex(start: hair.V3, mut out: [f32], o: u64) {
+    let n = bust_normal(start, 0.0009)
+    let p = start.sub(n.scale(std.f32.clamp(bust_distance(start), -0.002, 0.002)))
+    let n = bust_normal(p, 0.0009)
+    let occlusion: f32 = 0.0
+    let step: f32 = 0.006
+    let weight: f32 = 1.0
+    for _ in 0..4 {
+        occlusion += std.f32.max(step - bust_distance(p.add(n.scale(step))), 0.0) / step * weight
+        step = step * 1.9
+        weight = weight * 0.75
+    }
+    out[o] = p.x
+    out[o + 1] = p.y
+    out[o + 2] = p.z
+    out[o + 3] = n.x
+    out[o + 4] = n.y
+    out[o + 5] = n.z
+    out[o + 6] = hair.clamp01(1.0 - occlusion * 0.42)
+    out[o + 7] = hair.smooth(-0.150, -0.072, p.y)
+    out[o + 8] = scalp_cover(p)
+}

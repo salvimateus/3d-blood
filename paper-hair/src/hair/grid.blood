@@ -1,0 +1,105 @@
+/// Hair-hair interaction on a background grid that moves with the head: particles share their
+/// velocity (friction and damping of the mass) and are pushed out of cells denser than the groom.
+namespace hair
+
+pub const GRID_X: u64 = 24
+pub const GRID_Y: u64 = 40
+pub const GRID_Z: u64 = 24
+const CELL: f32 = 0.016
+const LOW: V3 = V3 { x: -0.192, y: -0.470, z: -0.192 }
+/// count, velocity (3), count of the rest shape.
+const CELL_STRIDE: u64 = 5
+pub const GRID_FLOATS: u64 = GRID_X * GRID_Y * GRID_Z * CELL_STRIDE
+
+/// The cell below `p` and the position inside it. `p` is in head space.
+@inline fn locate(p: V3, mut base: [u64; 1], mut f: [f32; 3]) -> bool {
+    let gx = (p.x - LOW.x) / CELL
+    let gy = (p.y - LOW.y) / CELL
+    let gz = (p.z - LOW.z) / CELL
+    // Also refuses NaN.
+    if !(gx >= 0.0 && gy >= 0.0 && gz >= 0.0 && gx < (GRID_X - 1).to_f32() && gy < (GRID_Y - 1).to_f32() && gz < (GRID_Z - 1).to_f32()) { return false }
+    let ix = gx.to_u64()
+    let iy = gy.to_u64()
+    let iz = gz.to_u64()
+    base[0] = ((iz * GRID_Y + iy) * GRID_X + ix) * CELL_STRIDE
+    f[0] = gx - ix.to_f32()
+    f[1] = gy - iy.to_f32()
+    f[2] = gz - iz.to_f32()
+    true
+}
+
+@inline fn corner(k: u64) -> u64 {
+    ((k >> 2) * GRID_X * GRID_Y + ((k >> 1) & 1) * GRID_X + (k & 1)) * CELL_STRIDE
+}
+
+@inline fn weight(f: [f32; 3], k: u64) -> f32 {
+    let x = if (k & 1) == 1 { f[0] } else { 1.0 - f[0] }
+    let y = if ((k >> 1) & 1) == 1 { f[1] } else { 1.0 - f[1] }
+    let z = if (k >> 2) == 1 { f[2] } else { 1.0 - f[2] }
+    x * y * z
+}
+
+/// Clears the density of the rest shape.
+pub fn grid_clear_rest(mut grid: [f32]) {
+    for c in 0..GRID_X * GRID_Y * GRID_Z { grid[c * CELL_STRIDE + 4] = 0.0 }
+}
+
+pub fn grid_add_rest(mut grid: [f32], p: V3) {
+    let base: [u64; 1] = [0]
+    let f: [f32; 3] = [0.0; 3]
+    if !locate(p, mut base, mut f) { return }
+    for k in 0..8u64 { grid[base[0] + corner(k) + 4] += weight(f, k) }
+}
+
+pub fn grid_clear(mut grid: [f32]) {
+    for c in 0..GRID_X * GRID_Y * GRID_Z {
+        let o = c * CELL_STRIDE
+        grid[o] = 0.0
+        grid[o + 1] = 0.0
+        grid[o + 2] = 0.0
+        grid[o + 3] = 0.0
+    }
+}
+
+/// `p` is in head space; `v` is the world velocity.
+pub fn grid_add(mut grid: [f32], p: V3, v: V3) {
+    let base: [u64; 1] = [0]
+    let f: [f32; 3] = [0.0; 3]
+    if !locate(p, mut base, mut f) { return }
+    for k in 0..8u64 {
+        let o = base[0] + corner(k)
+        let s = weight(f, k)
+        grid[o] += s
+        grid[o + 1] += v.x * s
+        grid[o + 2] += v.y * s
+        grid[o + 3] += v.z * s
+    }
+}
+
+/// The new velocity of a particle: blended toward the mean of its neighbors, and pushed down the
+/// gradient of the density in excess of the rest density. The push is in head space.
+pub fn grid_apply(grid: [f32], head: Xf, p: V3, v: V3, friction: f32, push: f32) -> V3 {
+    let base: [u64; 1] = [0]
+    let f: [f32; 3] = [0.0; 3]
+    if !locate(p, mut base, mut f) { return v }
+    let count: f32 = 0.0
+    let sum = v3(0.0, 0.0, 0.0)
+    let slope = v3(0.0, 0.0, 0.0)
+    for k in 0..8u64 {
+        let o = base[0] + corner(k)
+        let s = weight(f, k)
+        count += grid[o] * s
+        sum = sum.add(v3(grid[o + 1], grid[o + 2], grid[o + 3]).scale(s))
+        // A slack over the rest density, and a small floor, so that the style at rest feels nothing.
+        let excess = std.f32.max(grid[o] - grid[o + 4] * 1.15 - 2.0, 0.0)
+        if excess > 0.0 {
+            let dx = if (k & 1) == 1 { 1.0 } else { -1.0 }
+            let dy = if ((k >> 1) & 1) == 1 { 1.0 } else { -1.0 }
+            let dz = if (k >> 2) == 1 { 1.0 } else { -1.0 }
+            let share = excess / (grid[o] + 1.0) * 0.25
+            slope = slope.add(v3(dx * share, dy * share, dz * share))
+        }
+    }
+    let out = if count > 1.0 { v.mix(sum.scale(1.0 / count), friction) } else { v }
+    out.sub(head.turn(slope).scale(push))
+}

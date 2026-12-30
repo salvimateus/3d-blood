@@ -1,0 +1,113 @@
+/// The interpolation field: which guides move each render strand of the scalp.
+///
+/// The scalp is a map in (u, v). A render strand is a point of a fixed 2D sequence in that map, so
+/// the GPU stores nothing per strand: it reads its root and its guides from the map textures.
+///
+/// How another character uses the hair system (namespace `hair`, and web/hair/renderer.js):
+///
+/// 1. Scalp points: give a map of W x H texels over its scalp. Each texel has 8 floats: root (3),
+///    length factor, normal (3), seed. All in head space, in meters, +y up, +z front.
+/// 2. Guide curves: `POINTS` points per guide, root first, a multiple of four guides, written with
+///    `set_particle` into one state buffer per style. The roots should follow `sequence`.
+/// 3. Interpolation maps: `nearest`, then `weigh` once per style, with a side id that keeps the
+///    two sides of a parting apart. 8 floats per texel: guide ids (3), lock, weights (3), spare.
+/// 4. Colliders: `COLLIDER_STRIDE` floats each, head ones rigid to the head.
+/// 5. Each step: `rest_room` when the groom changes, then `step` with `Params` (the style), `Tool`,
+///    and the head transforms before and after. Once per frame, `rest_density` and `interact`.
+/// 6. Draw: `createHairRenderer` with the maps, `setGuides` with the particle positions (xyz1).
+///
+/// src/demo/ is one full example: styles.blood (scalp and grooms), build.blood (maps) and
+/// frame.blood (stepping).
+namespace hair
+
+/// Picks, for every point of `texels` (xyz), the three nearest guide roots of the same side of the
+/// parting. `ids` receives the three guides and the lock, `weights` the three weights.
+///
+/// The lock is the nearest guide among the first `locks` guides: the strands of the texel gather
+/// around it, so fewer locks make thicker ones.
+pub fn weigh(texels: [f32], texel_side: [u32], roots: [f32], root_side: [u32], near: [u32], near_count: u64, locks: u64, mut ids: [f32], mut weights: [f32]) {
+    let count = texel_side.len()
+    for i in 0..count {
+        let p = v3(texels[i * 3], texels[i * 3 + 1], texels[i * 3 + 2])
+        let found: [u32; 3] = [0; 3]
+        let far: [f32; 4] = [0.0; 4]
+        let have: u64 = 0
+        for c in 0..near_count {
+            let g = near[i * near_count + c].to_u64()
+            if root_side[g] != texel_side[i] { continue }
+            let d = v3(roots[g * 3], roots[g * 3 + 1], roots[g * 3 + 2]).sub(p)
+            far[have] = d.dot(d)
+            if have < 3 { found[have] = g.to_u32() }
+            have += 1
+            if have == 4 { break }
+        }
+        if have == 0 {
+            found[0] = near[i * near_count]
+            far[0] = 0.0001
+            have = 1
+        }
+        // Weights that reach zero at the fourth guide, so that they stay continuous over the scalp.
+        let reach = if have == 4 { far[3] } else { far[have - 1] * 2.0 + 0.0001 }
+        let total: f32 = 0.0
+        let raw: [f32; 3] = [0.0; 3]
+        for k in 0..3u64 {
+            if k >= have {
+                found[k] = found[0]
+                continue
+            }
+            let f = std.f32.max(1.0 - far[k] / std.f32.max(reach, 0.0000001), 0.02)
+            raw[k] = f * f / (far[k] + 0.000004)
+            total += raw[k]
+        }
+        for k in 0..3u64 {
+            ids[i * 4 + k] = found[k].to_f32()
+            weights[i * 4 + k] = raw[k] / total
+        }
+        let lock = found[0]
+        for c in 0..near_count {
+            let g = near[i * near_count + c].to_u64()
+            if g < locks && root_side[g] == texel_side[i] {
+                lock = g.to_u32()
+                break
+            }
+        }
+        ids[i * 4 + 3] = lock.to_f32()
+        weights[i * 4 + 3] = 0.0
+    }
+}
+
+/// The `near_count` nearest guide roots of every texel, sorted, whatever the side.
+pub fn nearest(texels: [f32], roots: [f32], near_count: u64, mut near: [u32]) {
+    let guides = roots.len() / 3
+    let far: Vec<f32> = Vec.filled<f32>(near_count, 0.0)
+    for i in 0..texels.len() / 3 {
+        let p = v3(texels[i * 3], texels[i * 3 + 1], texels[i * 3 + 2])
+        let base = i * near_count
+        let have: u64 = 0
+        for g in 0..guides {
+            let dx = roots[g * 3] - p.x
+            let dy = roots[g * 3 + 1] - p.y
+            let dz = roots[g * 3 + 2] - p.z
+            let d = dx * dx + dy * dy + dz * dz
+            if have == near_count && d >= far[near_count - 1] { continue }
+            let k = if have < near_count { have } else { near_count - 1 }
+            while k > 0 && far[k - 1] > d {
+                far[k] = far[k - 1]
+                near[base + k] = near[base + k - 1]
+                k -= 1
+            }
+            far[k] = d
+            near[base + k] = g.to_u32()
+            if have < near_count { have += 1 }
+        }
+    }
+}
+
+/// Point `i` of the progressive sequence that places render strands and guides on the scalp map.
+/// The vertex shader uses the same integers.
+@overflow(wrap)
+pub fn sequence(i: u32) -> (f32, f32) {
+    let a: u32 = 2_147_483_648 + i * 3_242_174_889
+    let b: u32 = 2_147_483_648 + i * 2_447_445_414
+    ((a >> 8).to_f32() / 16_777_216.0, (b >> 8).to_f32() / 16_777_216.0)
+}

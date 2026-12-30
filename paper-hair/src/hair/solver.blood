@@ -1,0 +1,89 @@
+/// Block LDL^T of a symmetric matrix with three block bands on each side (heptadiagonal),
+/// for four strands at once. It solves the system exactly in one forward and one backward sweep.
+namespace hair
+
+/// Floats per particle of the system: the diagonal block, the blocks to particles i-1, i-2 and
+/// i-3, and the right hand side.
+pub const SYSTEM_STRIDE: u64 = 108
+pub const OFF_DIAG: u64 = 0
+pub const OFF_BAND1: u64 = 24
+pub const OFF_BAND2: u64 = 48
+pub const OFF_BAND3: u64 = 72
+pub const OFF_RHS: u64 = 96
+/// Floats per particle of the factors: L1, L2, L3, the inverse pivot and the solution.
+pub const FACTOR_STRIDE: u64 = 144
+const F_L1: u64 = 0
+const F_L2: u64 = 36
+const F_L3: u64 = 72
+const F_PIVOT: u64 = 108
+const F_X: u64 = 132
+
+/// The buffer of `solve` holds the system of `n` particles, then the factors.
+@inline pub fn factor_at(n: u64, i: u64) -> u64 { n * SYSTEM_STRIDE + i * FACTOR_STRIDE }
+
+/// The solution of particle `i` after `solve`.
+@inline pub fn solution(buf: [f32], n: u64, i: u64) -> W3 { W3.load(buf, factor_at(n, i) + F_X) }
+
+pub fn solve(n: u64, mut buf: [f32]) {
+    for i in 0..n {
+        let a = i * SYSTEM_STRIDE
+        let f = factor_at(n, i)
+        let pivot = Sym.load(buf, a + OFF_DIAG)
+        let y = W3.load(buf, a + OFF_RHS)
+        if i >= 3 {
+            // W3 = A(i,i-3), L3 = W3 D^-1
+            let w_far = Mat.from_sym(Sym.load(buf, a + OFF_BAND3))
+            let far = factor_at(n, i - 3)
+            let l3 = w_far.times_sym(Sym.load(buf, far + F_PIVOT))
+            l3.store(mut buf, f + F_L3)
+            pivot = pivot.sub(l3.gram(w_far))
+            y = y.sub(l3.apply(W3.load(buf, far + F_X)))
+            // W2 = A(i,i-2) - W3 L(i-2,i-3)^T
+            let mid = factor_at(n, i - 2)
+            let w_mid = Mat.from_sym(Sym.load(buf, a + OFF_BAND2)).sub(w_far.times_transpose(Mat.load(buf, mid + F_L1)))
+            let l2 = w_mid.times_sym(Sym.load(buf, mid + F_PIVOT))
+            l2.store(mut buf, f + F_L2)
+            pivot = pivot.sub(l2.gram(w_mid))
+            y = y.sub(l2.apply(W3.load(buf, mid + F_X)))
+            // W1 = A(i,i-1) - W3 L(i-1,i-3)^T - W2 L(i-1,i-2)^T
+            let prev = factor_at(n, i - 1)
+            let w_near = Mat.from_sym(Sym.load(buf, a + OFF_BAND1)).sub(w_far.times_transpose(Mat.load(buf, prev + F_L2))).sub(w_mid.times_transpose(Mat.load(buf, prev + F_L1)))
+            let l1 = w_near.times_sym(Sym.load(buf, prev + F_PIVOT))
+            l1.store(mut buf, f + F_L1)
+            pivot = pivot.sub(l1.gram(w_near))
+            y = y.sub(l1.apply(W3.load(buf, prev + F_X)))
+        } else if i == 2 {
+            let first = factor_at(n, 0)
+            let second = factor_at(n, 1)
+            let w_mid = Mat.from_sym(Sym.load(buf, a + OFF_BAND2))
+            let l2 = w_mid.times_sym(Sym.load(buf, first + F_PIVOT))
+            l2.store(mut buf, f + F_L2)
+            pivot = pivot.sub(l2.gram(w_mid))
+            y = y.sub(l2.apply(W3.load(buf, first + F_X)))
+            let w_near = Mat.from_sym(Sym.load(buf, a + OFF_BAND1)).sub(w_mid.times_transpose(Mat.load(buf, second + F_L1)))
+            let l1 = w_near.times_sym(Sym.load(buf, second + F_PIVOT))
+            l1.store(mut buf, f + F_L1)
+            pivot = pivot.sub(l1.gram(w_near))
+            y = y.sub(l1.apply(W3.load(buf, second + F_X)))
+        } else if i == 1 {
+            let first = factor_at(n, 0)
+            let w_near = Mat.from_sym(Sym.load(buf, a + OFF_BAND1))
+            let l1 = w_near.times_sym(Sym.load(buf, first + F_PIVOT))
+            l1.store(mut buf, f + F_L1)
+            pivot = pivot.sub(l1.gram(w_near))
+            y = y.sub(l1.apply(W3.load(buf, first + F_X)))
+        }
+        pivot.inverse().store(mut buf, f + F_PIVOT)
+        y.store(mut buf, f + F_X)
+    }
+    let k: u64 = n
+    while k > 0 {
+        k -= 1
+        let f = factor_at(n, k)
+        let x = Sym.load(buf, f + F_PIVOT).apply(W3.load(buf, f + F_X))
+        if k + 1 < n { x = x.sub(Mat.load(buf, factor_at(n, k + 1) + F_L1).apply_transpose(solution(buf, n, k + 1))) }
+        if k + 2 < n { x = x.sub(Mat.load(buf, factor_at(n, k + 2) + F_L2).apply_transpose(solution(buf, n, k + 2))) }
+        if k + 3 < n { x = x.sub(Mat.load(buf, factor_at(n, k + 3) + F_L3).apply_transpose(solution(buf, n, k + 3))) }
+        x.store(mut buf, f + F_X)
+    }
+}

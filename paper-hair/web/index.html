@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Salão: cabelo fio a fio</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --ink: #f4ece6; --soft: #c9bcb2; --panel: rgb(24 18 18 / 0.62); --line: rgb(255 235 220 / 0.14); --accent: #f0c9a4; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; background: #120e0f; color: var(--ink); font: 0.8125rem/1.35 system-ui, sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  h1 { position: fixed; top: 1.1rem; left: 1.3rem; font: 500 1.05rem/1.2 Georgia, serif; letter-spacing: 0.14em; text-transform: uppercase; pointer-events: none; }
+  h1 small { display: block; margin-top: 0.2rem; font: 0.7rem system-ui, sans-serif; letter-spacing: 0.06em; text-transform: none; color: var(--soft); }
+  .panel { position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 0.8rem; backdrop-filter: blur(14px); }
+  button { font: inherit; color: var(--ink); background: transparent; border: 1px solid var(--line); border-radius: 2rem; padding: 0.35rem 0.75rem; cursor: pointer; }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #23150c; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #choices { left: 50%; bottom: 1rem; translate: -50% 0; display: flex; flex-direction: column; align-items: center; gap: 0.55rem; padding: 0.7rem 0.9rem; width: max-content; max-width: calc(100vw - 1rem); }
+  .row { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.4rem; }
+  .swatch { width: 1.6rem; height: 1.6rem; padding: 0; border-radius: 50%; border: 2px solid transparent; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.25); }
+  .swatch[aria-pressed="true"] { border-color: var(--ink); }
+  #settings { right: 1rem; top: 1rem; width: 14.5rem; padding: 0.7rem 0.9rem; display: grid; gap: 0.55rem; max-height: calc(100dvh - 2rem); overflow: auto; }
+  #settings summary { cursor: pointer; color: var(--soft); }
+  #settings label { display: grid; grid-template-columns: 1fr auto; gap: 0.1rem 0.5rem; }
+  #settings input[type="range"] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+  #compare-note { padding: 0.45rem 0.55rem; border-radius: 0.5rem; background: rgb(240 201 164 / 0.14); color: var(--ink); font-size: 0.74rem; line-height: 1.4; text-align: center; }
+  #stats { display: grid; grid-template-columns: 1fr auto; gap: 0.1rem 0.6rem; border-top: 1px solid var(--line); padding-top: 0.5rem; color: var(--soft); font-size: 0.72rem; }
+  #stats dd { text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; }
+  #hint { position: fixed; left: 1.3rem; top: 4.3rem; max-width: 17rem; color: var(--soft); font-size: 0.75rem; pointer-events: none; }
+  #cursor { position: fixed; width: 2.4rem; height: 2.4rem; margin: -1.2rem 0 0 -1.2rem; border: 1.5px solid var(--accent); border-radius: 50%; pointer-events: none; display: none; align-items: center; justify-content: center; font-size: 0.6rem; }
+  [role="status"] { position: fixed; inset: 0; display: grid; place-items: center; text-align: center; padding: 2rem; color: var(--soft); letter-spacing: 0.08em; pointer-events: none; }
+  [role="status"][hidden], [hidden] { display: none !important; }
+  @media (max-width: 700px) {
+    h1 { font-size: 0.85rem; top: 0.6rem; left: 0.7rem; }
+    h1 small, #hint { display: none; }
+    #settings { right: 0.5rem; top: 0.5rem; width: auto; max-width: 13rem; max-height: 55dvh; }
+    #choices { bottom: 0.4rem; padding: 0.45rem; gap: 0.35rem; width: calc(100vw - 0.8rem); }
+    button { padding: 0.25rem 0.55rem; font-size: 0.72rem; }
+    .swatch { width: 1.45rem; height: 1.45rem; padding: 0; }
+  }
+</style>
+</head>
+<body>
+<canvas tabindex="0" aria-label="Busto de manequim de salão com cabelo em tempo real. Arraste no cabelo para pentear e no fundo para girar."></canvas>
+<h1>Salão<small>cabelo simulado fio a fio</small></h1>
+<p id="hint"></p>
+<div id="cursor" aria-hidden="true"></div>
+
+<details id="settings" class="panel" open>
+  <summary>Ajustes</summary>
+  <label>Vento <output id="wind-value"></output><input id="wind" type="range" min="0" max="1" step="0.01" value="0"></label>
+  <label>Rigidez <output id="stiffness-value"></output><input id="stiffness" type="range" min="0" max="1" step="0.01" value="0.5"></label>
+  <label>Fios <output id="count-value"></output><input id="count" type="range" min="10000" max="200000" step="1000"></label>
+  <div class="row">
+    <button id="slow" type="button" aria-pressed="false">Câmera lenta</button>
+    <button id="guides" type="button" aria-pressed="false">Mostrar guias</button>
+    <button id="compare" type="button" aria-pressed="false">Comparar método</button>
+    <button id="sound" type="button" aria-pressed="true">Som</button>
+  </div>
+  <p id="compare-note" role="note" hidden>Física comum de jogos: o cabelo cede e perde o penteado. Desligue para ver o método do artigo.</p>
+  <dl id="stats">
+    <dt>Método</dt><dd id="s-method"></dd>
+    <dt>Guias</dt><dd id="s-guides"></dd>
+    <dt>Fios desenhados</dt><dd id="s-strands"></dd>
+    <dt>Física</dt><dd id="s-physics"></dd>
+    <dt>FPS</dt><dd id="s-fps"></dd>
+    <dt>Estiramento máx.</dt><dd id="s-stretch"></dd>
+    <dt>Queda média</dt><dd id="s-sag"></dd>
+    <dt>Penteado mantido</dt><dd id="s-kept"></dd>
+  </dl>
+</details>
+
+<nav id="choices" class="panel" aria-label="Penteado e ações">
+  <div class="row" id="styles" role="group" aria-label="Penteado">
+    <button type="button">Liso longo</button>
+    <button type="button">Ondulado</button>
+    <button type="button">Cacheado</button>
+  </div>
+  <div class="row" id="colors" role="group" aria-label="Cor"></div>
+  <div class="row">
+    <button id="shake" type="button">Sacudir</button>
+    <button id="comb" type="button" aria-pressed="true">Pente</button>
+    <button id="dryer" type="button" aria-pressed="false">Secador</button>
+    <button id="reset" type="button">Reiniciar</button>
+  </div>
+</nav>
+<p role="status">Preparando os fios…</p>
+<!--SCRIPT-->
+</body>
+</html>

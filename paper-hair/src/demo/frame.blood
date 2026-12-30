@@ -1,0 +1,399 @@
+/// The scene of each frame: input, head motion, camera, the hand of the user and the simulation.
+namespace hair.demo
+
+/// Inputs of one frame, in this order.
+pub const IN_DT: u64 = 0
+pub const IN_LX: u64 = 1
+pub const IN_LY: u64 = 2
+pub const IN_ORBIT_X: u64 = 3
+pub const IN_ORBIT_Y: u64 = 4
+/// 0 nothing, 1 comb at the pointer, 2 dryer at the pointer, 3 the pointer grabbed and decides.
+pub const IN_TOOL: u64 = 5
+pub const IN_POINTER_X: u64 = 6
+pub const IN_POINTER_Y: u64 = 7
+pub const IN_SHAKE: u64 = 8
+pub const IN_STYLE: u64 = 9
+pub const IN_COLOR: u64 = 10
+pub const IN_RESET: u64 = 11
+pub const IN_WIND: u64 = 12
+pub const IN_STIFFNESS: u64 = 13
+pub const IN_SLOW: u64 = 14
+pub const IN_PLAIN: u64 = 15
+pub const IN_ZOOM: u64 = 16
+pub const IN_ASPECT: u64 = 17
+pub const IN_ROLL: u64 = 18
+/// 1: no step at all, only the camera.
+pub const IN_FROZEN: u64 = 19
+/// 1: measure stretch and sag in this frame, whatever the clock of the statistics says.
+pub const IN_MEASURE: u64 = 20
+/// Where the wind goes, in radians from +x toward +z.
+pub const IN_WIND_DIR: u64 = 21
+pub const IN_COUNT: u64 = 24
+
+const S_READY: u64 = 0
+const S_TIME: u64 = 1
+const S_REST_TIME: u64 = 2
+const S_YAW: u64 = 3
+const S_PITCH: u64 = 4
+const S_SHIFT: u64 = 5
+const S_ROLL: u64 = 6
+const S_CAM_YAW: u64 = 7
+const S_CAM_PITCH: u64 = 8
+const S_CAM_DIST: u64 = 9
+const S_FROM: u64 = 10
+const S_TO: u64 = 11
+const S_BLEND: u64 = 12
+const S_SHAKE: u64 = 13
+const S_COLOR: u64 = 14
+const S_RGB: u64 = 15
+const S_GRAB: u64 = 18
+const S_DEPTH: u64 = 19
+const S_CURSOR: u64 = 20
+const S_TOOL_ON: u64 = 23
+/// Head transforms of the last two steps.
+const S_HEAD: u64 = 24
+const S_HEAD_BEFORE: u64 = 36
+const S_KEPT: u64 = 48
+const S_FRAME: u64 = 49
+const S_STATS: u64 = 50
+pub const STATE_FLOATS: u64 = 64
+
+pub const UNIFORM_FLOATS: u64 = 96
+
+const FOV: f32 = 0.46
+const PIVOT: hair.V3 = hair.V3 { x: 0.0, y: -0.095, z: -0.018 }
+const TARGET: hair.V3 = hair.V3 { x: 0.0, y: -0.108, z: 0.0 }
+const SHAKE_TIME: f32 = 2.0
+
+@inline fn approach(from: f32, to: f32, rate: f32, dt: f32) -> f32 { from + (to - from) * hair.clamp01(rate * dt) }
+
+/// The pose of the head for the user's smoothed pose and the shake clock.
+fn head_pose(state: [f32]) -> hair.Xf {
+    let yaw = state[S_YAW]
+    let pitch = state[S_PITCH]
+    let roll = state[S_ROLL]
+    let s = state[S_SHAKE]
+    if s >= 0.0 {
+        let env = hair.smooth(0.0, 0.28, s) * hair.smooth(SHAKE_TIME, SHAKE_TIME - 0.6, s)
+        let a = s * std.f32.TAU * 1.75
+        yaw += 0.55 * env * std.f32.sin(a)
+        roll += 0.17 * env * std.f32.sin(a + 1.4)
+        pitch += 0.07 * env * std.f32.sin(a * 2.0)
+    }
+    hair.Xf.euler(yaw, pitch, roll, PIVOT, hair.v3(state[S_SHIFT], 0.0, 0.0))
+}
+
+fn camera_eye(state: [f32], aspect: f32) -> hair.V3 {
+    let yaw = state[S_CAM_YAW]
+    let pitch = state[S_CAM_PITCH]
+    // A narrow screen needs the camera farther to keep the shoulders in.
+    let far = state[S_CAM_DIST] * std.f32.max(1.0, 0.80 / std.f32.max(aspect, 0.2))
+    TARGET.add(hair.v3(std.f32.sin(yaw) * std.f32.cos(pitch), std.f32.sin(pitch), std.f32.cos(yaw) * std.f32.cos(pitch)).scale(far))
+}
+
+/// Column-major product of the projection and the view toward `TARGET`.
+fn view_projection(eye: hair.V3, aspect: f32, mut out: [f32], at: u64) {
+    let back = eye.sub(TARGET).unit()
+    let right = hair.v3(0.0, 1.0, 0.0).cross(back).unit()
+    let up = back.cross(right)
+    let f = 1.0 / std.f32.tan(FOV * 0.5)
+    let near: f32 = 0.08
+    let far: f32 = 8.0
+    let za = (far + near) / (near - far)
+    let zb = 2.0 * far * near / (near - far)
+    let rows: [(hair.V3, f32); 3] = [(right, 0.0 - right.dot(eye)), (up, 0.0 - up.dot(eye)), (back, 0.0 - back.dot(eye))]
+    let sx = f / aspect
+    for c in 0..4u64 {
+        let v: [f32; 3] = if c == 0 { [rows[0].0.x, rows[1].0.x, rows[2].0.x] } else if c == 1 { [rows[0].0.y, rows[1].0.y, rows[2].0.y] } else if c == 2 { [rows[0].0.z, rows[1].0.z, rows[2].0.z] } else { [rows[0].1, rows[1].1, rows[2].1] }
+        let w: f32 = if c == 3 { 1.0 } else { 0.0 }
+        out[at + c * 4] = sx * v[0]
+        out[at + c * 4 + 1] = f * v[1]
+        out[at + c * 4 + 2] = za * v[2] + zb * w
+        out[at + c * 4 + 3] = 0.0 - v[2]
+    }
+}
+
+/// Orthographic projection of the key light over the head and the hair.
+fn light_projection(light: hair.V3, center: hair.V3, mut out: [f32], at: u64) {
+    let back = light.unit()
+    let right = hair.v3(0.0, 1.0, 0.0).cross(back).unit()
+    let up = back.cross(right)
+    let s: f32 = 1.0 / 0.36
+    let d: f32 = -1.0 / 0.60
+    let v: [hair.V3; 3] = [right, up, back]
+    let k: [f32; 3] = [s, s, d]
+    for r in 0..3u64 {
+        out[at + r] = v[r].x * k[r]
+        out[at + 4 + r] = v[r].y * k[r]
+        out[at + 8 + r] = v[r].z * k[r]
+        out[at + 12 + r] = 0.0 - v[r].dot(center) * k[r]
+    }
+    out[at + 3] = 0.0
+    out[at + 7] = 0.0
+    out[at + 11] = 0.0
+    out[at + 15] = 1.0
+}
+
+fn pointer_ray(eye: hair.V3, aspect: f32, x: f32, y: f32) -> hair.V3 {
+    let back = eye.sub(TARGET).unit()
+    let right = hair.v3(0.0, 1.0, 0.0).cross(back).unit()
+    let up = back.cross(right)
+    let t = std.f32.tan(FOV * 0.5)
+    right.scale(x * t * aspect).add(up.scale(y * t)).sub(back).unit()
+}
+
+/// Depth along the ray of the first guide particle near it, or a negative number.
+fn touch(x: [f32], eye: hair.V3, ray: hair.V3) -> f32 {
+    let best: f32 = -1.0
+    for s in 0..x.len() / hair.GROUP_FLOATS * 4 {
+        for k in 2..hair.POINTS {
+            let q = hair.particle(x, s, k).sub(eye)
+            let along = q.dot(ray)
+            if q.sub(ray.scale(along)).length() < 0.016 && (best < 0.0 || along < best) { best = along }
+        }
+    }
+    best
+}
+
+/// The parameters of the hair between two styles. `stiffness` goes from 0 to 1, with 0.5 the
+/// style as groomed; `wind` is in m/s.
+pub fn style_params(from: u64, to: u64, t: f32, stiffness: f32, plain: bool, wind: hair.V3) -> hair.Params {
+    let a = from * 4
+    let b = to * 4
+    let stiff = std.f32.pow(4.0, stiffness * 2.0 - 1.0)
+    hair.Params {
+        bend: std.f32.lerp(STIFFNESS[a + 2], STIFFNESS[b + 2], t) * stiff
+        twist: std.f32.lerp(STIFFNESS[a + 3], STIFFNESS[b + 3], t) * stiff
+        integrity: if plain { 0.0 } else { std.f32.lerp(STIFFNESS[a], STIFFNESS[b], t) * stiff }
+        angular: if plain { 0.0 } else { std.f32.lerp(STIFFNESS[a + 1], STIFFNESS[b + 1], t) * stiff }
+        yield_at: 0.110
+        margin: MARGIN
+        // Wind lets the hair slide over the skin.
+        friction: 0.35 * (1.0 - 0.85 * std.f32.min(wind.length() / 6.0, 1.0))
+        wind
+    }
+}
+
+fn params(state: [f32], input: [f32]) -> hair.Params {
+    let wind = input[IN_WIND]
+    let blow = hair.v3(wind * 7.2 * std.f32.cos(input[IN_WIND_DIR]), wind * 0.6, wind * 7.2 * std.f32.sin(input[IN_WIND_DIR]))
+    style_params(state[S_FROM].to_u64(), state[S_TO].to_u64(), state[S_BLEND], input[IN_STIFFNESS], input[IN_PLAIN] > 0.5, blow)
+}
+
+/// Floats of the groom in use: the curves, then the room each particle has over the body.
+pub fn groom_floats(state_floats: u64) -> u64 { state_floats + state_floats / 3 }
+
+/// The blended groom of the current transition, in head space.
+fn blend_rest(state: [f32], rest: [f32], skin: [f32], mut now: [f32], block: u64) {
+    let a = state[S_FROM].to_u64() * block
+    let b = state[S_TO].to_u64() * block
+    let t = state[S_BLEND]
+    let e = t * t * (3.0 - 2.0 * t)
+    for i in 0..block { now[i] = rest[a + i] + (rest[b + i] - rest[a + i]) * e }
+    hair.rest_room(skin, mut now, block)
+}
+
+/// Puts the scene back: head, camera, hair and tools.
+fn restart(mut state: [f32], rest: [f32], skin: [f32], mut x: [f32], mut v: [f32], mut before: [f32], mut rest_now: [f32], mut grid: [f32], style: u64) {
+    let color = if state[S_READY] > 0.5 { state[S_COLOR] } else { 1.0 }
+    for i in 0..state.len() { state[i] = 0.0 }
+    state[S_READY] = 1.0
+    state[S_FROM] = style.to_f32()
+    state[S_TO] = style.to_f32()
+    state[S_BLEND] = 1.0
+    state[S_SHAKE] = -1.0
+    state[S_COLOR] = color
+    state[S_CAM_YAW] = 0.28
+    state[S_CAM_PITCH] = 0.06
+    state[S_CAM_DIST] = 1.24
+    for c in 0..3u64 { state[S_RGB + c] = COLORS[color.to_u64() * 3 + c] }
+    head_pose(state).store(mut state, S_HEAD)
+    head_pose(state).store(mut state, S_HEAD_BEFORE)
+    let n = x.len()
+    blend_rest(state, rest, skin, mut rest_now, n)
+    hair.settle(head_pose(state), rest_now[0..n], mut x, mut v)
+    for i in 0..n { before[i] = x[i] }
+    hair.rest_density(rest_now[0..n], mut grid)
+}
+
+/// Stretch of the segments, sag under the groom and how much of the style is kept.
+fn measure(head: hair.Xf, x: [f32], rest_now: [f32], mut stats: [f32]) {
+    let worst: f32 = 0.0
+    let total: f32 = 0.0
+    let drop: f32 = 0.0
+    let kept: u64 = 0
+    let strands = x.len() / hair.GROUP_FLOATS * 4
+    let segments = strands * (hair.POINTS - 1)
+    for s in 0..strands {
+        for k in 1..hair.POINTS {
+            let p = hair.particle(x, s, k)
+            let goal = head.point(hair.particle(rest_now, s, k))
+            let natural = hair.particle(rest_now, s, k).sub(hair.particle(rest_now, s, k - 1)).length()
+            let stretch = std.f32.abs(p.sub(hair.particle(x, s, k - 1)).length() / std.f32.max(natural, 0.000001) - 1.0)
+            worst = std.f32.max(worst, stretch)
+            total += stretch
+            if p.sub(goal).length() < 0.020 { kept += 1 }
+            if k == hair.POINTS - 1 { drop += goal.y - p.y }
+        }
+    }
+    stats[0] = worst * 100.0
+    stats[1] = total / segments.to_f32() * 100.0
+    stats[2] = drop / strands.to_f32() * 100.0
+    stats[3] = kept.to_f32() / segments.to_f32() * 100.0
+}
+
+/// Advances the scene by one frame and writes the uniforms and the guide positions (xyz, 1).
+pub fn frame(mut state: [f32], input: [f32], mut uniforms: [f32], rest: [f32], skin: [f32], mut x: [f32], mut v: [f32], mut before: [f32], mut rest_now: [f32], mut scratch: [f32], mut grid: [f32], mut guides: [f32]) {
+    if state[S_READY] < 0.5 || input[IN_RESET] > 0.5 {
+        let style = if input[IN_STYLE] >= 0.0 { std.num.min(input[IN_STYLE].to_u64(), STYLES - 1) } else { 0 }
+        restart(mut state, rest, skin, mut x, mut v, mut before, mut rest_now, mut grid, style)
+    }
+    let dt = std.f32.clamp(input[IN_DT], 0.0, 0.05)
+    let aspect = std.f32.clamp(input[IN_ASPECT], 0.2, 5.0)
+
+    // Choices.
+    let want = input[IN_STYLE]
+    if want >= 0.0 && want != state[S_TO] && want < STYLES.to_f32() {
+        // A change during a change starts from the nearer style.
+        if state[S_BLEND] > 0.5 { state[S_FROM] = state[S_TO] }
+        state[S_TO] = want
+        state[S_BLEND] = 0.0
+    }
+    if input[IN_COLOR] >= 0.0 { state[S_COLOR] = std.f32.min(input[IN_COLOR], (COLOR_COUNT - 1).to_f32()) }
+    for c in 0..3u64 { state[S_RGB + c] = approach(state[S_RGB + c], COLORS[state[S_COLOR].to_u64() * 3 + c], 4.0, dt) }
+    if input[IN_SHAKE] > 0.5 && state[S_SHAKE] < 0.0 { state[S_SHAKE] = 0.0 }
+
+    // Camera.
+    state[S_CAM_YAW] -= input[IN_ORBIT_X]
+    state[S_CAM_PITCH] = std.f32.clamp(state[S_CAM_PITCH] + input[IN_ORBIT_Y], -0.45, 1.05)
+    state[S_CAM_DIST] = std.f32.clamp(state[S_CAM_DIST] * (1.0 + input[IN_ZOOM]), 0.42, 3.2)
+    let eye = camera_eye(state, aspect)
+
+    // The hand: a comb or a dryer where the pointer meets the hair.
+    let ray = pointer_ray(eye, aspect, input[IN_POINTER_X], input[IN_POINTER_Y])
+    let asked = input[IN_TOOL].to_u32()
+    let mode: u32 = asked
+    let fresh = state[S_TOOL_ON] < 0.5
+    if asked > 0 {
+        let hit = touch(x, eye, ray)
+        let reach = eye.sub(TARGET).length()
+        if fresh { state[S_DEPTH] = if hit > 0.0 { hit } else { reach - 0.10 } }
+        if hit > 0.0 && asked == 1 { state[S_DEPTH] = approach(state[S_DEPTH], hit + 0.006, 6.0, dt) }
+    }
+    let at = eye.add(ray.scale(state[S_DEPTH]))
+    let velocity = if asked > 0 && !fresh && dt > 0.0 {
+        at.sub(hair.v3(state[S_CURSOR], state[S_CURSOR + 1], state[S_CURSOR + 2])).scale(1.0 / dt)
+    } else {
+        hair.v3(0.0, 0.0, 0.0)
+    }
+    let speed = velocity.length()
+    let velocity = if speed > 1.5 { velocity.scale(1.5 / speed) } else { velocity }
+    state[S_CURSOR] = at.x
+    state[S_CURSOR + 1] = at.y
+    state[S_CURSOR + 2] = at.z
+    state[S_TOOL_ON] = if asked > 0 { 1.0 } else { 0.0 }
+    let tool = hair.Tool {
+        mode: if mode == 1 { 2 } else if mode == 2 { 3 } else { 0 }
+        at
+        velocity
+        aim: ray
+        radius: 0.021
+    }
+    // The dryer blows from the hand, a little in front of the hair.
+    if tool.mode == 3 { tool.at = eye.add(ray.scale(std.f32.max(state[S_DEPTH] - 0.20, 0.05))) }
+
+    // Time: slow motion by choice, and a short one in the middle of the shake.
+    let scale: f32 = 1.0
+    if state[S_SHAKE] >= 0.0 { scale = 1.0 - 0.45 * hair.smooth(0.40, 0.65, state[S_SHAKE]) * hair.smooth(1.75, 1.30, state[S_SHAKE]) }
+    if input[IN_SLOW] > 0.5 { scale = 0.28 }
+    let frozen = input[IN_FROZEN] > 0.5
+    let steps: u64 = 0
+    if !frozen {
+        state[S_REST_TIME] = std.f32.min(state[S_REST_TIME] + dt * scale, STEP * 6.0)
+        if state[S_BLEND] < 1.0 {
+            state[S_BLEND] = std.f32.min(state[S_BLEND] + dt / 1.3, 1.0)
+            blend_rest(state, rest, skin, mut rest_now, x.len())
+            hair.rest_density(rest_now[0..x.len()], mut grid)
+        }
+        let p = params(state, input)
+        while state[S_REST_TIME] >= STEP {
+            state[S_REST_TIME] -= STEP
+            state[S_TIME] += STEP
+            state[S_YAW] = approach(state[S_YAW], input[IN_LX] * 0.80, 6.0, STEP)
+            state[S_PITCH] = approach(state[S_PITCH], input[IN_LY] * 0.38, 6.0, STEP)
+            state[S_ROLL] = approach(state[S_ROLL], input[IN_ROLL] * 0.32, 6.0, STEP)
+            state[S_SHIFT] = approach(state[S_SHIFT], input[IN_LX] * 0.045, 5.0, STEP)
+            if state[S_SHAKE] >= 0.0 {
+                state[S_SHAKE] += STEP
+                if state[S_SHAKE] > SHAKE_TIME { state[S_SHAKE] = -1.0 }
+            }
+            for i in 0..12u64 { state[S_HEAD_BEFORE + i] = state[S_HEAD + i] }
+            head_pose(state).store(mut state, S_HEAD)
+            for i in 0..x.len() { before[i] = x[i] }
+            let n = x.len()
+            let others: [f32; 1] = [0.0]
+            hair.step(p, tool, skin, others[0..0], hair.Xf.load(state, S_HEAD_BEFORE), hair.Xf.load(state, S_HEAD), STEP, state[S_TIME], mut x, mut v, rest_now[0..n], rest_now[n..groom_floats(n)], mut scratch)
+            steps += 1
+        }
+        if steps > 0 { hair.interact(hair.Xf.load(state, S_HEAD), 0.055 * steps.to_f32(), 0.030 * steps.to_f32(), x, mut v, mut grid) }
+    }
+
+    // The frame shows a point in time between the last two steps.
+    let mix = if frozen { 1.0 } else { hair.clamp01(state[S_REST_TIME] / STEP) }
+    for s in 0..x.len() / hair.GROUP_FLOATS * 4 {
+        for k in 0..hair.POINTS {
+            let q = hair.particle(before, s, k).mix(hair.particle(x, s, k), mix)
+            let o = (s * hair.POINTS + k) * 4
+            guides[o] = q.x
+            guides[o + 1] = q.y
+            guides[o + 2] = q.z
+            guides[o + 3] = 1.0
+        }
+    }
+    let a = hair.Xf.load(state, S_HEAD_BEFORE)
+    let b = hair.Xf.load(state, S_HEAD)
+    let head = hair.Xf { cx: a.cx.mix(b.cx, mix).unit(), cy: a.cy.mix(b.cy, mix).unit(), cz: a.cz.mix(b.cz, mix).unit(), t: a.t.mix(b.t, mix) }
+
+    let light = hair.v3(-0.52, 0.66, 0.54).unit()
+    view_projection(eye, aspect, mut uniforms, 0)
+    uniforms[16] = eye.x
+    uniforms[17] = eye.y
+    uniforms[18] = eye.z
+    uniforms[19] = state[S_TIME]
+    head.store(mut uniforms, 20)
+    light_projection(light, hair.v3(0.0, -0.11, 0.0), mut uniforms, 32)
+    uniforms[48] = state[S_FROM]
+    uniforms[49] = state[S_TO]
+    let t = state[S_BLEND]
+    uniforms[50] = t * t * (3.0 - 2.0 * t)
+    uniforms[51] = 2.0 * std.f32.tan(FOV * 0.5)
+    let from = state[S_FROM].to_u64() * 9
+    let to = state[S_TO].to_u64() * 9
+    for i in 0..9u64 { uniforms[52 + i] = std.f32.lerp(LOOK[from + i], LOOK[to + i], uniforms[50]) }
+    for c in 0..3u64 { uniforms[61 + c] = state[S_RGB + c] }
+    uniforms[64] = at.x
+    uniforms[65] = at.y
+    uniforms[66] = at.z
+    uniforms[67] = tool.mode.to_f32()
+    // The statistics are for people: a few times a second is enough.
+    state[S_FRAME] += 1.0
+    if state[S_FRAME].to_u64() % 8 == 1 || input[IN_MEASURE] > 0.5 {
+        let stats: [f32; 4] = [0.0; 4]
+        measure(hair.Xf.load(state, S_HEAD), x, rest_now, mut stats)
+        for i in 0..4u64 { state[S_STATS + i] = stats[i] }
+    }
+    for i in 0..4u64 { uniforms[68 + i] = state[S_STATS + i] }
+    uniforms[72] = eye.sub(TARGET).length()
+    uniforms[73] = steps.to_f32()
+    uniforms[74] = scale
+    uniforms[75] = if state[S_SHAKE] >= 0.0 { 1.0 } else { 0.0 }
+    uniforms[76] = light.x
+    uniforms[77] = light.y
+    uniforms[78] = light.z
+    uniforms[79] = state[S_TO]
+    uniforms[80] = state[S_COLOR]
+    uniforms[81] = state[S_CAM_YAW]
+    uniforms[82] = parting(state[S_FROM].to_u64())
+    uniforms[83] = parting(state[S_TO].to_u64())
+    uniforms[84] = input[IN_WIND]
+}

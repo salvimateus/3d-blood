@@ -1,0 +1,311 @@
+/// The native export for films: the same hair system as the page, driven by a motion file.
+///
+/// Usage: hairfilm <motion.json> <out.hairbin> [--strands N] [--guides N] [--barrier METERS]
+///
+/// The motion file:
+/// { "fps": 24, "substeps": 5, "style": 0,
+///   "frames": [ { "head": [12 numbers], "wind": [x, y, z], "colliders": [9 numbers each] } ] }
+/// `head` is the transform of the head from its rest pose: the three columns of the rotation,
+/// then the translation. Space is +y up and +z front, in meters. `wind` is in m/s. `colliders`
+/// are other objects in world space (colliders.blood, with frame 1); it may be empty.
+/// With `--strands 0` the file holds the guide strands.
+///
+/// The output (little endian): "HAIRBIN1", u32 frames, strands, points per strand, mesh
+/// vertices, mesh indices, f32 fps; then the radius of every point of every strand; then the mesh
+/// of the bust (per vertex position and weight of the head, then u32 indices); then per frame the
+/// head transform (12 f32) and the position of every point (xyz).
+namespace hair.film
+
+const RENDER_POINTS: u64 = 33
+const SETTLE_SECONDS: f32 = 1.0
+
+@derive(std.Json)
+struct Motion {
+    fps: f32
+    substeps: u64
+    style: u64
+    frames: Vec<Frame>
+}
+
+@derive(std.Json)
+struct Frame {
+    head: Vec<f32>
+    wind: Vec<f32>
+    colliders: Vec<f32>
+}
+
+struct Options {
+    motion: str
+    out: str
+    strands: u64
+    guides: u64
+    barrier: f32
+}
+
+fn number(text: str) -> u64 {
+    std.num.parse_u64(text) ?? 0
+}
+
+fn options(args: Vec<str>) -> Option<Options> {
+    if args.len() < 2 { return .None }
+    let out = Options { motion: args[0].clone(), out: args[1].clone(), strands: 20_000, guides: 1_200, barrier: 0.004 }
+    let i: u64 = 2
+    while i + 1 < args.len() {
+        if args[i] == "--strands" {
+            out.strands = number(args[i + 1])
+        } else if args[i] == "--guides" {
+            out.guides = std.num.clamp(number(args[i + 1]), 4, 4096) / 4 * 4
+        } else if args[i] == "--barrier" {
+            out.barrier = (std.num.parse_f64(args[i + 1]) catch { _ => 0.0 }).to_f32()
+        } else {
+            return .None
+        }
+        i += 2
+    }
+    .Some(out)
+}
+
+fn transform(values: Vec<f32>) -> hair.Xf {
+    if values.len() < 12 { return hair.Xf.identity() }
+    hair.Xf.load(values.view_of(), 0)
+}
+
+fn air(values: Vec<f32>) -> hair.V3 {
+    if values.len() < 3 { return hair.v3(0.0, 0.0, 0.0) }
+    hair.v3(values[0], values[1], values[2])
+}
+
+/// The transform part way between two frames.
+fn between(a: hair.Xf, b: hair.Xf, t: f32) -> hair.Xf {
+    let x = a.cx.mix(b.cx, t).unit()
+    let y = a.cy.mix(b.cy, t)
+    let y = y.sub(x.scale(x.dot(y))).unit()
+    hair.Xf { cx: x, cy: y, cz: x.cross(y), t: a.t.mix(b.t, t) }
+}
+
+fn put_f32(mut out: std.bytes.Bytes, x: f32) {
+    out.push_u32_le(x.to_bits())
+}
+
+fn put_point(mut out: std.bytes.Bytes, p: hair.V3) {
+    put_f32(mut out, p.x)
+    put_f32(mut out, p.y)
+    put_f32(mut out, p.z)
+}
+
+/// Distance from the skin with the exact field of the mannequin, not its grid.
+fn exact_distance(head: hair.Xf, p: hair.V3) -> f32 {
+    std.f32.min(hair.demo.head_part(head.local(p)), hair.demo.body_part(p))
+}
+
+/// The last word on a point of an exported strand: it leaves the body.
+fn expel(head: hair.Xf, p: hair.V3) -> hair.V3 {
+    let q = p
+    let e: f32 = 0.0004
+    for _ in 0..6 {
+        let d = exact_distance(head, q)
+        if d >= 0.0002 { break }
+        let n = hair.v3(
+            exact_distance(head, q.add(hair.v3(e, 0.0, 0.0))) - exact_distance(head, q.sub(hair.v3(e, 0.0, 0.0))),
+            exact_distance(head, q.add(hair.v3(0.0, e, 0.0))) - exact_distance(head, q.sub(hair.v3(0.0, e, 0.0))),
+            exact_distance(head, q.add(hair.v3(0.0, 0.0, e))) - exact_distance(head, q.sub(hair.v3(0.0, 0.0, e)))
+        ).unit()
+        q = q.add(n.scale(0.0003 - d))
+    }
+    // In a narrow fold the gradient can point from wall to wall: then the point walks straight
+    // away from the middle of the head until it is out.
+    let away = q.sub(head.point(hair.v3(0.0, -0.040, -0.010))).unit()
+    for _ in 0..80 {
+        if exact_distance(head, q) >= 0.0002 { break }
+        q = q.add(away.scale(0.0015))
+    }
+    q
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let .Some(opt) = options(std.os.args()) else {
+            std.sys.Stdio.eprintln("usage: hairfilm <motion.json> <out.hairbin> [--strands N] [--guides N] [--barrier METERS]")
+            return 2
+        }
+        try {
+            run(opt)?
+            0
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("hairfilm: the export failed")
+                1
+            }
+        }
+    }
+}
+
+fn run(opt: Options) -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Malformed, std.json.Bad } {
+    let motion: Motion = std.json.decode<Motion>(std.sys.Fs.read_text(opt.motion)?)?
+    if motion.frames.len() == 0 || motion.style >= hair.demo.STYLES {
+        std.sys.Stdio.eprintln("hairfilm: the motion needs frames and a style of 0, 1 or 2")
+        return
+    }
+    let fps = std.f32.clamp(motion.fps, 1.0, 240.0)
+    let substeps = std.num.clamp(motion.substeps, 1, 40)
+    let h = 1.0 / (fps * substeps.to_f32())
+    let n = opt.guides
+    let floats = n / 4 * hair.GROUP_FLOATS
+    let style = motion.style
+
+    // The character: skin fields, scalp maps and the grooms.
+    let fields = hair.demo.field_floats()
+    let skin: Vec<f32> = Vec.filled<f32>(fields, 0.0)
+    hair.demo.build_fields(mut skin.items.slice_mut(0, fields))
+    let cdf = hair.demo.scalp_area()
+    let rest: Vec<f32> = Vec.filled<f32>(floats * hair.demo.STYLES, 0.0)
+    let guide_roots: Vec<f32> = Vec.filled<f32>(n * 3, 0.0)
+    hair.demo.build_grooms(cdf.view_of(), n, mut rest.items.slice_mut(0, floats * hair.demo.STYLES), mut guide_roots.items.slice_mut(0, n * 3))
+    let map_size = hair.demo.MAP_U * hair.demo.MAP_V * 8
+    let roots: Vec<f32> = Vec.filled<f32>(map_size, 0.0)
+    let maps: Vec<f32> = Vec.filled<f32>(map_size * hair.demo.STYLES, 0.0)
+    if opt.strands > 0 {
+        hair.demo.build_maps(cdf.view_of(), guide_roots.view_of(), mut roots.items.slice_mut(0, map_size), mut maps.items.slice_mut(0, map_size * hair.demo.STYLES))
+    }
+    let grooms = hair.demo.groom_floats(floats)
+    let now: Vec<f32> = Vec.filled<f32>(grooms, 0.0)
+    for i in 0..floats { now[i] = rest[style * floats + i] }
+    hair.rest_room(skin.view_of(), mut now.items.slice_mut(0, grooms), floats)
+
+    let x: Vec<f32> = Vec.filled<f32>(floats, 0.0)
+    let v: Vec<f32> = Vec.filled<f32>(floats, 0.0)
+    let scratch: Vec<f32> = Vec.filled<f32>(hair.SCRATCH_FLOATS, 0.0)
+    let grid: Vec<f32> = Vec.filled<f32>(hair.GRID_FLOATS, 0.0)
+    hair.rest_density(now.view_of()[0..floats], mut grid.items.slice_mut(0, hair.GRID_FLOATS))
+
+    // Which strands exist is the same in every frame.
+    let points = if opt.strands > 0 { RENDER_POINTS } else { hair.POINTS }
+    let groom = hair.Groom {
+        map_width: hair.demo.MAP_U
+        map_height: hair.demo.MAP_V
+        look: look_of(style)
+        style
+        parting: hair.demo.parting(style)
+    }
+    let guide_xyz: Vec<f32> = Vec.filled<f32>(n * hair.POINTS * 3, 0.0)
+    let strand: Vec<hair.V3> = Vec.filled<hair.V3>(points, hair.v3(0.0, 0.0, 0.0))
+    let radius: Vec<f32> = Vec.filled<f32>(points, 0.00005)
+    let count = if opt.strands > 0 { opt.strands } else { n }
+
+    let head = transform(motion.frames[0].head)
+    hair.settle(head, now.view_of()[0..floats], mut x.items.slice_mut(0, floats), mut v.items.slice_mut(0, floats))
+    let time: f32 = 0.0
+    let mesh_verts: Vec<f32> = Vec.filled<f32>(120_000 * hair.demo.BUST_VERTEX_FLOATS, 0.0)
+    let mesh_indices: Vec<u32> = Vec.filled<u32>(720_000, 0)
+    let counts: Vec<u32> = Vec.filled<u32>(2, 0)
+    hair.demo.build_bust(0.0024, mut mesh_verts.items.slice_mut(0, mesh_verts.len()), mut mesh_indices.items.slice_mut(0, 720_000), mut counts.items.slice_mut(0, 2))
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("HAIRBIN1")
+    out.push_u32_le(motion.frames.len().to_u32())
+    let body = std.bytes.Bytes.new()
+    let radii = std.bytes.Bytes.new()
+    let kept: Vec<u32> = []
+    let expelled: u64 = 0
+    let inside: u64 = 0
+
+    // A second of calm at the first pose, then the frames.
+    let settle_steps = (SETTLE_SECONDS / h).to_u64()
+    for _ in 0..settle_steps {
+        advance(motion.frames[0], head, head, air(motion.frames[0].wind), opt.barrier, style, h, time, skin.view_of(), now.view_of(), mut x.items.slice_mut(0, floats), mut v.items.slice_mut(0, floats), mut scratch.items.slice_mut(0, hair.SCRATCH_FLOATS))
+        time += h
+    }
+    let last = head
+    for f in 0..motion.frames.len() {
+        let target = transform(motion.frames[f].head)
+        let wind_from = air(motion.frames[if f > 0 { f - 1 } else { 0 }].wind)
+        let wind_to = air(motion.frames[f].wind)
+        let from = last
+        if f > 0 {
+            for s in 0..substeps {
+                let a = between(from, target, s.to_f32() / substeps.to_f32())
+                let b = between(from, target, (s + 1).to_f32() / substeps.to_f32())
+                advance(motion.frames[f], a, b, wind_from.mix(wind_to, (s + 1).to_f32() / substeps.to_f32()), opt.barrier, style, h, time, skin.view_of(), now.view_of(), mut x.items.slice_mut(0, floats), mut v.items.slice_mut(0, floats), mut scratch.items.slice_mut(0, hair.SCRATCH_FLOATS))
+                time += h
+                // The grid interaction runs at 60 Hz, as in the page.
+                hair.interact(b, 0.11 * 60.0 * h, 0.06 * 60.0 * h, x.view_of(), mut v.items.slice_mut(0, floats), mut grid.items.slice_mut(0, hair.GRID_FLOATS))
+            }
+        }
+        last = target
+        for g in 0..n {
+            for k in 0..hair.POINTS {
+                let p = hair.particle(x.view_of(), g, k)
+                let at = (g * hair.POINTS + k) * 3
+                guide_xyz[at] = p.x
+                guide_xyz[at + 1] = p.y
+                guide_xyz[at + 2] = p.z
+            }
+        }
+        for i in 0..12u64 { put_f32(mut body, head_value(target, i)) }
+        let blown = hair.Groom { wind: std.f32.min(air(motion.frames[f].wind).length() / 7.2, 1.0), ..groom }
+        let made: u64 = 0
+        let i: u64 = 0
+        while made < count {
+            let shown = if opt.strands == 0 {
+                for k in 0..hair.POINTS { strand[k] = hair.particle(x.view_of(), made, k) }
+                true
+            } else if f == 0 {
+                hair.render_strand(blown, i.to_u32(), roots.view_of(), maps.view_of(), guide_xyz.view_of(), target, skin.view_of(), mut strand.items.slice_mut(0, points), mut radius.items.slice_mut(0, points))
+            } else {
+                hair.render_strand(blown, kept[made], roots.view_of(), maps.view_of(), guide_xyz.view_of(), target, skin.view_of(), mut strand.items.slice_mut(0, points), mut radius.items.slice_mut(0, points))
+            }
+            i += 1
+            if !shown { continue }
+            if f == 0 {
+                kept.push((i - 1).to_u32())
+                for k in 0..points { put_f32(mut radii, radius[k]) }
+            }
+            for k in 0..points {
+                // The first point is the root, on the skin by construction.
+                let p = if k > 0 && opt.strands > 0 { expel(target, strand[k]) } else { strand[k] }
+                if p.sub(strand[k]).length() > 0.0 { expelled += 1 }
+                if k > 0 && opt.strands > 0 && exact_distance(target, p) < 0.0 { inside += 1 }
+                put_point(mut body, p)
+            }
+            made += 1
+        }
+    }
+
+    out.push_u32_le(count.to_u32())
+    out.push_u32_le(points.to_u32())
+    out.push_u32_le(counts[0])
+    out.push_u32_le(counts[1])
+    put_f32(mut out, fps)
+    out.push_bytes(radii.view_of())
+    for i in 0..counts[0].to_u64() {
+        let o = i * hair.demo.BUST_VERTEX_FLOATS
+        put_point(mut out, hair.v3(mesh_verts[o], mesh_verts[o + 1], mesh_verts[o + 2]))
+        put_f32(mut out, mesh_verts[o + 7])
+    }
+    for i in 0..counts[1].to_u64() { out.push_u32_le(mesh_indices[i]) }
+    out.push_bytes(body.view_of())
+    std.sys.Fs.write(opt.out, std.bytes.Bytes.into_vec(move out))?
+    let done = "hairfilm: ${motion.frames.len()} frames, $count strands of $points points; $expelled points moved by the last exact check, $inside left inside"
+    std.sys.Stdio.eprintln(done)
+}
+
+fn head_value(m: hair.Xf, i: u64) -> f32 {
+    let columns: [hair.V3; 4] = [m.cx, m.cy, m.cz, m.t]
+    let c = columns[i / 3]
+    if i % 3 == 0 { c.x } else if i % 3 == 1 { c.y } else { c.z }
+}
+
+fn look_of(style: u64) -> [f32; 9] {
+    let look: [f32; 9] = [0.0; 9]
+    for i in 0..9u64 { look[i] = hair.demo.LOOK[style * 9 + i] }
+    look
+}
+
+/// One simulation step between two head poses.
+fn advance(frame: Frame, before: hair.Xf, after: hair.Xf, wind: hair.V3, barrier: f32, style: u64, h: f32, time: f32, skin: [f32], rest: [f32], mut x: [f32], mut v: [f32], mut scratch: [f32]) {
+    let p = hair.demo.style_params(style, style, 1.0, 0.5, false, wind)
+    p.barrier = barrier
+    let tool = hair.Tool { at: hair.v3(0.0, 0.0, 0.0), velocity: hair.v3(0.0, 0.0, 0.0), aim: hair.v3(0.0, 0.0, 1.0) }
+    let n = x.len()
+    hair.step(p, tool, skin, frame.colliders.view_of(), before, after, h, time, mut x, mut v, rest[0..n], rest[n..hair.demo.groom_floats(n)], mut scratch)
+}

@@ -1,0 +1,409 @@
+/// The augmented mass-spring model of Amador Herrera et al. (ICCV 2025) for guide strands.
+///
+/// Every strand has edge, bending and torsion springs, and a one-way coupling to a ghost copy of
+/// its rest shape that follows the head: an integrity spring on the distance to the ghost and an
+/// angular spring on the direction of each segment. Backward Euler with the direction of every
+/// spring fixed during the step gives a heptadiagonal block system per strand.
+///
+/// State buffers hold `groups` groups of four strands: for each particle x[4], y[4], z[4].
+namespace hair
+
+/// Particles of one guide strand, the root included.
+pub const POINTS: u64 = 20
+/// Floats of one strand group in a state buffer.
+pub const GROUP_FLOATS: u64 = POINTS * 12
+/// Floats of the scratch buffer that `step` needs.
+pub const SCRATCH_FLOATS: u64 = POINTS * (SYSTEM_STRIDE + FACTOR_STRIDE)
+
+/// Offset of component `c` of particle `k` of strand `s` in a state buffer.
+@inline pub fn slot(s: u64, k: u64, c: u64) -> u64 { (s / 4) * GROUP_FLOATS + k * 12 + c * 4 + s % 4 }
+
+@inline pub fn particle(xs: [f32], s: u64, k: u64) -> V3 { v3(xs[slot(s, k, 0)], xs[slot(s, k, 1)], xs[slot(s, k, 2)]) }
+
+@inline pub fn set_particle(mut xs: [f32], s: u64, k: u64, p: V3) {
+    xs[slot(s, k, 0)] = p.x
+    xs[slot(s, k, 1)] = p.y
+    xs[slot(s, k, 2)] = p.z
+}
+
+/// Stiffnesses are per unit of mass, in 1/s^2; the angular one is in m/s^2 per radian.
+@derive(Copy)
+pub struct Params {
+    edge: f32 = 1_000_000.0
+    bend: f32 = 40_000.0
+    twist: f32 = 8_000.0
+    /// The integrity spring to the ghost. Zero together with `angular` gives a plain mass-spring.
+    integrity: f32 = 100.0
+    angular: f32 = 20.0
+    /// Extra integrity near the root, which gives volume.
+    root_boost: f32 = 8.0
+    /// Past this distance to the ghost the integrity spring softens: it is the non-Hookean curve.
+    yield_at: f32 = 0.045
+    yield_slope: f32 = 0.30
+    /// Damping relative to the air, in 1/s.
+    damping: f32 = 1.6
+    gravity: f32 = 9.81
+    friction: f32 = 0.35
+    margin: f32 = 0.003
+    wind: V3
+    turbulence: f32 = 0.45
+    /// Distance over the skin at which the cubic barrier of Ando (2024) starts to push, or 0.
+    /// The offline export uses it; the projection stays behind it as the guarantee.
+    barrier: f32 = 0.0
+}
+
+/// What the hand of the user does to the hair.
+@derive(Copy)
+pub struct Tool {
+    /// 0 none, 1 push, 2 comb, 3 dryer.
+    mode: u32 = 0
+    at: V3
+    velocity: V3
+    /// Unit direction of the air of the dryer.
+    aim: V3
+    radius: f32 = 0.022
+}
+
+/// Acceleration of the integrity spring at a distance from the ghost.
+@inline fn tension(p: Params, stiffness: f32, d: W) -> W {
+    let near = lo(d, w(p.yield_at))
+    let far = hi(sub(d, w(p.yield_at)), w(0.0))
+    mul(w(stiffness), add(near, mul(far, w(p.yield_slope))))
+}
+
+/// The distance at which the integrity spring holds the weight of a particle. Moving the ghost up
+/// by it is the gravity preload: the groom is then the equilibrium under gravity.
+pub fn preload(p: Params, stiffness: f32) -> f32 {
+    if stiffness <= 0.0 { return 0.0 }
+    let linear = p.gravity / stiffness
+    if linear <= p.yield_at { linear } else { p.yield_at + (p.gravity - stiffness * p.yield_at) / (stiffness * p.yield_slope) }
+}
+
+@inline pub fn root_scale(p: Params, k: u64) -> f32 {
+    let t = k.to_f32() / (POINTS - 1).to_f32()
+    let u = 1.0 - t
+    1.0 + p.root_boost * u * u * u * u
+}
+
+/// Adds the spring between particles `k - gap` and `k` to the system of the strand.
+@inline fn spring(k: u64, gap: u64, stiffness: f32, h: f32, x: [f32], rest: [f32], base: u64, mut system: [f32]) {
+    let j = k - gap
+    let d = W3.load(x, base + k * 12).sub(W3.load(x, base + j * 12))
+    let len = d.len()
+    let n = d.scale(div(w(1.0), len))
+    let natural = W3.load(rest, base + k * 12).sub(W3.load(rest, base + j * 12)).len()
+    let pull = n.scale(mul(w(stiffness * h), sub(len, natural)))
+    let block = Sym.outer(n, w(stiffness * h * h))
+    let at_k = k * SYSTEM_STRIDE
+    let at_j = j * SYSTEM_STRIDE
+    W3.load(system, at_k + OFF_RHS).sub(pull).store(mut system, at_k + OFF_RHS)
+    W3.load(system, at_j + OFF_RHS).add(pull).store(mut system, at_j + OFF_RHS)
+    Sym.load(system, at_k + OFF_DIAG).add(block).store(mut system, at_k + OFF_DIAG)
+    Sym.load(system, at_j + OFF_DIAG).add(block).store(mut system, at_j + OFF_DIAG)
+    Sym.zero().sub(block).store(mut system, at_k + gap * 24)
+}
+
+/// Moves `pos` along the segment so that its length stays within 1 % of `natural`.
+@inline fn keep_length(parent: W3, pos: W3, natural: W) -> W3 {
+    let d = pos.sub(parent)
+    let len = d.len()
+    let kept = hi(mul(natural, w(0.99)), lo(len, mul(natural, w(1.01))))
+    parent.add(d.scale(div(kept, len)))
+}
+
+/// Adds the cubic barrier between particle `k` and the skin to the system: energy
+/// -2k/(3g0) (g - g0)^3 for a gap g under g0, with the stiffness that makes it as strong as the
+/// inertia of the particle (k = 1/h^2). No continuous collision detection.
+@inline fn barrier_contact(skin: [f32], head: Xf, reach: f32, h: f32, k: u64, base: u64, x: [f32], mut system: [f32]) {
+    let px = lanes(load(x, base + k * 12))
+    let py = lanes(load(x, base + k * 12 + 4))
+    let pz = lanes(load(x, base + k * 12 + 8))
+    let nx: [f32; 4] = [0.0; 4]
+    let ny: [f32; 4] = [0.0; 4]
+    let nz: [f32; 4] = [0.0; 4]
+    let push: [f32; 4] = [0.0; 4]
+    let stiff: [f32; 4] = [0.0; 4]
+    let near = false
+    for i in 0..4u64 {
+        let probe = skin_probe(skin, head, v3(px[i], py[i], pz[i]), reach)
+        if !(probe.0 < reach) { continue }
+        near = true
+        let under = reach - std.f32.max(probe.0, 0.0)
+        nx[i] = probe.1.x
+        ny[i] = probe.1.y
+        nz[i] = probe.1.z
+        // Both already multiplied by h (right hand side) and by h^2 (matrix).
+        push[i] = 2.0 * under * under / (reach * h)
+        stiff[i] = 4.0 * under / reach
+    }
+    if !near { return }
+    let n = w3(w4(nx[0], nx[1], nx[2], nx[3]), w4(ny[0], ny[1], ny[2], ny[3]), w4(nz[0], nz[1], nz[2], nz[3]))
+    let at = k * SYSTEM_STRIDE
+    W3.load(system, at + OFF_RHS).add(n.scale(w4(push[0], push[1], push[2], push[3]))).store(mut system, at + OFF_RHS)
+    Sym.load(system, at + OFF_DIAG).add(Sym.outer(n, w4(stiff[0], stiff[1], stiff[2], stiff[3]))).store(mut system, at + OFF_DIAG)
+}
+
+/// Advances four strands by `h` seconds. `ghost` is their rest shape in head space.
+fn step_group(p: Params, tool: Tool, skin: [f32], colliders: [f32], before: Xf, now: Xf, h: f32, time: f32, group: u64, mut x: [f32], mut v: [f32], rest: [f32], room: [f32], mut scratch: [f32]) {
+    let base = group * GROUP_FLOATS
+    let inv_h = w(1.0 / h)
+
+    let root_rest = W3.load(rest, base)
+    let root_now = now.wide_point(root_rest)
+    let root_velocity = root_now.sub(W3.load(x, base)).scale(inv_h)
+
+    for k in 0..POINTS {
+        let at = k * SYSTEM_STRIDE
+        let pos = W3.load(x, base + k * 12)
+        let vel = W3.load(v, base + k * 12)
+        // Air drag and wind, treated implicitly so that no wind can blow the solver up.
+        let air = W3.splat(p.wind)
+        let drag = w(p.damping)
+        let t = k.to_f32() / (POINTS - 1).to_f32()
+        if p.turbulence > 0.0 && p.wind.dot(p.wind) > 0.0 {
+            // Gusts differ from strand to strand.
+            let speed = p.wind.length() * p.turbulence
+            let phase = w4(hash2((group * 4).to_u32(), 7), hash2((group * 4 + 1).to_u32(), 7), hash2((group * 4 + 2).to_u32(), 7), hash2((group * 4 + 3).to_u32(), 7))
+            let a = wave(add(phase, w(time * 0.97 + t * 0.64)))
+            let b = wave(add(mul(phase, w(3.0)), w(time * 1.31 + t * 0.95)))
+            air = air.add(w3(mul(b, w(speed * 0.5)), mul(a, w(speed * 0.6)), mul(sub(a, b), w(speed * 0.4))))
+            drag = add(drag, w(p.wind.length() * 0.38))
+            air = around_head(now, pos, air, group)
+        }
+        let push = W3.zero()
+        if tool.mode == 3 {
+            let q = pos.sub(W3.splat(tool.at))
+            let aim = W3.splat(tool.aim)
+            let along = hi(q.dot(aim), w(0.0))
+            let across = q.sub(aim.scale(along)).len()
+            let cone = hi(w(0.0), sub(w(1.0), div(across, add(w(0.075), mul(along, w(0.30))))))
+            let phase = w4(hash2((group * 4).to_u32(), 11), hash2((group * 4 + 1).to_u32(), 11), hash2((group * 4 + 2).to_u32(), 11), hash2((group * 4 + 3).to_u32(), 11))
+            let flutter = wave(add(mul(phase, w(5.0)), w(time * 2.3 + t * 1.7)))
+            let blow = aim.scale(mul(cone, w(5.5))).add(w3(mul(flutter, mul(cone, w(1.6))), mul(flutter, mul(cone, w(1.1))), mul(flutter, mul(cone, w(0.8)))))
+            // The integrity spring holds the groom, so the jet has to be strong to move it.
+            push = blow.scale(mul(root2(cone), w(16.0)))
+        }
+        let inertia = add(w(1.0), mul(w(h), drag))
+        Sym.iso(inertia).store(mut scratch, at + OFF_DIAG)
+        Sym.zero().store(mut scratch, at + OFF_BAND1)
+        Sym.zero().store(mut scratch, at + OFF_BAND2)
+        Sym.zero().store(mut scratch, at + OFF_BAND3)
+        vel.add(W3.splat(v3(0.0, 0.0 - p.gravity * h, 0.0))).add(air.scale(mul(w(h), drag))).add(push.scale(w(h))).store(mut scratch, at + OFF_RHS)
+    }
+
+    for k in 1..POINTS {
+        spring(k, 1, p.edge, h, x, rest, base, mut scratch)
+        if k >= 2 { spring(k, 2, p.bend, h, x, rest, base, mut scratch) }
+        if k >= 3 { spring(k, 3, p.twist, h, x, rest, base, mut scratch) }
+    }
+
+    // The ghost: one-way springs, so they only touch the diagonal and the right hand side.
+    if p.integrity > 0.0 || p.angular > 0.0 {
+        for k in 1..POINTS {
+            let at = k * SYSTEM_STRIDE
+            // The elastic term is taken at the start of the step, so the ghost is too; its motion
+            // over the step enters through the damping.
+            let shape = W3.load(rest, base + k * 12)
+            let ghost = before.wide_point(shape)
+            let ghost_velocity = now.wide_point(shape).sub(ghost).scale(inv_h)
+            let pos = W3.load(x, base + k * 12)
+            let diag = Sym.load(scratch, at + OFF_DIAG)
+            let rhs = W3.load(scratch, at + OFF_RHS)
+            if p.integrity > 0.0 {
+                let stiffness = p.integrity * root_scale(p, k)
+                // The preload is fixed in head space, so a tilted head lets the hair fall.
+                let lifted = before.wide_point(shape.add(W3.splat(v3(0.0, preload(p, stiffness), 0.0))))
+                let d = lifted.sub(pos)
+                let len = d.len()
+                let n = d.scale(div(w(1.0), len))
+                let block = Sym.outer(n, w(stiffness * h * h))
+                diag = diag.add(block)
+                rhs = rhs.add(n.scale(mul(w(h), tension(p, stiffness, len)))).add(block.apply(ghost_velocity))
+            }
+            if p.angular > 0.0 {
+                let parent = W3.load(x, base + (k - 1) * 12)
+                let want = ghost.sub(parent)
+                let have = pos.sub(parent)
+                let have_len = have.len()
+                let a = want.scale(div(w(1.0), want.len()))
+                let b = have.scale(div(w(1.0), have_len))
+                // The part of the wanted direction that is across the segment: length sin(angle).
+                let turn = a.sub(b.scale(a.dot(b)))
+                let strength = p.angular * root_scale(p, k)
+                let stiffness = div(w(strength * h * h), hi(have_len, w(0.004)))
+                let block = Sym.iso(stiffness).sub(Sym.outer(b, stiffness))
+                diag = diag.add(block)
+                rhs = rhs.add(turn.scale(w(strength * h))).add(block.apply(ghost_velocity))
+            }
+            diag.store(mut scratch, at + OFF_DIAG)
+            rhs.store(mut scratch, at + OFF_RHS)
+        }
+    }
+
+    if p.barrier > 0.0 {
+        for k in 2..POINTS { barrier_contact(skin, now, p.barrier, h, k, base, x, mut scratch) }
+    }
+
+    // The root follows the head: its velocity is known, so it leaves the system.
+    for k in 1..4u64 {
+        let at = k * SYSTEM_STRIDE
+        let link = Sym.load(scratch, at + k * 24)
+        W3.load(scratch, at + OFF_RHS).sub(link.apply(root_velocity)).store(mut scratch, at + OFF_RHS)
+        Sym.zero().store(mut scratch, at + k * 24)
+    }
+    Sym.iso(w(1.0)).store(mut scratch, OFF_DIAG)
+    root_velocity.store(mut scratch, OFF_RHS)
+
+    solve(POINTS, mut scratch)
+
+    root_now.store(mut x, base)
+    root_velocity.store(mut v, base)
+    let parent = root_now
+    for k in 1..POINTS {
+        let old = W3.load(x, base + k * 12)
+        let vel = solution(scratch, POINTS, k)
+        // No particle moves faster than 7 m/s.
+        let speed = vel.len()
+        vel = vel.scale(lo(w(1.0), div(w(7.0), speed)))
+        let pos = old.add(vel.scale(w(h)))
+        // Inextensibility: the length of each segment stays within 2 % of the groom.
+        let natural = W3.load(rest, base + k * 12).sub(W3.load(rest, base + (k - 1) * 12)).len()
+        let fixed = keep_length(parent, pos, natural)
+        // The correction feeds back into the velocity, but never more than 0.6 m/s of it: a
+        // larger one comes from a collision, and would throw the strand.
+        let fix = fixed.sub(pos).scale(mul(inv_h, w(0.6)))
+        vel = vel.add(fix.scale(lo(w(1.0), div(w(0.6), fix.len()))))
+        pos = fixed
+
+        let t = k.to_f32() / (POINTS - 1).to_f32()
+        if tool.mode == 1 || tool.mode == 2 {
+            let q = pos.sub(W3.splat(tool.at))
+            let dist = q.len()
+            let n = q.scale(div(w(1.0), dist))
+            let depth = hi(w(0.0), sub(w(tool.radius), dist))
+            pos = pos.add(n.scale(mul(depth, w(0.55))))
+            let grip = hi(w(0.0), sub(w(1.0), div(dist, w(tool.radius * 1.9))))
+            let hold = mul(grip, w(if tool.mode == 2 { 0.55 } else { 0.18 }))
+            vel = vel.add(W3.splat(tool.velocity).sub(vel).scale(hold))
+        }
+        // Outer hair rides a little higher than the root hair.
+        // A collider never asks for more room than the groom itself leaves, or the roots would tear.
+        let margin = lo(add(w(p.margin), w(0.002 * t)), load(room, group * POINTS * 4 + k * 4))
+        // In wind the hair lifts off the forehead and the cheeks in place of sticking to them.
+        let windy = std.f32.min(p.wind.length() / 6.0, 1.0)
+        if windy > 0.05 && t > 0.2 { margin = add(margin, mul(near_face(now, pos), w(0.006 * windy))) }
+        // Other objects of the scene first, then the character's own skin, which has the last word.
+        if colliders.len() >= COLLIDER_STRIDE {
+            let _hit = collide(colliders, now, before, h, margin, p.friction, mut pos, mut vel)
+        }
+        clear_segment(skin, now, parent, margin, mut pos)
+        if collide_skin(skin, now, before, h, margin, p.friction, mut pos, mut vel) {
+            // A collision may pull the segment: restore its length, then leave the body
+            // again. The skin has the last word.
+            pos = keep_length(parent, pos, natural)
+            let _again = collide_skin(skin, now, before, h, margin, p.friction, mut pos, mut vel)
+        }
+        pos.store(mut x, base + k * 12)
+        vel.store(mut v, base + k * 12)
+        parent = pos
+    }
+}
+
+/// 0 to 1 for points in front of the face, in head space where +z is ahead.
+@inline fn near_face(head: Xf, pos: W3) -> W {
+    let q = head.wide_local(pos)
+    let close = clamp_unit(mul(sub(w(0.20), root2(q.dot(q))), w(16.0)))
+    let ahead = clamp_unit(mul(add(q.z, w(0.025)), w(20.0)))
+    mul(close, ahead)
+}
+
+@inline fn clamp_unit(a: W) -> W { lo(w(1.0), hi(w(0.0), a)) }
+
+/// The air near a head goes around it. In front of the face, the part of the wind that would carry
+/// hair across it turns up and back, over the head; wind from behind parts to both sides. One
+/// strand in twenty keeps the straight wind: the loose locks that do cross.
+fn around_head(head: Xf, pos: W3, air: W3, group: u64) -> W3 {
+    let q = head.wide_local(pos)
+    let loose = w4(hash2((group * 4).to_u32(), 41), hash2((group * 4 + 1).to_u32(), 41), hash2((group * 4 + 2).to_u32(), 41), hash2((group * 4 + 3).to_u32(), 41))
+    let weight = mul(near_face(head, pos), clamp_unit(mul(sub(loose, w(0.05)), w(1000.0))))
+    let ux = air.dot(W3.splat(head.cx))
+    let uy = air.dot(W3.splat(head.cy))
+    let uz = air.dot(W3.splat(head.cz))
+    // 1 where the side wind still has the middle of the face ahead of it.
+    let crossing = clamp_unit(mul(add(mul(sub(w(0.0), q.x), ux), mul(hi(ux, sub(w(0.0), ux)), w(0.035))), w(20.0)))
+    let across = hi(ux, sub(w(0.0), ux))
+    let forward = hi(uz, w(0.0))
+    let away = mul(crossing, weight)
+    let side = clamp_unit(add(mul(q.x, w(60.0)), w(0.5)))
+    let sx = add(mul(ux, sub(w(1.0), mul(away, w(0.9)))), mul(mul(sub(mul(side, w(2.0)), w(1.0)), forward), mul(weight, w(0.8))))
+    let sy = add(uy, mul(add(mul(across, away), mul(forward, weight)), w(0.45)))
+    let sz = sub(uz, add(mul(across, mul(away, w(0.9))), mul(forward, mul(weight, w(1.1)))))
+    head.wide_turn(w3(sx, sy, sz))
+}
+
+/// A smooth periodic wave of period 1 in [-1, 1], cheaper than a sine.
+@inline fn wave(t: W) -> W {
+    let a = lanes(t)
+    let out: [f32; 4] = [0.0; 4]
+    for i in 0..4u64 {
+        let f = a[i] - std.f32.floor(a[i])
+        let tri = 4.0 * std.f32.abs(f - 0.5) - 1.0
+        out[i] = tri * (1.5 - 0.5 * tri * tri)
+    }
+    w4(out[0], out[1], out[2], out[3])
+}
+
+/// Advances all guide strands by one step of `h` seconds, from the head pose `before` to `now`.
+/// `skin` holds the distance fields of the character (field.blood), `colliders` any other object of
+/// the scene (colliders.blood, possibly empty), and `room` comes from `rest_room` for this groom.
+pub fn step(p: Params, tool: Tool, skin: [f32], colliders: [f32], before: Xf, now: Xf, h: f32, time: f32, mut x: [f32], mut v: [f32], rest: [f32], room: [f32], mut scratch: [f32]) {
+    for g in 0..x.len() / GROUP_FLOATS {
+        step_group(p, tool, skin, colliders, before, now, h, time, g, mut x, mut v, rest, room, mut scratch)
+    }
+}
+
+/// The distance that the groom keeps from the skin: one value per particle, four per group and
+/// particle, `POINTS * 4` floats per group.
+/// `groom` holds `curves` floats of rest curves and receives the room after them.
+pub fn rest_room(skin: [f32], mut groom: [f32], curves: u64) {
+    let rest = Xf.identity()
+    for s in 0..curves / GROUP_FLOATS * 4 {
+        for k in 0..POINTS {
+            let free = skin_probe(skin, rest, particle(groom, s, k), 0.01).0
+            groom[curves + (s / 4) * POINTS * 4 + k * 4 + s % 4] = std.f32.max(free - 0.0002, 0.0)
+        }
+    }
+}
+
+/// The grid interaction between all strands, once per frame. `rest` densities must be in the grid.
+pub fn interact(head: Xf, friction: f32, push: f32, x: [f32], mut v: [f32], mut grid: [f32]) {
+    let strands = x.len() / GROUP_FLOATS * 4
+    grid_clear(mut grid)
+    for s in 0..strands {
+        for k in 1..POINTS { grid_add(mut grid, head.local(particle(x, s, k)), particle(v, s, k)) }
+    }
+    for s in 0..strands {
+        for k in 1..POINTS {
+            let pos = head.local(particle(x, s, k))
+            set_particle(mut v, s, k, grid_apply(grid, head, pos, particle(v, s, k), friction, push))
+        }
+    }
+}
+
+/// The density of the groom, the reference of `interact`.
+pub fn rest_density(rest: [f32], mut grid: [f32]) {
+    grid_clear_rest(mut grid)
+    for s in 0..rest.len() / GROUP_FLOATS * 4 {
+        for k in 1..POINTS { grid_add_rest(mut grid, particle(rest, s, k)) }
+    }
+}
+
+/// Puts every strand on its groom with no motion.
+pub fn settle(head: Xf, rest: [f32], mut x: [f32], mut v: [f32]) {
+    for s in 0..x.len() / GROUP_FLOATS * 4 {
+        for k in 0..POINTS {
+            set_particle(mut x, s, k, head.point(particle(rest, s, k)))
+            set_particle(mut v, s, k, v3(0.0, 0.0, 0.0))
+        }
+    }
+}
