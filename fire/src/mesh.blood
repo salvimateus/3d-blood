@@ -1,0 +1,191 @@
+/// Meshes. A vertex is position, normal and two coordinates: eight floats.
+namespace fire
+
+pub struct Mesh {
+    verts: Vec<f32>
+    indices: Vec<u32>
+}
+
+pub fn Mesh.new() -> Mesh { Mesh { verts: [], indices: [] } }
+
+fn Mesh.vertex(mut m: Mesh, p: V3, n: V3, u: f32, v: f32) -> u32 {
+    let id = (m.verts.len() / 8).to_u32()
+    m.verts.push(p.x)
+    m.verts.push(p.y)
+    m.verts.push(p.z)
+    m.verts.push(n.x)
+    m.verts.push(n.y)
+    m.verts.push(n.z)
+    m.verts.push(u)
+    m.verts.push(v)
+    id
+}
+
+fn Mesh.triangle(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.indices.push(a)
+    m.indices.push(b)
+    m.indices.push(c)
+}
+
+/// A rod of length one along y with radius one and closed ends. `v` is the height, `u` the angle;
+/// the ends carry u above one.
+fn rod(sides: u32, rings: u32) -> Mesh {
+    let m = Mesh.new()
+    for j in 0u32..rings + 1 {
+        let t = j.to_f32() / rings.to_f32()
+        for i in 0u32..sides + 1 {
+            let a = i.to_f32() / sides.to_f32() * 6.2831853
+            let n = v3(std.f32.cos(a), 0.0, std.f32.sin(a))
+            m.vertex(v3(n.x, t, n.z), n, i.to_f32() / sides.to_f32(), t)
+        }
+    }
+    let w = sides + 1
+    for j in 0u32..rings {
+        for i in 0u32..sides {
+            let a = j * w + i
+            m.triangle(a, a + w, a + 1)
+            m.triangle(a + 1, a + w, a + w + 1)
+        }
+    }
+    for end in 0u32..2u32 {
+        let y: f32 = end.to_f32()
+        let n = v3(0.0, y * 2.0 - 1.0, 0.0)
+        let centre = m.vertex(v3(0.0, y, 0.0), n, 2.0, 0.0)
+        for i in 0u32..sides + 1 {
+            let a = i.to_f32() / sides.to_f32() * 6.2831853
+            m.vertex(v3(std.f32.cos(a), y, std.f32.sin(a)), n, 3.0, i.to_f32() / sides.to_f32())
+        }
+        for i in 0u32..sides {
+            if end == 0 { m.triangle(centre, centre + 1 + i, centre + 2 + i) } else { m.triangle(centre, centre + 2 + i, centre + 1 + i) }
+        }
+    }
+    m
+}
+
+/// A box from y = 0 to 1 and from -1 to 1 across, with flat faces.
+fn block() -> Mesh {
+    let m = Mesh.new()
+    for face in 0u32..6u32 {
+        let axis = face / 2
+        let sign: f32 = if face % 2 == 0 { 1.0 } else { -1.0 }
+        for k in 0u32..4u32 {
+            let s: f32 = if k == 1 || k == 2 { 1.0 } else { -1.0 }
+            let t: f32 = if k >= 2 { 1.0 } else { -1.0 }
+            let p = if axis == 0 { v3(sign, s, t) } else if axis == 1 { v3(s, sign, t) } else { v3(s, t, sign) }
+            let n = if axis == 0 { v3(sign, 0.0, 0.0) } else if axis == 1 { v3(0.0, sign, 0.0) } else { v3(0.0, 0.0, sign) }
+            m.vertex(v3(p.x, p.y * 0.5 + 0.5, p.z), n, s * 0.5 + 0.5, t * 0.5 + 0.5)
+        }
+        let base = face * 4
+        m.triangle(base, base + 1, base + 2)
+        m.triangle(base, base + 2, base + 3)
+    }
+    m
+}
+
+/// A rough ball of radius one around (0, 0.5, 0), squashed to the length of the piece.
+fn lump(steps: u32) -> Mesh {
+    let m = Mesh.new()
+    for j in 0u32..steps + 1 {
+        let lat = (j.to_f32() / steps.to_f32() - 0.5) * 3.14159265
+        for i in 0u32..steps * 2 + 1 {
+            let lon = i.to_f32() / (steps * 2).to_f32() * 6.2831853
+            let d = v3(std.f32.cos(lat) * std.f32.cos(lon), std.f32.sin(lat), std.f32.cos(lat) * std.f32.sin(lon))
+            let k = i % (steps * 2)
+            let bump = if j == 0 || j == steps { 1.0 } else { 0.78 + 0.45 * hashf(k, j, 5) }
+            m.vertex(v3(d.x * bump, d.y * bump * 0.8 + 0.5, d.z * bump), d, i.to_f32() / (steps * 2).to_f32(), j.to_f32() / steps.to_f32())
+        }
+    }
+    let w = steps * 2 + 1
+    for j in 0u32..steps {
+        for i in 0u32..steps * 2 {
+            let a = j * w + i
+            m.triangle(a, a + w, a + 1)
+            m.triangle(a + 1, a + w, a + w + 1)
+        }
+    }
+    m
+}
+
+/// A pine of unit height: a trunk and drooping layers of branches with ragged edges.
+fn pine(seed: u32, sides: u32) -> Mesh {
+    let m = rod(6, 1)
+    for k in 0..m.verts.len() / 8 {
+        m.verts[k * 8] *= 0.025
+        m.verts[k * 8 + 1] *= 0.7
+        m.verts[k * 8 + 2] *= 0.025
+        m.verts[k * 8 + 6] = 4.0
+    }
+    let layers: u32 = 13
+    for l in 0u32..layers {
+        let t = l.to_f32() / (layers - 1).to_f32()
+        let y = 0.15 + t * 0.8
+        let radius = (1.0 - t) * 0.24 + 0.03
+        let apex = m.vertex(v3(0.0, y + 0.1 + 0.03 * (1.0 - t), 0.0), v3(0.0, 1.0, 0.0), 5.0, t)
+        let rim = (m.verts.len() / 8).to_u32()
+        for i in 0u32..sides {
+            let a = (i.to_f32() + hashf(seed, l, i)) / sides.to_f32() * 6.2831853
+            let tip = if i % 2 == 0 { 1.0 } else { 0.55 }
+            let r = radius * tip * (0.8 + 0.4 * hashf(seed + 1, l, i))
+            let n = v3(std.f32.cos(a), 0.55, std.f32.sin(a)).unit()
+            m.vertex(v3(std.f32.cos(a) * r, y - 0.035 * tip - hashf(seed + 2, l, i) * 0.025, std.f32.sin(a) * r), n, 5.0, t)
+        }
+        for i in 0u32..sides {
+            m.triangle(apex, rim + (i + 1) % sides, rim + i)
+        }
+    }
+    m
+}
+
+fn tuft() -> Mesh {
+    let m = Mesh.new()
+    for k in 0u32..11u32 {
+        let a = k.to_f32() * 2.4
+        let lean = 0.2 + hashf(k, 1, 4) * 0.7
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        let base = v3(c * 0.2, 0.0, s * 0.2)
+        let tip = v3(c * lean, 0.6 + hashf(k, 2, 4) * 0.4, s * lean)
+        let side = v3(-s * 0.04, 0.0, c * 0.04)
+        let n = v3(c * 0.3, 0.9, s * 0.3).unit()
+        let p = m.vertex(base.sub(side), n, 6.0, 0.0)
+        let q = m.vertex(base.add(side), n, 6.0, 0.0)
+        let r = m.vertex(tip, n, 6.0, 1.0)
+        m.triangle(p, q, r)
+    }
+    m
+}
+
+/// Trees at the edge of the clearing and grass tufts beyond the dry ring: x, y, z, size, turn, tint.
+fn scatter(grass: bool, mut out: Vec<f32>) {
+    let count: u32 = if grass { 2600 } else { 260 }
+    for k in 0u32..count {
+        let angle = hashf(k, 1, 33) * 6.2831853
+        let pick = hashf(k, 2, 33)
+        let reach = if grass { 3.3 + pick * pick * 9.0 } else { 9.0 + pick * 22.0 }
+        let x = std.f32.cos(angle) * reach
+        let z = std.f32.sin(angle) * reach
+        // The pond lies to the front left, and the first view looks in from the front.
+        let px = x + 4.6
+        let pz = z - 2.2
+        if px * px + pz * pz < 5.2 { continue }
+        if !grass && z > 3.0 && absf(x) < z * 0.6 + 2.0 { continue }
+        out.push(x)
+        out.push(0.0)
+        out.push(z)
+        out.push(if grass { 0.09 + hashf(k, 3, 33) * 0.22 } else { 3.5 + hashf(k, 3, 33) * 5.0 })
+        out.push(hashf(k, 4, 33) * 6.2831853)
+        out.push(hashf(k, 5, 33))
+    }
+}
+
+/// 0 rod, 1 block, 2 lump, 3 pine, 4 grass tuft, 5 tree places, 6 grass places.
+pub fn build_mesh(id: u32) -> Mesh {
+    if id == 0 { return rod(16, 8) }
+    if id == 1 { return block() }
+    if id == 2 { return lump(9) }
+    if id == 3 { return pine(5, 16) }
+    if id == 4 { return tuft() }
+    let places = Mesh.new()
+    scatter(id == 6, mut places.verts)
+    places
+}

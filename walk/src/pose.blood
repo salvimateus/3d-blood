@@ -1,0 +1,250 @@
+/// The joints of a body: from the planted feet while it walks, from loose points while it lies, and between
+/// the two while it gets up.
+namespace walk
+
+/// Places every joint from the state of the walker.
+pub fn Walker.pose(mut w: Walker, ground: Ground) {
+    while w.joints.len() < J_LEG + w.legs.len() * LEG_JOINTS { w.joints.push(V3 {}) }
+    let s = w.spec
+    for n in 0..5 { w.joints[n] = w.world(s.spine[n]) }
+    let neck = w.joints[4]
+    let sway = std.f32.sin(w.age * 0.7) * 0.12
+    w.joints[J_HEAD] = neck.add(w.heading.add(w.right().scale(sway)).normal().scale(0.2))
+
+    // The tail follows with its own weight.
+    let previous = w.joints[0]
+    for n in 0..s.tail {
+        let here = w.tail[n]
+        let speed = here.sub(w.tail_before[n]).scale(0.9)
+        w.tail_before[n] = here
+        let rest = w.world(s.spine[0].add(v3(-(if w.kind == STRIDER { 0.2 } else { 0.09 }) * (n + 1).to_u32().to_f32(), 0.03 * (n + 1).to_u32().to_f32(), 0.0)))
+        let next = here.add(speed).add(v3(0.0, -0.004, 0.0)).lerp(rest, 0.12)
+        let span = next.sub(previous)
+        let length: f32 = if w.kind == STRIDER { 0.2 } else { 0.09 }
+        next = previous.add(span.normal().scale(length))
+        next = ground.push_out(next, 0.03)
+        w.tail[n] = next
+        w.joints[J_TAIL + n] = next
+        previous = next
+    }
+
+    if w.kind == RANGER {
+        for k in 0..2 {
+            let side: f32 = if k == 0 { -1.0 } else { 1.0 }
+            let shoulder = w.world(v3(0.01, 0.44, side * 0.23))
+            // Each arm swings against the leg of its side.
+            let foot: V3 = if w.legs.len() >= 2 { w.legs[1 - k].foot } else { w.p }
+            let swing = clampf(foot.sub(w.p).dot(w.heading) * 0.55, -0.35, 0.35)
+            let aim = shoulder.add(w.up.scale(-0.52)).add(w.right().scale(side * 0.06)).add(w.heading.scale(swing + 0.03))
+            let speed = w.hand_speed[k].scale(0.82).add(aim.sub(w.hands[k]).scale(1.1))
+            w.hand_speed[k] = speed
+            let hand = w.hands[k].add(speed.scale(STEP * 9.0))
+            let reach = hand.sub(shoulder)
+            if reach.length() > 0.56 { hand = shoulder.add(reach.normal().scale(0.56)) }
+            hand = ground.push_out(hand, 0.05)
+            w.hands[k] = hand
+            let (elbow, end) = two_bone(shoulder, hand, 0.29, 0.29, w.heading.scale(-1.0).add(w.right().scale(side * 0.6)))
+            w.joints[J_ARM + k * 3] = shoulder
+            w.joints[J_ARM + k * 3 + 1] = elbow
+            w.joints[J_ARM + k * 3 + 2] = end
+        }
+    }
+
+    for i in 0..w.legs.len() {
+        let l = w.legs[i]
+        let (root, ankle, pole, hip) = w.chain(i, l.foot, l.normal)
+        let (knee, end) = two_bone(root, ankle, s.upper, s.lower, pole)
+        let base = J_LEG + i * LEG_JOINTS
+        w.joints[base] = hip
+        w.joints[base + 1] = root
+        w.joints[base + 2] = knee
+        // While a foot swings out of reach, the whole end of the leg follows the bones.
+        let short = end.sub(ankle)
+        w.joints[base + 3] = end
+        w.joints[base + 4] = if l.planted && short.length() < 0.002 { l.foot } else { ground.push_out(l.foot.add(short), 0.002) }
+    }
+}
+
+/// The pairs of points that keep their distance in a fallen body.
+fn Walker.links(w: Walker, mut a: Vec<u64>, mut b: Vec<u64>) {
+    let list: Vec<u64> = [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 0, 2, 1, 3, 2, 4, 3, 5, 0, 4]
+    for i in 0..list.len() / 2 {
+        a.push(list[i * 2])
+        b.push(list[i * 2 + 1])
+    }
+    let previous: u64 = 0
+    for n in 0..w.spec.tail {
+        a.push(previous)
+        b.push(J_TAIL + n)
+        previous = J_TAIL + n
+    }
+    if w.kind == RANGER {
+        for k in 0..2 {
+            let base = J_ARM + k * 3
+            let arm: [u64; 8] = [3, base, base, base + 1, base + 1, base + 2, 2, base]
+            for n in 0..4 {
+                a.push(arm[n * 2])
+                b.push(arm[n * 2 + 1])
+            }
+        }
+        a.push(J_ARM)
+        b.push(J_ARM + 3)
+    }
+    for i in 0..w.legs.len() {
+        let base = J_LEG + i * LEG_JOINTS
+        // The hip hangs on the two nearest spine points; the bones are stiff, the joints are not.
+        let station: u64 = if w.share(w.legs[i].pair) < 0.5 && w.pairs > 1 { 3 } else { 1 }
+        let pairs: [u64; 16] = [station, base, station - 1, base, station + 1, base, base, base + 1, base + 1, base + 2, base + 2, base + 3, base + 3, base + 4, station, base + 1]
+        for n in 0..8 {
+            a.push(pairs[n * 2])
+            b.push(pairs[n * 2 + 1])
+        }
+    }
+}
+
+/// One step of the loose body.
+fn Walker.tumble(mut w: Walker, ground: Ground, dt: f32) {
+    let a: Vec<u64> = []
+    let b: Vec<u64> = []
+    w.links(mut a, mut b)
+    let lengths: Vec<f32> = []
+    for n in 0..a.len() { lengths.push(w.joints[a[n]].sub(w.joints[b[n]]).length()) }
+    let energy: f32 = 0.0
+    let count = w.joints.len()
+    for i in 0..count {
+        let p = w.joints[i]
+        let speed = p.sub(w.before[i]).scale(0.99)
+        w.before[i] = p
+        w.joints[i] = p.add(speed).add(v3(0.0, -G * dt * dt, 0.0))
+        energy += speed.dot(speed)
+    }
+    for _ in 0..6 {
+        for n in 0..a.len() {
+            let pa = w.joints[a[n]]
+            let pb = w.joints[b[n]]
+            let d = pb.sub(pa)
+            let now = d.length()
+            if now < 0.00001 { continue }
+            let fix = d.scale((now - lengths[n]) / now * 0.5)
+            w.joints[a[n]] = pa.add(fix)
+            w.joints[b[n]] = pb.sub(fix)
+        }
+        for i in 0..count {
+            let radius = w.radius(i)
+            let p = w.joints[i]
+            let d = ground.distance(p)
+            if d >= radius { continue }
+            let n = ground.normal(p)
+            w.joints[i] = p.add(n.scale(radius - d))
+            // Friction of the ground.
+            let slide = flat(w.joints[i].sub(w.before[i]), n)
+            w.before[i] = w.before[i].add(slide.scale(0.12))
+        }
+    }
+    w.p = w.joints[2]
+    w.timer += dt
+    let still = energy / count.to_u32().to_f32() < 0.000006
+    if (w.timer > 1.3 && still) || w.timer > 3.2 { w.start_rise(ground) }
+}
+
+/// Plans the standing pose over where the body lies.
+fn Walker.start_rise(mut w: Walker, ground: Ground) {
+    w.from_pose.clear()
+    for i in 0..w.joints.len() { w.from_pose.push(w.joints[i]) }
+    let at = w.joints[2]
+    let up = v3(0.0, 1.0, 0.0)
+    let (hit, on, _) = ground.cast(at.add(v3(0.0, 0.5, 0.0)), v3(0.0, -1.0, 0.0), 6.0)
+    if w.spec.climber && ground.distance(at) < w.spec.height * 1.5 { up = ground.normal(at) }
+    let along = flat(w.joints[3].sub(w.joints[1]), up)
+    w.heading = if along.length() > 0.02 { along.normal() } else { flat(w.heading, up).normal() }
+    w.up = up
+    let floor: V3 = if hit { on } else { at }
+    w.p = if w.spec.climber && up.y < 0.7 { at.add(up.scale(w.spec.height * 0.5)) } else { v3(at.x, floor.y + w.spec.height, at.z) }
+    w.v = V3 {}
+    w.rise = 0.0
+    w.lean = V3 {}
+    w.spin = V3 {}
+    w.wish = V3 {}
+    for i in 0..w.legs.len() {
+        let l = w.legs[i]
+        l.planted = true
+        let home = w.home(i)
+        let (found, p, n, hold) = w.footing(ground, i, home, V3 {})
+        l.foot = if found { p } else { ground.push_out(home, 0.002) }
+        l.normal = n
+        l.goal = l.foot
+        attach(ground, mut l, hold)
+        w.legs[i] = l
+    }
+    // Settles the body on the new feet before the pose is read.
+    for _ in 0..20 { w.balance(ground, STEP) }
+    for n in 0..w.tail.len() {
+        w.tail[n] = w.from_pose[J_TAIL + std.num.min(n, 4)]
+        w.tail_before[n] = w.tail[n]
+    }
+    for k in 0..2 { w.hand_speed[k] = V3 {} }
+    for k in 0..2 { w.hands[k] = w.world(v3(0.0, -0.05, (if k == 0 { -0.3 } else { 0.3 }))) }
+    w.pose(ground)
+    w.to_pose.clear()
+    for i in 0..w.joints.len() { w.to_pose.push(w.joints[i]) }
+    for i in 0..w.joints.len() { w.joints[i] = w.from_pose[i] }
+    w.mode = RISING
+    w.timer = 0.0
+}
+
+/// Legs gather under the body first, then the trunk comes up.
+fn Walker.rise_up(mut w: Walker, ground: Ground, dt: f32) {
+    w.timer += dt
+    let total: f32 = 1.5
+    for i in 0..w.joints.len() {
+        let delay: f32 = if i >= J_LEG { 0.0 } else { 0.3 }
+        let t = smooth(delay, delay + 1.1, w.timer)
+        let p = w.from_pose[i].lerp(w.to_pose[i], t)
+        // The feet lift on the way, so that they do not plough the ground.
+        if i >= J_LEG && (i - J_LEG) % LEG_JOINTS >= 3 { p = p.add(w.up.scale(std.f32.sin(t * 3.14159265) * w.spec.lift)) }
+        w.joints[i] = ground.push_out(p, w.radius(i) * 0.5)
+    }
+    if w.timer >= total { w.mode = WALKING }
+}
+
+/// One fixed step. `wish` is the velocity that the player or the mind asks for.
+pub fn Walker.step(mut w: Walker, ground: Ground, wish: V3) {
+    w.age += STEP
+    w.landed.clear()
+    if w.mode == FALLEN {
+        w.tumble(ground, STEP)
+        return
+    }
+    if w.mode == RISING {
+        w.rise_up(ground, STEP)
+        return
+    }
+    w.wet = ground.terrain.canyon && w.p.x > 9.0 && w.p.x < 13.6 && w.p.y - w.spec.height < WATER_LEVEL + 0.04
+    w.wish = if w.wet { wish.scale(0.55) } else { wish }
+    w.follow(ground)
+    w.rhythm(STEP)
+    w.balance(ground, STEP)
+    w.swing(ground, STEP)
+    // A foot that has just landed must be within reach at once.
+    w.hold_reach(ground)
+    // A body that stays in the air has nothing to hold on to.
+    let held = w.airborne() < w.legs.len()
+    w.air = if held { 0.0 } else { w.air + STEP }
+    w.pose(ground)
+    let support = ground.distance(w.p)
+    if (w.air > 0.9 && support > w.spec.height * 2.0) || (!w.spec.climber && w.up.y < 0.3) { w.fall() }
+}
+
+/// Feet on a plank or a loose rock go with it.
+fn Walker.follow(mut w: Walker, ground: Ground) {
+    for i in 0..w.legs.len() {
+        let l = w.legs[i]
+        if !l.planted || l.hold == NOTHING { continue }
+        if l.hold.to_u64() >= ground.moving.len() {
+            w.legs[i].hold = NOTHING
+            continue
+        }
+        let c = ground.moving[l.hold.to_u64()]
+        w.legs[i].foot = c.p.add(c.q.rotate(l.local))
+    }
+}

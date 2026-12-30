@@ -3,6 +3,7 @@ namespace fx
 
 pub const INPUTS: u64 = 32
 pub const HUD: u64 = 48
+// A game with many pieces needs the larger body buffers of the page.
 pub const BODY_FLOATS: u64 = 8
 pub const PART_FLOATS: u64 = 8
 
@@ -46,6 +47,7 @@ pub fn fx_sizes(handle: u64, mut out: [u32]) {
     out[5] = (w.grid.width * 1000.0).to_u32()
     out[6] = (w.grid.height * 1000.0).to_u32()
     out[7] = (w.grid.h * 100000.0).to_u32()
+    out[8] = if w.gas.on { 1 } else { 0 }
     std.hot.box_put<World>(handle, move w)
 }
 
@@ -92,7 +94,9 @@ fn pack_water(w: World, mut out: [u32]) {
         let c = (x * g.inv + 1.0).to_u64() + g.w * (y * g.inv + 1.0).to_u64()
         let vx = clampf(w.water.vx[p] * 8.0 + 128.0, 0.0, 255.0).to_u32()
         let vy = clampf(w.water.vy[p] * 8.0 + 128.0, 0.0, 255.0).to_u32()
-        let foam = clampf(w.water.foam[p] * 255.0, 0.0, 255.0).to_u32()
+        // Another liquid than water is told apart by a high code.
+        let other = w.water.species[p]
+        let foam = if other > 0.0 { 200u32 + other.to_u32() * 7 } else { clampf(w.water.foam[p] * 195.0, 0.0, 195.0).to_u32() }
         let dense = clampf((w.water.mc[c] + w.water.wall[c]) * 40.0, 0.0, 255.0).to_u32()
         out[p * 2] = (x * sx).to_u32() | ((y * sy).to_u32() << 16)
         out[p * 2 + 1] = vx | (vy << 8) | (foam << 16) | (dense << 24)
@@ -147,8 +151,28 @@ pub fn fx_read(handle: u64, mut water: [u32], mut grains: [f32], mut goo: [f32],
         parts[o + 3] = part.by
         parts[o + 4] = if gone { 0.0 } else { part.r }
         parts[o + 5] = part.material.to_f32()
-        parts[o + 6] = w.bodies[part.body].kind.to_f32()
-        parts[o + 7] = part.body.to_f32()
+        // A burning world shows the char, wetness and heat of each piece instead.
+        parts[o + 6] = if w.gas.on { w.bodies[part.body].hold_x } else { w.bodies[part.body].kind.to_f32() }
+        parts[o + 7] = if w.gas.on { w.bodies[part.body].hold_y } else { part.body.to_f32() }
+    }
+    std.hot.box_put<World>(handle, move w)
+}
+
+/// The gas for the picture: temperature, soot, vapor and reaction, then fuel, oxygen, stain and solid.
+@export("fx_gas")
+pub fn fx_gas(handle: u64, mut a: [f32], mut b: [f32]) {
+    let w = std.hot.box_take<World>(handle)
+    if w.gas.on {
+        for c in 0..std.num.min(w.grid.cells, a.len() / 4) {
+            a[c * 4] = w.gas.t[c]
+            a[c * 4 + 1] = w.gas.soot[c]
+            a[c * 4 + 2] = w.gas.vapor[c]
+            a[c * 4 + 3] = w.gas.burn[c]
+            b[c * 4] = w.gas.fuel[c]
+            b[c * 4 + 1] = w.gas.oxygen[c]
+            b[c * 4 + 2] = w.gas.stain[c]
+            b[c * 4 + 3] = if w.gas.solid[c] != 0 { 1.0 } else { 0.0 }
+        }
     }
     std.hot.box_put<World>(handle, move w)
 }
@@ -183,6 +207,7 @@ pub fn root(connect: u32) -> u32 {
         fx_step(h, input, 1, mut hud, mut events, mut counts)
         fx_read(h, mut water, mut grains, mut goo, mut bodies, mut parts)
         fx_terrain(h, mut grains, mut water)
+        fx_gas(h, mut grains, mut goo)
         fx_drop(h)
         return sizes[0] + counts[0]
     }

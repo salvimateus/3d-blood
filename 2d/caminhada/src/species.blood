@@ -1,0 +1,187 @@
+/// Bodies as data: where the hips are, how long the segments are, and how each gait times the feet.
+namespace solid
+
+pub const TRAVELER: u32 = 0
+pub const WOLF: u32 = 1
+pub const SPIDER: u32 = 2
+pub const BEETLE: u32 = 3
+pub const LEGS: u64 = 8
+
+@derive(Copy)
+pub struct Limb {
+    /// Hip in the frame of the body, facing right.
+    hip: V2 = V2 {}
+    upper: f32 = 0.4
+    lower: f32 = 0.4
+    /// From the middle of the sole to the joint that the two segments reach for.
+    ankle: V2 = V2 {}
+    /// Half of the length of the sole.
+    sole: f32 = 0.05
+    /// Which way the knee points, facing right.
+    bend: V2 = V2 {}
+    /// Where the foot rests, ahead of the hip.
+    rest: f32 = 0.0
+    pair: u32 = 0
+    near: bool = true
+    planted: bool = false
+    foot: V2 = V2 {}
+    normal: V2 = V2 {}
+    /// The body or the soft edge that carries the foot, and the place on it.
+    body: u32 = 4294967295
+    link: u32 = 4294967295
+    local: V2 = V2 {}
+    local_n: V2 = V2 {}
+    share: f32 = 0.0
+    /// The swing: start, goal and progress.
+    from: V2 = V2 {}
+    from_n: V2 = V2 {}
+    goal: RayHit = RayHit {}
+    goal_local: V2 = V2 {}
+    goal_n: V2 = V2 {}
+    goal_share: f32 = 0.0
+    t: f32 = 0.0
+    time: f32 = 0.3
+    lift: f32 = 0.1
+    cycled: bool = false
+    planned_speed: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Species {
+    kind: u32 = 0
+    /// Pairs of legs, and the sliders of the editor.
+    pairs: u32 = 1
+    stretch: f32 = 1.0
+    size: f32 = 1.0
+    pace: f32 = 1.0
+    /// Height of the body above the ground when standing, and half of its length.
+    height: f32 = 0.8
+    half: f32 = 0.1
+    mass: f32 = 1.0
+    walk: f32 = 1.4
+    run: f32 = 3.4
+    /// Walks on walls and ceilings.
+    clings: bool = false
+    /// Change of speed that no step can recover.
+    topple: f32 = 3.2
+    accel: f32 = 4.0
+}
+
+/// The species with the sliders of the editor applied.
+pub fn species_of(kind: u32, pairs: u32, stretch: f32, size: f32, pace: f32) -> Species {
+    let s = Species { kind, pairs, stretch, size, pace }
+    let leg = stretch * size
+    if kind == TRAVELER {
+        s.height = 0.83 * leg
+        s.half = if pairs > 1 { 0.3 * size * (pairs - 1).to_f32() } else { 0.0 }
+        s.walk = 1.3
+        s.run = 3.6
+        s.mass = 1.0 * size * size
+    } else if kind == WOLF {
+        s.height = 0.62 * leg
+        s.half = 0.44 * size
+        s.walk = 1.5
+        s.run = 5.0
+        s.mass = 0.8 * size * size
+        s.topple = 4.6
+        s.accel = 7.0
+    } else if kind == SPIDER {
+        s.height = 0.42 * leg
+        s.half = 0.22 * size
+        s.walk = 1.1
+        s.run = 2.6
+        s.mass = 0.6 * size * size
+        s.clings = true
+        s.topple = 6.5
+        s.accel = 9.0
+    } else {
+        s.height = 0.32 * leg
+        s.half = 0.34 * size
+        s.walk = 0.9
+        s.run = 2.2
+        s.mass = 0.9 * size * size
+        s.clings = true
+        s.topple = 6.0
+        s.accel = 8.0
+    }
+    s.walk *= pace * std.f32.sqrt(leg)
+    s.run *= pace * std.f32.sqrt(leg)
+    s
+}
+
+/// The pairs of legs that each species is born with.
+pub fn born_pairs(kind: u32) -> u32 {
+    if kind == TRAVELER { 1 } else if kind == WOLF { 2 } else if kind == SPIDER { 4 } else { 3 }
+}
+
+/// Leg number `i` of a species: pairs from the rear to the front, the far side first.
+pub fn limb_of(s: Species, i: u64) -> Limb {
+    let pair = (i / 2).to_u32()
+    let near = i % 2 == 1
+    let leg = s.stretch * s.size
+    // Place of the pair along the body, -1 at the rear and 1 at the front.
+    let along = if s.pairs > 1 { pair.to_f32() / (s.pairs - 1).to_f32() * 2.0 - 1.0 } else { 0.0 }
+    let z = Limb { pair, near }
+    if s.kind == TRAVELER {
+        z.upper = 0.44 * leg
+        z.lower = 0.43 * leg
+        z.ankle = v2(-0.05, 0.085).scale(s.size)
+        z.sole = 0.115 * s.size
+        z.bend = v2(1.0, 0.0)
+        z.hip = v2(along * s.half + (if near { 0.03f32 } else { -0.03 }) * s.size, 0.0)
+        z.rest = if near { 0.02 } else { -0.02 }
+    } else if s.kind == WOLF {
+        let front = s.pairs == 1 || pair * 2 >= s.pairs
+        z.upper = (if front { 0.33f32 } else { 0.35 }) * leg
+        z.lower = (if front { 0.32f32 } else { 0.33 }) * leg
+        z.ankle = (if front { v2(-0.04, 0.09) } else { v2(-0.12, 0.17) }).scale(s.size)
+        z.sole = 0.06 * s.size
+        z.bend = if front { v2(-1.0, 0.0) } else { v2(1.0, 0.0) }
+        z.hip = v2(along * s.half + (if near { 0.04f32 } else { -0.05 }) * s.size, (if front { 0.0f32 } else { 0.02 }) * s.size)
+        z.rest = (if front { 0.05f32 } else { -0.04 }) * s.size
+    } else if s.kind == SPIDER {
+        z.upper = (0.5 + 0.06 * std.f32.abs(along)) * leg
+        z.lower = (0.58 + 0.08 * std.f32.abs(along)) * leg
+        z.ankle = v2(0.0, 0.05).scale(s.size)
+        z.sole = 0.03 * s.size
+        z.bend = v2(along * 0.6, 1.0)
+        z.hip = v2(along * s.half + (if near { 0.04f32 } else { -0.04 }) * s.size, 0.0)
+        z.rest = (along * 0.72 + (if near { 0.07f32 } else { -0.07 })) * leg
+    } else {
+        z.upper = 0.3 * leg
+        z.lower = 0.34 * leg
+        z.ankle = v2(0.0, 0.04).scale(s.size)
+        z.sole = 0.035 * s.size
+        z.bend = v2(along * 0.5, 1.0)
+        z.hip = v2(along * s.half + (if near { 0.04f32 } else { -0.04 }) * s.size, -0.03 * s.size)
+        z.rest = (along * 0.34 + (if near { 0.05f32 } else { -0.05 })) * leg
+    }
+    z
+}
+
+/// Share of the cycle that a foot spends on the ground, from how fast the body goes (0 slow, 1 flat out).
+pub fn duty_of(s: Species, speed: f32) -> f32 {
+    let fast = speed > (s.walk + s.run) * 0.5
+    let n = s.pairs * 2
+    if n == 2 { if fast { 0.36 } else { 0.62 } }
+    else if n == 4 { if fast { 0.36 } else if speed > s.walk * 1.15 { 0.5 } else { 0.73 } }
+    else if fast { 0.55 } else if speed > s.walk * 0.55 { 0.66 } else { 0.8 }
+}
+
+/// When leg `i` starts its swing, as a share of the cycle. Two legs: alternation. Four: walk, trot and gallop.
+/// More: a wave from the rear when slow, two alternating groups (tripod or tetrapod) when fast.
+pub fn offset_of(s: Species, i: u64, speed: f32) -> f32 {
+    let pair = (i / 2).to_u32()
+    let side = (i % 2).to_u32()
+    if s.pairs == 1 { return side.to_f32() * 0.5 }
+    if s.pairs == 2 {
+        // Pair 0 is the hind legs.
+        if speed > (s.walk + s.run) * 0.5 {
+            return if pair == 0 { side.to_f32() * 0.12 } else { 0.5 + side.to_f32() * 0.12 }
+        }
+        if speed > s.walk * 1.15 { return ((pair + side) % 2).to_f32() * 0.5 }
+        return side.to_f32() * 0.5 + pair.to_f32() * 0.25
+    }
+    if speed > s.walk * 0.55 { return ((pair + side) % 2).to_f32() * 0.5 }
+    side.to_f32() * 0.5 + pair.to_f32() / s.pairs.to_f32() * 0.5
+}

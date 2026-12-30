@@ -1,0 +1,161 @@
+/// An orbit camera with fixed views. It never shakes.
+namespace fire
+
+pub const FOV: f32 = 0.8
+
+@derive(Copy)
+pub struct Camera {
+    tx: f32
+    ty: f32
+    tz: f32
+    yaw: f32
+    pitch: f32
+    dist: f32
+    wx: f32
+    wy: f32
+    wz: f32
+    wyaw: f32
+    wpitch: f32
+    wdist: f32
+}
+
+pub fn Camera.new() -> Camera {
+    Camera { tx: 0.4, ty: 1.2, tz: 0.0, yaw: 0.25, pitch: 0.2, dist: 7.2, wx: 0.4, wy: 1.2, wz: 0.0, wyaw: 0.25, wpitch: 0.2, wdist: 7.2 }
+}
+
+/// 1 the clearing, 2 close to the flames, 3 the tower, 4 from above, 5 the materials.
+pub fn view(mut c: Camera, id: u32) {
+    let views: [f32; 30] = [
+        0.4, 1.2, 0.0, 0.25, 0.2, 7.2,
+        0.0, 0.9, 0.0, 0.5, 0.1, 2.9,
+        2.2, 1.7, -0.7, 0.9, 0.16, 5.2,
+        0.2, 0.3, 0.0, 0.0, 1.2, 8.5,
+        -1.2, 0.3, 1.2, -0.5, 0.45, 4.2,
+    ]
+    if id >= 1 && id <= 5 {
+        let o = (id - 1).to_u64() * 6
+        c.wx = views[o]
+        c.wy = views[o + 1]
+        c.wz = views[o + 2]
+        c.wyaw = views[o + 3] + std.f32.floor((c.yaw - views[o + 3]) / 6.2831853 + 0.5) * 6.2831853
+        c.wpitch = views[o + 4]
+        c.wdist = views[o + 5]
+    }
+}
+
+pub fn steer(mut c: Camera, yaw: f32, pitch: f32, zoom: f32, right: f32, forward: f32) {
+    c.wyaw += yaw
+    c.wpitch = clampf(c.wpitch + pitch, 0.02, 1.4)
+    c.wdist = clampf(c.wdist * zoom, 1.2, 22.0)
+    let s = std.f32.sin(c.wyaw)
+    let k = std.f32.cos(c.wyaw)
+    c.wx = clampf(c.wx + k * right - s * forward, -6.0, 6.0)
+    c.wz = clampf(c.wz - s * right - k * forward, -6.0, 6.0)
+}
+
+fn ease(from: f32, to: f32, rate: f32, dt: f32) -> f32 { from + (to - from) * (1.0 - std.f32.exp(-dt * rate)) }
+
+/// view-projection (16), eye, right, up, forward, tangents of the half angles, target.
+pub fn frame(mut c: Camera, aspect: f32, dt: f32, mut out: [f32]) {
+    if out.len() < 33 { return }
+    c.tx = ease(c.tx, c.wx, 6.0, dt)
+    c.ty = ease(c.ty, c.wy, 6.0, dt)
+    c.tz = ease(c.tz, c.wz, 6.0, dt)
+    c.yaw = ease(c.yaw, c.wyaw, 6.0, dt)
+    c.pitch = ease(c.pitch, c.wpitch, 6.0, dt)
+    c.dist = ease(c.dist, c.wdist, 6.0, dt)
+    let flat = std.f32.cos(c.pitch) * c.dist
+    let target = v3(c.tx, c.ty, c.tz)
+    let eye = v3(c.tx + std.f32.sin(c.yaw) * flat, hi(c.ty + std.f32.sin(c.pitch) * c.dist, 0.25), c.tz + std.f32.cos(c.yaw) * flat)
+    let forward = target.sub(eye).unit()
+    let right = forward.cross(v3(0.0, 1.0, 0.0)).unit()
+    let up = right.cross(forward)
+    let ty = std.f32.tan(FOV * 0.5) * (if aspect < 1.2 { std.f32.sqrt(1.2 / aspect) } else { 1.0 })
+    let tx = ty * aspect
+    let near: f32 = 0.1
+    let far: f32 = 200.0
+    let a = -(far + near) / (far - near)
+    let b = -2.0 * far * near / (far - near)
+    let rows: [f32; 16] = [
+        right.x / tx, right.y / tx, right.z / tx, -right.dot(eye) / tx,
+        up.x / ty, up.y / ty, up.z / ty, -up.dot(eye) / ty,
+        -forward.x * a, -forward.y * a, -forward.z * a, forward.dot(eye) * a + b,
+        forward.x, forward.y, forward.z, -forward.dot(eye),
+    ]
+    for r in 0..4 {
+        for k in 0..4 {
+            out[k * 4 + r] = rows[r * 4 + k]
+        }
+    }
+    let rest: [f32; 17] = [eye.x, eye.y, eye.z, right.x, right.y, right.z, up.x, up.y, up.z, forward.x, forward.y, forward.z, tx, ty, target.x, target.y, target.z]
+    for k in 0..17 {
+        out[16 + k] = rest[k]
+    }
+}
+
+/// Where the ray through screen point (sx, sy) meets a piece or the ground.
+pub fn pick(w: World, camera: [f32], sx: f32, sy: f32, mut out: [f32]) {
+    let eye = v3(camera[16], camera[17], camera[18])
+    let d = v3(camera[25], camera[26], camera[27]).add(v3(camera[19], camera[20], camera[21]).mul(sx * camera[28])).add(v3(camera[22], camera[23], camera[24]).mul(sy * camera[29])).unit()
+    let t: f32 = 0.3
+    while t < 40.0 {
+        let p = eye.add(d.mul(t))
+        if p.y <= 0.0 { break }
+        let found = false
+        if absf(p.x) < 4.5 && absf(p.z) < 4.5 && p.y < 4.0 {
+            for k in 0..w.pieces.len() {
+                let q = w.pieces[k]
+                if q.gone || q.mat == GRASS || absf(q.a.y - p.y) > 0.6 && absf(q.b.y - p.y) > 0.6 { continue }
+                if distance(q, p) < q.r + 0.02 {
+                    found = true
+                    break
+                }
+            }
+        }
+        if found { break }
+        t += 0.04 + t * 0.008
+    }
+    let p = eye.add(d.mul(t))
+    out[0] = p.x
+    out[1] = hi(p.y, 0.05)
+    out[2] = p.z
+}
+
+/// The 256 colours of a black body from 800 K to 2400 K, as linear RGB times their strength.
+///
+/// Planck's law (after Nguyen et al. 2002 and Pegoraro and Parker 2006) against three Gaussian fits of
+/// the CIE curves, then to linear sRGB.
+pub fn blackbody(mut out: [f32]) {
+    for k in 0..256 {
+        let temp = 800.0 + k.to_f32() / 255.0 * 1600.0
+        let x: f32 = 0.0
+        let y: f32 = 0.0
+        let z: f32 = 0.0
+        for i in 0..40 {
+            let nm = 385.0 + i.to_f32() * 10.0
+            let metres = nm * 0.000000001
+            let power = 1.0 / (metres * metres * metres * metres * metres * (std.f32.exp(0.0143877 / (metres * temp)) - 1.0)) * 0.00000000000000000000000000001
+            x += power * (bell(nm, 599.8, 37.9, 31.0) * 1.056 + bell(nm, 442.0, 16.0, 26.7) * 0.362 - bell(nm, 501.1, 20.4, 26.2) * 0.065)
+            y += power * (bell(nm, 568.8, 46.9, 40.5) * 0.821 + bell(nm, 530.9, 16.3, 31.1) * 0.286)
+            z += power * (bell(nm, 437.0, 11.8, 36.0) * 1.217 + bell(nm, 459.0, 26.0, 13.8) * 0.681)
+        }
+        let r = hi(3.2406 * x - 1.5372 * y - 0.4986 * z, 0.0)
+        let g = hi(-0.9689 * x + 1.8758 * y + 0.0415 * z, 0.0)
+        let b = hi(0.0557 * x - 0.2040 * y + 1.0570 * z, 0.0)
+        let top = hi(r, hi(g, b))
+        out[k * 4] = r / hi(top, 0.000001)
+        out[k * 4 + 1] = g / hi(top, 0.000001)
+        out[k * 4 + 2] = b / hi(top, 0.000001)
+        out[k * 4 + 3] = y
+    }
+    let full = hi(out[255 * 4 + 3], 0.000001)
+    for k in 0..256 {
+        out[k * 4 + 3] = out[k * 4 + 3] / full
+    }
+}
+
+fn bell(x: f32, mean: f32, below: f32, above: f32) -> f32 {
+    let s = if x < mean { below } else { above }
+    let t = (x - mean) / s
+    std.f32.exp(-0.5 * t * t)
+}

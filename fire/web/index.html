@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Acenda a fogueira, queime materiais diferentes e apague o fogo com água, espuma ou areia.">
+<title>A clareira em chamas</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --ink: oklch(96% 0.01 80); --glass: oklch(15% 0.02 260 / 0.78); --line: oklch(100% 0 0 / 0.14); --accent: oklch(80% 0.14 65); }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; background: #070a12; color: var(--ink); font: 0.875rem/1.4 system-ui, sans-serif; }
+  canvas { display: block; width: 100vw; height: 100dvh; touch-action: none; }
+  h1 { font-size: 1.0625rem; }
+  .card { position: fixed; background: var(--glass); border: 1px solid var(--line); border-radius: 0.7rem; }
+  #panel { top: 0.6rem; left: 0.6rem; width: min(19rem, 100vw - 1.2rem); padding: 0.6rem 0.75rem; max-height: calc(100dvh - 9rem); overflow: auto; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 0.1rem 0.6rem; margin-top: 0.35rem; font-variant-numeric: tabular-nums; }
+  dt { color: oklch(84% 0.02 260); }
+  dd { text-align: right; }
+  label { display: block; margin-top: 0.4rem; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+  summary { cursor: pointer; margin-top: 0.4rem; font-weight: 600; }
+  details p { display: flex; gap: 0.3rem; margin-top: 0.4rem; }
+  button { font: inherit; font-size: 0.75rem; color: inherit; background: oklch(28% 0.03 260); border: 1px solid var(--line); border-radius: 0.45rem; padding: 0.15rem 0.45rem; min-height: 1.5rem; cursor: pointer; }
+  button:hover { background: oklch(36% 0.05 260); }
+  button[aria-pressed="true"] { background: var(--accent); color: oklch(18% 0.03 260); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #bar { bottom: 0.4rem; left: 50%; translate: -50% 0; width: max-content; max-width: calc(100vw - 1rem); padding: 0.35rem; display: grid; gap: 0.25rem; justify-items: center; }
+  #bar nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.2rem; }
+  #things { max-width: 62rem; }
+  #line { font-size: 0.875rem; text-align: center; }
+  #hint { top: 0.6rem; right: 0.6rem; max-width: min(22rem, 100vw - 21rem); padding: 0.45rem 0.65rem; font-size: 0.8125rem; }
+  #loading { position: fixed; inset: 0; display: grid; place-content: center; background: radial-gradient(circle at 50% 70%, #3a1704, #070a12 60%); font-size: 1rem; z-index: 2; }
+  #reticle { position: fixed; top: 50%; left: 50%; width: 1.4rem; height: 1.4rem; translate: -50% -50%; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 2px #0008; pointer-events: none; }
+  #notice { top: 0.6rem; left: 50%; translate: -50% 0; padding: 0.5rem 0.9rem; }
+  .clean .card { display: none; }
+  @media (max-width: 40rem) {
+    #panel { width: 12rem; font-size: 0.6875rem; padding: 0.35rem 0.5rem; }
+    #panel .machine, #hint { display: none; }
+    #things { flex-wrap: nowrap; overflow-x: auto; justify-content: start; max-width: calc(100vw - 1.8rem); }
+    #things button { flex: none; }
+  }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="view" role="img" aria-label="Clareira ao anoitecer com uma fogueira, uma torre de madeira, árvores e um lago"></canvas>
+<section class="card" id="panel" aria-label="Painel do fogo">
+  <h1>A clareira em chamas</h1>
+  <dl>
+    <dt>Temperatura máxima</dt><dd id="temp">–</dd>
+    <dt>Queimado</dt><dd id="burnt">0%</dd>
+    <dt>Água usada</dt><dd id="water">0 L</dd>
+  </dl>
+  <label for="wind">Força do vento</label>
+  <input id="wind" type="range" min="0" max="100" value="15">
+  <label for="winddir">Direção do vento</label>
+  <input id="winddir" type="range" min="0" max="360" value="0">
+  <dl class="machine">
+    <dt>Quadros/s</dt><dd id="fps">–</dd>
+    <dt>Pior quadro (5 s)</dt><dd id="worst">–</dd>
+    <dt>Passo da física</dt><dd id="physics">–</dd>
+    <dt>Grade do gás</dt><dd id="cells">–</dd>
+    <dt>Cena</dt><dd id="count">–</dd>
+  </dl>
+  <details id="more">
+    <summary>Exigir mais</summary>
+    <label for="grid">Grade: <span id="grid-label"></span></label>
+    <input id="grid" type="range" min="0" step="1">
+    <label for="steps">Nitidez do fogo: <span id="steps-label"></span></label>
+    <input id="steps" type="range" min="0" step="1">
+    <label for="scale">Escala de desenho: <span id="scale-label"></span></label>
+    <input id="scale" type="range" min="0" step="1">
+    <p><button type="button" id="apply">Ligar o Extremo</button> <button type="button" id="leave" hidden>Voltar ao Ultra</button></p>
+  </details>
+</section>
+<p class="card" id="hint"></p>
+<div class="card" id="bar">
+  <p id="line" aria-live="polite"></p>
+  <nav id="things" aria-label="Materiais"></nav>
+  <nav aria-label="Ferramentas e ações">
+    <button type="button" data-do="tool" data-value="hose">Mangueira</button>
+    <button type="button" data-do="tool" data-value="torch">Tocha</button>
+    <button type="button" data-do="tool" data-value="bucket">Balde</button>
+    <button type="button" data-do="tool" data-value="foam">Espuma</button>
+    <button type="button" data-do="tool" data-value="sand">Areia</button>
+    <button type="button" data-do="tool" data-value="co2">CO₂</button>
+    <button type="button" data-do="view" data-value="1">Clareira</button>
+    <button type="button" data-do="view" data-value="2">De perto</button>
+    <button type="button" data-do="view" data-value="3">Torre</button>
+    <button type="button" data-do="view" data-value="4">De cima</button>
+    <button type="button" data-do="pause" id="pause" aria-pressed="false">Pausa</button>
+    <button type="button" data-do="reset">Recomeçar</button>
+    <button type="button" data-do="mute" id="mute">Som ligado</button>
+    <button type="button" data-do="quality" id="quality">Qualidade</button>
+  </nav>
+</div>
+<div id="reticle" hidden></div>
+<p class="card" id="notice" role="status" hidden>A placa de vídeo não aguentou o modo Extremo. Voltamos ao Ultra.</p>
+<p id="loading">Preparando a clareira…</p>
+<!--SCRIPT-->
+</body>
+</html>

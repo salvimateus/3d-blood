@@ -1,0 +1,176 @@
+/// The functions that JavaScript calls. JavaScript owns every buffer and lends it on each call.
+namespace fire
+
+/// Pieces, drops plus embers, sources, floats per source and per piece, ground cells, coarse grid.
+@export("fire_sizes")
+pub fn fire_sizes(mut out: [u32]) {
+    if out.len() < 10 { return }
+    out[0] = PIECES.to_u32()
+    out[1] = (DROPS + EMBERS).to_u32()
+    out[2] = SOURCES.to_u32()
+    out[3] = SOURCE.to_u32()
+    out[4] = DRAWN.to_u32()
+    out[5] = GROUND.to_u32()
+    out[6] = COARSE_X.to_u32()
+    out[7] = COARSE_Y.to_u32()
+    out[8] = MATERIALS
+    out[9] = MATERIAL_FLOATS.to_u32()
+}
+
+@export("fire_new")
+pub fn fire_new() -> u64 {
+    std.hot.box_new<World>(World.new())
+}
+
+/// One step of the world. Input: dt, tool (0 hose, 1 torch, 2 foam, 3 sand, 5 CO2), held, aim x y z,
+/// source x y z of the tool. Info: pieces, particles, sources, heat, steam rate, fuel left, fuel at
+/// the start, bang.
+@export("fire_step")
+pub fn fire_step(handle: u64, input: [f32], probe: [f32], coarse: [f32], mut drawn_out: [f32], mut particles_out: [f32], mut sources_out: [f32], mut probes_out: [f32], mut info: [f32]) {
+    let w = std.hot.box_take<World>(handle)
+    let dt = input[0]
+    let tool = input[1].to_u32()
+    let held = input[2] > 0.5
+    let aim = v3(input[3], input[4], input[5])
+    let from = v3(input[6], input[7], input[8])
+    if dt > 0.0 {
+        w.time += dt
+        if held && tool != 1 { spray(mut w, tool, from, aim, dt) }
+        if held && tool == 1 { scorch(mut w, aim, dt) }
+        smoulder(mut w, probe, dt)
+        pools(mut w, if held && tool == 1 { aim } else { v3(99.0, 9.0, 99.0) }, dt)
+        water(mut w, coarse, dt)
+        embers(mut w, coarse, dt)
+        info[2] = sources(mut w, aim, held && tool == 1, dt, mut sources_out).to_f32()
+    } else {
+        info[2] = 0.0
+    }
+    info[0] = drawn(w, mut drawn_out).to_f32()
+    info[1] = particles(w, mut particles_out).to_f32()
+    info[3] = w.heat_out
+    info[4] = w.steaming
+    info[5] = fuel_left(w)
+    info[6] = w.fuel_start
+    info[7] = w.boom
+    info[8] = probes(w, mut probes_out).to_f32()
+    std.hot.box_put<World>(handle, move w)
+}
+
+/// 0 place a thing of kind a at (b, c), 1 bucket from the hose hand to (a, b, c).
+@export("fire_command")
+pub fn fire_command(handle: u64, command: u32, a: f32, b: f32, c: f32, from: [f32]) {
+    let w = std.hot.box_take<World>(handle)
+    if command == 0 {
+        place(mut w, a.to_u32(), b, c)
+        w.fuel_start = hi(w.fuel_start, fuel_left(w))
+    } else if command == 1 {
+        bucket(mut w, v3(from[0], from[1], from[2]), v3(a, b, c))
+    }
+    std.hot.box_put<World>(handle, move w)
+}
+
+/// Camera: input is aspect, dt, yaw, pitch, zoom, right, forward, view (0 keeps).
+@export("fire_camera")
+pub fn fire_camera(handle: u64, input: [f32], mut out: [f32]) {
+    let w = std.hot.box_take<World>(handle)
+    if input[7] > 0.0 { view(mut w.cam, input[7].to_u32()) }
+    steer(mut w.cam, input[2], input[3], input[4], input[5], input[6])
+    frame(mut w.cam, input[0], input[1], mut out)
+    std.hot.box_put<World>(handle, move w)
+}
+
+@export("fire_pick")
+pub fn fire_pick(handle: u64, camera: [f32], sx: f32, sy: f32, mut out: [f32]) {
+    let w = std.hot.box_take<World>(handle)
+    pick(w, camera, sx, sy, mut out)
+    std.hot.box_put<World>(handle, move w)
+}
+
+@export("fire_ground")
+pub fn fire_ground(handle: u64, mut out: [u8]) {
+    let w = std.hot.box_take<World>(handle)
+    ground_map(w, mut out)
+    std.hot.box_put<World>(handle, move w)
+}
+
+@export("fire_ledger")
+pub fn fire_ledger(handle: u64, mut out: [f64]) {
+    let w = std.hot.box_take<World>(handle)
+    ledger(w, mut out)
+    std.hot.box_put<World>(handle, move w)
+}
+
+@export("fire_tables")
+pub fn fire_tables(mut materials: [f32], mut colours: [f32]) {
+    write_materials(mut materials)
+    if colours.len() >= 1024 { blackbody(mut colours) }
+}
+
+/// Test helper: per piece of one material, its temperature and water. Returns how many.
+@export("fire_look")
+pub fn fire_look(handle: u64, mat: u32, mut out: [f32]) -> u32 {
+    let w = std.hot.box_take<World>(handle)
+    let n: u64 = 0
+    for k in 0..w.pieces.len() {
+        let p = w.pieces[k]
+        if p.mat != mat || n * 4 + 4 > out.len() { continue }
+        out[n * 4] = p.temp
+        out[n * 4 + 1] = p.water
+        out[n * 4 + 2] = p.volatile
+        out[n * 4 + 3] = if p.gone { 1.0 } else { 0.0 }
+        n += 1
+    }
+    std.hot.box_put<World>(handle, move w)
+    n.to_u32()
+}
+
+@export("fire_mesh")
+pub fn fire_mesh(id: u32, mut counts: [u32]) -> u64 {
+    let m = build_mesh(id)
+    counts[0] = m.verts.len().to_u32()
+    counts[1] = m.indices.len().to_u32()
+    std.hot.box_new<Mesh>(move m)
+}
+
+/// Copies the mesh out and frees it.
+@export("fire_mesh_take")
+pub fn fire_mesh_take(handle: u64, mut verts: [f32], mut indices: [u32]) {
+    let m = std.hot.box_take<Mesh>(handle)
+    for k in 0..std.num.min(verts.len(), m.verts.len()) {
+        verts[k] = m.verts[k]
+    }
+    for k in 0..std.num.min(indices.len(), m.indices.len()) {
+        indices[k] = m.indices[k]
+    }
+}
+
+/// Anchor: the compiler only keeps in the .wasm what the root can reach.
+@export("fire_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let ints: [u32; 16] = [0; 16]
+        let a: [f32; 64] = [0.0; 64]
+        let b: [f32; 64] = [0.0; 64]
+        let c: [f32; 64] = [0.0; 64]
+        let d: [f32; 64] = [0.0; 64]
+        let e: [f32; 64] = [0.0; 64]
+        let f: [f32; 64] = [0.0; 64]
+        let g: [f32; 64] = [0.0; 64]
+        let bytes: [u8; 64] = [0; 64]
+        let wide: [f64; 16] = [0.0; 16]
+        fire_sizes(mut ints)
+        let h = fire_new()
+        let report: [f32; 64] = [0.0; 64]
+        fire_step(h, a, b, c, mut d, mut e, mut f, mut g, mut report)
+        fire_command(h, 0, 1.0, 1.0, 1.0, a)
+        fire_camera(h, a, mut b)
+        fire_pick(h, a, 0.0, 0.0, mut b)
+        fire_ground(h, mut bytes)
+        fire_ledger(h, mut wide)
+        fire_tables(mut a, mut b)
+        let mesh = fire_mesh(0, mut ints)
+        fire_mesh_take(mesh, mut c, mut ints)
+        return fire_look(h, 0, mut a)
+    }
+    0
+}

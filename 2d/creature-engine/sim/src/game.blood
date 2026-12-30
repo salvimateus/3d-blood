@@ -1,0 +1,379 @@
+/// The playable character on a level. Today it plays the reference clips, and with the motors off the physics takes
+/// the body; a policy later replaces only the reference player.
+///
+/// The physics always sees a body that looks along +x: facing left mirrors the world, never the body.
+namespace creature
+
+const BALLS: u64 = 14
+const BALL_RADIUS: f32 = 0.13
+const BALL_MASS: f32 = 0.8
+/// Seconds that a change of side takes on screen.
+const TURN_SECONDS: f32 = 0.28
+
+/// Input of one step: move (-1, 0, 1), run, action (clip index, 0 none), action held, motors off, mouse x and z,
+/// grab, throw, throw from x and z, restart.
+pub const INPUTS: u64 = 13
+
+struct Ball2 {
+    x: f32
+    z: f32
+    vx: f32
+    vz: f32
+    spin: f32
+    angle: f32
+    age: f32
+    alive: bool
+}
+
+pub struct Game2 {
+    body: Vec<f32>
+    clips: Vec<f32>
+    frames: Vec<f32>
+    /// The ground line in the world, and its mirror for a body that looks left.
+    ground: Vec<f32>
+    mirrored: Vec<f32>
+    work: Work
+    /// The body in its own frame.
+    q: Vec<f32>
+    v: Vec<f32>
+    /// The pose that was on screen when the motors came back, faded out.
+    from: Vec<f32>
+    blend: f32
+    clip: u64
+    time: f32
+    facing: f32
+    turning: f32
+    base: f32
+    x: f32
+    limp: bool
+    /// The grabbed link and the point of it, in its frame.
+    grabbed: i32
+    grab_x: f32
+    grab_z: f32
+    last_x: f32
+    last_z: f32
+    balls: Vec<Ball2>
+    next: u64
+    camera: f32
+    /// Sounds of the last step: step, impact, bounce, whoosh.
+    events: [f32; 4]
+    feet_down: u32
+}
+
+fn mirror(line: [f32]) -> Vec<f32> {
+    let n = line.len() / 2
+    let out: Vec<f32> = Vec.filled(n * 2, 0.0)
+    for i in 0..n {
+        out[i * 2] = 0.0 - line[(n - 1 - i) * 2]
+        out[i * 2 + 1] = line[(n - 1 - i) * 2 + 1]
+    }
+    out
+}
+
+pub fn Game2.new(body: [f32], clips: [f32], frames: [f32], ground: [f32]) -> Game2 {
+    let nq = link_count(body) + 2
+    let balls: Vec<Ball2> = Vec.filled(BALLS, Ball2 { x: 0.0, z: 0.0, vx: 0.0, vz: 0.0, spin: 0.0, angle: 0.0, age: 0.0, alive: false })
+    let g = Game2 {
+        body: body.to_vec(), clips: clips.to_vec(), frames: frames.to_vec(), ground: ground.to_vec(), mirrored: mirror(ground),
+        work: Work.new(), q: Vec.filled(nq, 0.0), v: Vec.filled(nq, 0.0), from: Vec.filled(nq, 0.0), blend: 0.0, clip: 0, time: 0.0,
+        facing: 1.0, turning: 0.0, base: 0.0, x: 0.0, limp: false, grabbed: -1, grab_x: 0.0, grab_z: 0.0, last_x: 0.0, last_z: 0.0,
+        balls: move balls, next: 0, camera: 0.0, events: [0.0; 4], feet_down: 0
+    }
+    g.restart()
+    g
+}
+
+pub fn Game2.restart(mut g: Game2) {
+    g.clip = 0
+    g.time = 0.0
+    g.facing = 1.0
+    g.turning = 0.0
+    g.limp = false
+    g.blend = 0.0
+    g.x = 0.0
+    g.base = ground_height(g.ground, 0.0)
+    g.grabbed = -1
+    g.camera = 0.6
+    for i in 0..BALLS { g.balls[i] = Ball2 { x: 0.0, z: 0.0, vx: 0.0, vz: 0.0, spin: 0.0, angle: 0.0, age: 0.0, alive: false } }
+    g.pose()
+}
+
+/// The pose of the reference player: the clip on the ground line, in the body frame.
+fn Game2.pose(mut g: Game2) {
+    let q: [f32; 32] = [0.0; 32]
+    let v: [f32; 32] = [0.0; 32]
+    sample(g.body, g.clips, g.frames, g.clip, g.time, mut q, mut v)
+    for d in 0..g.q.len() {
+        g.q[d] = q[d]
+        g.v[d] = 0.0
+    }
+    // Gaits travel by their speed in the game; a skill travels as its clip does, from where it began.
+    let travelled = if clip_flags(g.clips, g.clip) & F_SKILL != 0 { g.q[0] } else { 0.0 }
+    g.q[0] = g.facing * g.x + travelled
+    // The clip was made for a flat floor: the feet go to the ground under them.
+    if g.facing > 0.0 {
+        let _ = g.work.fit_to_ground(g.body, mut g.q, g.ground)
+    } else {
+        let _ = g.work.fit_to_ground(g.body, mut g.q, g.mirrored)
+    }
+}
+
+fn Game2.act(mut g: Game2, input: [f32]) {
+    let move_to = input[0]
+    let action = input[2].to_u64()
+    let flags = clip_flags(g.clips, g.clip)
+    let busy = flags & F_SKILL != 0 && g.time < (g.clips[g.clip * CLIP + 1] - 1.0) / g.clips[g.clip * CLIP + 2]
+    if !busy {
+        if move_to != 0.0 && move_to != g.facing {
+            // A change of side is a short turn, not a mirror at once.
+            g.facing = move_to
+            g.turning = TURN_SECONDS
+            g.events[3] = 0.5
+        }
+        let want: u64 = if action > 0 && action < g.clips.len() / CLIP {
+            action
+        } else if move_to != 0.0 {
+            gait_for(g.clips, if input[1] > 0.5 { 100.0 } else { 1.2 })
+        } else {
+            0
+        }
+        if want != g.clip {
+            g.clip = want
+            g.time = 0.0
+            if clip_flags(g.clips, want) & F_SKILL != 0 { g.events[3] = 0.8 }
+        }
+    }
+    let length = (g.clips[g.clip * CLIP + 1] - 1.0) / g.clips[g.clip * CLIP + 2]
+    let held = clip_flags(g.clips, g.clip) & F_HOLD != 0 && input[3] > 0.5 && g.time >= length * 0.5
+    if !held { g.time += CONTROL_DT }
+    if clip_flags(g.clips, g.clip) & F_GAIT == 0 && g.time >= length {
+        // The character stays where the skill took it.
+        g.pose()
+        g.x = g.facing * g.q[0]
+        g.clip = 0
+        g.time = 0.0
+    }
+    let speed = g.clips[g.clip * CLIP + 5]
+    if speed > 0.0 {
+        let next = g.x + g.facing * speed * CONTROL_DT
+        // A wall higher than a step stops the walk.
+        let ahead = ground_height(g.ground, next + g.facing * 0.25)
+        if ahead - g.base < 0.3 && ahead - g.base > -0.6 && std.f32.abs(next) < 19.0 { g.x = next }
+    }
+    let under = ground_height(g.ground, g.x)
+    g.base += (under - g.base) * 0.25
+    g.pose()
+}
+
+/// One link point of the body frame, in the world.
+fn Game2.to_world(g: Game2, x: f32) -> f32 { g.facing * x }
+
+/// Balls fall, bounce on the ground, and push the links that they meet.
+fn Game2.balls_substep(mut g: Game2) {
+    let n = link_count(g.body)
+    g.work.forward(g.body, g.q[0..g.q.len()], g.v[0..g.v.len()])
+    for i in 0..BALLS {
+        let ball = g.balls[i]
+        if !ball.alive { continue }
+        ball.vz -= GRAVITY * DT
+        for l in 0..n {
+            let at = l * LINK
+            let radius = g.body[at + L_RADIUS]
+            let (ax, az) = g.work.point(l, g.body[at + L_AX], g.body[at + L_AZ])
+            let (bx, bz) = g.work.point(l, g.body[at + L_BX], g.body[at + L_BZ])
+            let px = g.facing * ball.x
+            let ex = bx - ax
+            let ez = bz - az
+            let long = ex * ex + ez * ez
+            let t = if long > 0.000001 { clampf(((px - ax) * ex + (ball.z - az) * ez) / long, 0.0, 1.0) } else { 0.0 }
+            let cx = ax + ex * t
+            let cz = az + ez * t
+            let dx = px - cx
+            let dz = ball.z - cz
+            let d = std.f32.sqrt(dx * dx + dz * dz)
+            let depth = BALL_RADIUS + radius - d
+            if depth <= 0.0 || d < 0.0001 { continue }
+            let nx = dx / d
+            let nz = dz / d
+            let closing = 0.0 - (g.facing * ball.vx * nx + ball.vz * nz)
+            let force = std.f32.max(9000.0 * depth + 60.0 * closing, 0.0)
+            ball.vx += g.facing * nx * force / BALL_MASS * DT
+            ball.vz += nz * force / BALL_MASS * DT
+            if g.limp { g.work.push(l, cx, cz, 0.0 - nx * force, 0.0 - nz * force) }
+            if closing > 1.5 { g.events[1] = std.f32.max(g.events[1], std.f32.min(closing / 9.0, 1.0)) }
+        }
+        ball.x += ball.vx * DT
+        ball.z += ball.vz * DT
+        let (distance, nx, nz) = ground_contact(g.ground, ball.x, ball.z, BALL_RADIUS)
+        if distance < BALL_RADIUS {
+            let into = ball.vx * nx + ball.vz * nz
+            ball.x += nx * (BALL_RADIUS - distance)
+            ball.z += nz * (BALL_RADIUS - distance)
+            if into < 0.0 {
+                ball.vx -= nx * into * 1.6
+                ball.vz -= nz * into * 1.6
+                if into < -1.0 { g.events[2] = std.f32.max(g.events[2], std.f32.min((0.0 - into) / 8.0, 1.0)) }
+            }
+            ball.spin = (ball.vx * nz - ball.vz * nx) / BALL_RADIUS
+            ball.vx *= 0.998
+        }
+        ball.angle -= ball.spin * DT
+        ball.age += DT
+        if ball.age > 12.0 { ball.alive = false }
+        g.balls[i] = ball
+    }
+}
+
+/// The nearest link to a world point, for a grab.
+fn Game2.grab(mut g: Game2, x: f32, z: f32) {
+    g.work.forward(g.body, g.q[0..g.q.len()], g.v[0..g.v.len()])
+    let px = g.facing * x
+    let best: f32 = 0.35 * 0.35
+    g.grabbed = -1
+    for l in 0..link_count(g.body) {
+        let at = l * LINK
+        for end in 0..3u64 {
+            let t = end.to_f32() * 0.5
+            let lx = g.body[at + L_AX] * (1.0 - t) + g.body[at + L_BX] * t
+            let lz = g.body[at + L_AZ] * (1.0 - t) + g.body[at + L_BZ] * t
+            let (wx, wz) = g.work.point(l, lx, lz)
+            let d = (wx - px) * (wx - px) + (wz - z) * (wz - z)
+            if d < best {
+                best = d
+                g.grabbed = l.to_u32().to_i32()
+                g.grab_x = lx
+                g.grab_z = lz
+                g.last_x = wx
+                g.last_z = wz
+            }
+        }
+    }
+}
+
+pub fn Game2.step(mut g: Game2, input: [f32]) {
+    for i in 0..4u64 { g.events[i] = 0.0 }
+    if input[12] > 0.5 { g.restart() }
+    let off = input[4] > 0.5
+    let grabbing = input[7] > 0.5
+    // A grab takes the body from the motors, and they come back on their own button.
+    if (off || grabbing) && !g.limp {
+        g.limp = true
+        if grabbing { g.grab(input[5], input[6]) }
+    } else if !off && !grabbing && g.limp {
+        g.limp = false
+        g.grabbed = -1
+        for d in 0..g.q.len() { g.from[d] = g.q[d] }
+        g.blend = 1.0
+        g.x = g.to_world(g.q[0])
+        g.base = ground_height(g.ground, g.x)
+        g.clip = 0
+        g.time = 0.0
+    }
+    if input[8] > 0.5 {
+        let i = g.next % BALLS
+        g.next += 1
+        let root = g.to_world(g.q[0])
+        let dx = root - input[9]
+        let dz = g.q[1] + 0.3 - input[10]
+        let flight = clampf(std.f32.sqrt(dx * dx + dz * dz) / 7.0, 0.25, 0.9)
+        g.balls[i] = Ball2 { x: input[9], z: input[10], vx: dx / flight, vz: dz / flight + 0.5 * GRAVITY * flight, spin: 0.0,
+            angle: 0.0, age: 0.0, alive: true }
+        g.events[3] = 1.0
+    }
+    if g.limp {
+        if grabbing && g.grabbed < 0 { g.grab(input[5], input[6]) }
+        if !grabbing { g.grabbed = -1 }
+        let none: [f32; 3] = [0.0; 3]
+        let target: [f32; 32] = [0.0; 32]
+        let facing = g.facing
+        for _ in 0..SUBSTEPS {
+            g.work.clear_pushes()
+            g.balls_substep()
+            if g.grabbed >= 0 {
+                let l = g.grabbed.to_u32().to_u64()
+                g.work.forward(g.body, g.q[0..g.q.len()], g.v[0..g.v.len()])
+                let (wx, wz) = g.work.point(l, g.grab_x, g.grab_z)
+                let vx = (wx - g.last_x) / DT
+                let vz = (wz - g.last_z) / DT
+                g.last_x = wx
+                g.last_z = wz
+                let fx = clampf((facing * input[5] - wx) * 2500.0 - vx * 90.0, -900.0, 900.0)
+                let fz = clampf((input[6] - wz) * 2500.0 - vz * 90.0, -900.0, 900.0)
+                g.work.push(l, wx, wz, fx, fz)
+            }
+            if facing > 0.0 {
+                g.work.substep(g.body, mut g.q, mut g.v, target, 0.0, g.ground, none[0..0])
+            } else {
+                g.work.substep(g.body, mut g.q, mut g.v, target, 0.0, g.mirrored, none[0..0])
+            }
+        }
+        let fastest: f32 = 0.0
+        for d in 0..g.v.len() { fastest = std.f32.max(fastest, std.f32.abs(g.v[d])) }
+        if !(fastest < 200.0) || !(std.f32.abs(g.q[1]) < 30.0) { g.restart() }
+    } else {
+        g.work.clear_pushes()
+        g.act(input)
+        for _ in 0..SUBSTEPS { g.balls_substep() }
+        let down: u32 = if g.clips[g.clip * CLIP + 5] > 0.0 { (std.f32.floor(g.time / ((g.clips[g.clip * CLIP + 1] - 1.0) / g.clips[g.clip * CLIP + 2]) * 2.0)).to_u64().to_u32() } else { g.feet_down }
+        if down != g.feet_down { g.events[0] = 0.6 }
+        g.feet_down = down
+    }
+    if g.turning > 0.0 { g.turning -= CONTROL_DT }
+    if g.blend > 0.0 { g.blend -= CONTROL_DT * 3.0 }
+    let target = g.to_world(g.q[0]) + g.facing * 0.6
+    g.camera += (target - g.camera) * 0.06
+}
+
+/// Header of the view: camera x, facing, turn (1 at its start to 0), limp, ground height under the body, events x4,
+/// link count, ball count, clip, time. Then 3 numbers for each link (x, z, angle in the body frame, x in the world),
+/// and 4 for each ball (x, z, angle, alpha).
+pub fn Game2.view(mut g: Game2, mut out: [f32]) {
+    let n = link_count(g.body)
+    if out.len() < 16 + n * 3 + BALLS * 4 { return }
+    let pose: [f32; 32] = [0.0; 32]
+    for d in 0..g.q.len() { pose[d] = g.q[d] }
+    if g.blend > 0.0 {
+        let u = clampf(g.blend, 0.0, 1.0)
+        for d in 1..g.q.len() { pose[d] = g.q[d] * (1.0 - u) + g.from[d] * u }
+    }
+    g.work.forward(g.body, pose[0..g.q.len()], g.v[0..g.v.len()])
+    out[0] = g.camera
+    out[1] = g.facing
+    out[2] = std.f32.max(g.turning / TURN_SECONDS, 0.0)
+    out[3] = if g.limp { 1.0 } else { 0.0 }
+    out[4] = ground_height(g.ground, g.to_world(g.q[0]))
+    for i in 0..4u64 { out[5 + i] = g.events[i] }
+    out[9] = n.to_f32()
+    out[10] = BALLS.to_f32()
+    out[11] = g.clip.to_f32()
+    out[12] = g.time
+    out[13] = g.to_world(g.q[0])
+    for i in 0..n {
+        let at = 16 + i * 3
+        out[at] = g.to_world(g.work.ox[i])
+        out[at + 1] = g.work.oz[i]
+        out[at + 2] = g.work.angle_of(i)
+    }
+    for i in 0..BALLS {
+        let at = 16 + n * 3 + i * 4
+        let ball = g.balls[i]
+        out[at] = ball.x
+        out[at + 1] = ball.z
+        out[at + 2] = ball.angle
+        out[at + 3] = if ball.alive { clampf(12.0 - ball.age, 0.0, 1.0) } else { 0.0 }
+    }
+}
+
+@export("cr_game_new")
+pub fn cr_game_new(body: [f32], clips: [f32], frames: [f32], ground: [f32]) -> u64 {
+    std.hot.box_new(Game2.new(body, clips, frames, ground))
+}
+
+@export("cr_game_step")
+pub fn cr_game_step(handle: u64, input: [f32], mut out: [f32]) {
+    if input.len() < INPUTS { return }
+    let g = std.hot.box_take<Game2>(handle)
+    g.step(input)
+    g.view(mut out)
+    std.hot.box_put(handle, move g)
+}

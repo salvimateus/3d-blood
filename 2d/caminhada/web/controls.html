@@ -1,0 +1,18 @@
+<div id="who">
+  <button type="button" data-btn="UP" data-kind="0">Viajante</button>
+  <button type="button" data-btn="RIGHT" data-kind="1">Lobo</button>
+  <button type="button" data-btn="DOWN" data-kind="2">Aranha</button>
+  <button type="button" data-btn="LEFT" data-kind="3">Besouro</button>
+  <button type="button" data-btn="BACK" aria-pressed="false">Ver por dentro</button>
+  <button type="button" data-btn="Y" aria-label="Recomeçar">↺</button>
+</div>
+<div id="editor" class="panel">
+  <button type="button" aria-expanded="false">Editor de criatura</button>
+  <label>Pares de pernas <input type="range" min="1" max="4" step="1" value="1"><b>1</b></label>
+  <label>Comprimento das pernas <input type="range" min="0.6" max="1.6" step="0.05" value="1"><b>1</b></label>
+  <label>Tamanho do corpo <input type="range" min="0.7" max="1.5" step="0.05" value="1"><b>1</b></label>
+  <label>Velocidade <input type="range" min="0.5" max="2" step="0.05" value="1"><b>1</b></label>
+</div>
+<div class="touch left"><button type="button" data-axis="lx:-1">◀</button><button type="button" data-axis="lx:1">▶</button><button type="button" data-axis="ly:1">▲</button><button type="button" data-axis="ly:-1">▼</button></div>
+<div class="touch right"><button type="button" data-btn="A">Pular</button><button type="button" data-btn="B">Bloco</button><button type="button" data-btn="RB">Cavar</button><button type="button" data-btn="LB">Fio</button></div>
+<div id="won" class="panel" hidden>Você atravessou a ravina!</div>

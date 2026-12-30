@@ -1,0 +1,252 @@
+/// Every body as data: the spine, the legs, the masses and the shapes of the skin. One engine walks them all.
+/// Local axes: x forward, y up, z right.
+namespace walk
+
+pub const RANGER: u32 = 0
+pub const GOAT: u32 = 1
+pub const SPIDER: u32 = 2
+pub const BEETLE: u32 = 3
+pub const STRIDER: u32 = 4
+pub const SPECIES: u32 = 5
+
+pub const LOOK_METAL: u32 = 0
+pub const LOOK_PAINT: u32 = 1
+pub const LOOK_GLOW: u32 = 2
+pub const LOOK_FUR: u32 = 3
+pub const LOOK_HORN: u32 = 4
+pub const LOOK_HAIRY: u32 = 5
+pub const LOOK_EYE: u32 = 6
+pub const LOOK_SHELL: u32 = 7
+pub const LOOK_BARK: u32 = 8
+pub const LOOK_RUBBER: u32 = 9
+
+/// A tapered capsule, maybe flattened sideways, that is part of a skin.
+@derive(Copy)
+pub struct Blob {
+    a: V3 = V3 {}
+    b: V3 = V3 {}
+    ra: f32 = 0.1
+    rb: f32 = 0.1
+    color: V3 = V3 {}
+    /// Width of the soft join with the others.
+    blend: f32 = 0.06
+    /// Width over height of the cross section.
+    wide: f32 = 1.0
+}
+
+pub struct Species {
+    /// Height of the body above the feet.
+    height: f32 = 1.0
+    mass: f32 = 50.0
+    pairs: u32 = 2
+    climber: bool = false
+    look: u32 = 0
+    leg_look: u32 = 0
+    color: V3 = V3 {}
+    leg_color: V3 = V3 {}
+    /// Spine from the rear to the neck, as points from the body centre.
+    spine: [V3; 5] = [V3 {}; 5]
+    /// Where the front and the rear pair of legs attach, and how far the hips are from the middle.
+    front: f32 = 0.3
+    rear: f32 = -0.3
+    hip_side: f32 = 0.15
+    hip_drop: f32 = 0.0
+    /// Where a foot rests: sideways from the hip, and forward for the front and the rear pair.
+    stance_side: f32 = 0.02
+    stance_front: f32 = 0.0
+    stance_rear: f32 = 0.0
+    /// Lengths: a fixed stub at the hip, the two bones that solve, and a fixed end.
+    stub: f32 = 0.0
+    upper: f32 = 0.4
+    lower: f32 = 0.4
+    end: f32 = 0.0
+    /// Direction of the end bone, from the foot to the ankle: (forward, up, outward).
+    end_front: V3 = v3(0.0, 1.0, 0.0)
+    end_rear: V3 = v3(0.0, 1.0, 0.0)
+    /// Where the knee points: (forward, up, outward).
+    knee_front: V3 = v3(1.0, 0.0, 0.0)
+    knee_rear: V3 = v3(1.0, 0.0, 0.0)
+    /// Radius at the hip, the knee, the ankle and the foot.
+    thick: [f32; 4] = [0.1, 0.07, 0.05, 0.04]
+    /// 0 is a boot, 1 a hoof, 2 a claw, 3 a flat pad.
+    foot: u32 = 0
+    walk: f32 = 1.2
+    top: f32 = 3.0
+    turn: f32 = 2.5
+    lift: f32 = 0.12
+    /// Radius of the body against the ground.
+    girth: f32 = 0.2
+    tail: u64 = 0
+    fur: f32 = 0.0
+}
+
+pub fn rgb(hex: u32) -> V3 {
+    let c = v3(((hex >> 16) & 255).to_f32() / 255.0, ((hex >> 8) & 255).to_f32() / 255.0, (hex & 255).to_f32() / 255.0)
+    c.mul(c)
+}
+
+pub fn species(kind: u32) -> Species {
+    if kind == RANGER {
+        return Species {
+            height: 0.95, mass: 85.0, pairs: 1, look: LOOK_PAINT, leg_look: LOOK_PAINT, color: rgb(0xe8862d), leg_color: rgb(0xd8d2c4),
+            spine: [v3(0.0, -0.02, 0.0), v3(0.0, 0.14, 0.0), v3(0.01, 0.34, 0.0), v3(0.01, 0.52, 0.0), v3(0.02, 0.64, 0.0)],
+            front: 0.0, rear: 0.0, hip_side: 0.13, hip_drop: 0.03, stance_side: 0.02, stance_front: 0.02, stance_rear: 0.02,
+            upper: 0.47, lower: 0.47, end: 0.09, end_front: v3(-0.25, 1.0, 0.0), end_rear: v3(-0.25, 1.0, 0.0),
+            knee_front: v3(1.0, 0.0, 0.12), knee_rear: v3(1.0, 0.0, 0.12), thick: [0.095, 0.07, 0.062, 0.05], foot: 0,
+            walk: 1.3, top: 3.6, turn: 2.8, lift: 0.13, girth: 0.22
+        }
+    }
+    if kind == GOAT {
+        return Species {
+            height: 0.74, mass: 55.0, pairs: 2, look: LOOK_FUR, leg_look: LOOK_FUR, color: rgb(0x8d6a4a), leg_color: rgb(0x6e5038),
+            spine: [v3(-0.5, 0.07, 0.0), v3(-0.3, 0.05, 0.0), v3(0.02, 0.0, 0.0), v3(0.32, 0.08, 0.0), v3(0.56, 0.36, 0.0)],
+            front: 0.3, rear: -0.36, hip_side: 0.15, hip_drop: -0.04, stance_side: 0.02, stance_front: 0.03, stance_rear: -0.02,
+            upper: 0.34, lower: 0.34, end: 0.24, end_front: v3(0.05, 1.0, 0.0), end_rear: v3(-0.42, 1.0, 0.0),
+            knee_front: v3(-1.0, 0.0, 0.05), knee_rear: v3(1.0, 0.0, 0.05), thick: [0.13, 0.062, 0.035, 0.04], foot: 1,
+            walk: 1.0, top: 4.8, turn: 2.6, lift: 0.14, girth: 0.25, tail: 3, fur: 0.035
+        }
+    }
+    if kind == SPIDER {
+        return Species {
+            height: 0.27, mass: 9.0, pairs: 4, climber: true, look: LOOK_HAIRY, leg_look: LOOK_HAIRY, color: rgb(0x2b1d18), leg_color: rgb(0x1d1411),
+            spine: [v3(-0.8, 0.19, 0.0), v3(-0.52, 0.2, 0.0), v3(-0.2, 0.02, 0.0), v3(0.02, 0.03, 0.0), v3(0.24, 0.0, 0.0)],
+            front: 0.15, rear: -0.13, hip_side: 0.1, hip_drop: 0.03, stance_side: 0.88, stance_front: 0.86, stance_rear: -0.9,
+            stub: 0.14, upper: 0.66, lower: 0.72, end: 0.42, end_front: v3(0.0, 1.0, -0.36), end_rear: v3(0.0, 1.0, -0.36),
+            knee_front: v3(0.0, 1.0, 0.12), knee_rear: v3(0.0, 1.0, 0.12), thick: [0.052, 0.038, 0.025, 0.01], foot: 2,
+            walk: 0.9, top: 3.2, turn: 3.2, lift: 0.2, girth: 0.15, fur: 0.03
+        }
+    }
+    if kind == BEETLE {
+        return Species {
+            height: 0.2, mass: 3.0, pairs: 3, climber: true, look: LOOK_SHELL, leg_look: LOOK_SHELL, color: rgb(0x1d6a55), leg_color: rgb(0x12261f),
+            spine: [v3(-0.3, 0.02, 0.0), v3(-0.16, 0.05, 0.0), v3(0.02, 0.05, 0.0), v3(0.18, 0.02, 0.0), v3(0.3, -0.01, 0.0)],
+            front: 0.14, rear: -0.12, hip_side: 0.1, hip_drop: 0.05, stance_side: 0.24, stance_front: 0.2, stance_rear: -0.22,
+            stub: 0.05, upper: 0.17, lower: 0.19, end: 0.11, end_front: v3(0.0, 1.0, -0.5), end_rear: v3(0.0, 1.0, -0.5),
+            knee_front: v3(0.0, 1.0, 0.25), knee_rear: v3(0.0, 1.0, 0.25), thick: [0.038, 0.028, 0.019, 0.012], foot: 2,
+            walk: 0.6, top: 2.0, turn: 3.5, lift: 0.07, girth: 0.14
+        }
+    }
+    Species {
+        height: 1.95, mass: 110.0, pairs: 2, look: LOOK_BARK, leg_look: LOOK_BARK, color: rgb(0x6f7d74), leg_color: rgb(0x4d5a56),
+        spine: [v3(-0.42, 0.02, 0.0), v3(-0.2, 0.1, 0.0), v3(0.12, 0.12, 0.0), v3(0.42, 0.42, 0.0), v3(0.52, 0.95, 0.0)],
+        front: 0.2, rear: -0.28, hip_side: 0.17, hip_drop: 0.02, stance_side: 0.34, stance_front: 0.22, stance_rear: -0.2,
+        upper: 0.92, lower: 1.05, end: 0.4, end_front: v3(-0.1, 1.0, 0.0), end_rear: v3(-0.28, 1.0, 0.0),
+        knee_front: v3(1.0, 0.2, 0.35), knee_rear: v3(-1.0, 0.2, 0.35), thick: [0.11, 0.075, 0.045, 0.028], foot: 3,
+        walk: 1.4, top: 4.2, turn: 1.8, lift: 0.34, girth: 0.26, tail: 5
+    }
+}
+
+fn blob(a: V3, b: V3, ra: f32, rb: f32, color: V3, blend: f32) -> Blob { Blob { a, b, ra, rb, color, blend } }
+
+fn oval(a: V3, b: V3, ra: f32, rb: f32, color: V3, blend: f32, wide: f32) -> Blob { Blob { a, b, ra, rb, color, blend, wide } }
+
+/// Shapes of the trunk, in the rest pose, around the spine.
+pub fn torso_blobs(kind: u32) -> Vec<Blob> {
+    let s = species(kind)
+    let p = s.spine
+    let out: Vec<Blob> = []
+    if kind == RANGER {
+        let shell = rgb(0xe8862d)
+        let dark = rgb(0x2d3440)
+        let cream = rgb(0xded6c6)
+        out.push(oval(v3(0.0, -0.05, -0.07), v3(0.0, -0.05, 0.07), 0.12, 0.12, dark, 0.04, 1.0))
+        out.push(oval(v3(0.0, 0.03, 0.0), v3(0.0, 0.2, 0.0), 0.095, 0.095, dark, 0.03, 1.15))
+        out.push(oval(v3(0.0, 0.25, 0.0), v3(0.02, 0.42, 0.0), 0.135, 0.185, shell, 0.03, 1.25))
+        out.push(blob(v3(0.01, 0.45, -0.19), v3(0.01, 0.45, 0.19), 0.09, 0.09, cream, 0.03))
+        // A pack with a bed roll.
+        out.push(oval(v3(-0.2, 0.18, 0.0), v3(-0.2, 0.42, 0.0), 0.11, 0.12, rgb(0x4f6b4a), 0.02, 1.35))
+        out.push(blob(v3(-0.22, 0.55, -0.17), v3(-0.22, 0.55, 0.17), 0.065, 0.065, rgb(0xa8553a), 0.015))
+        out.push(blob(v3(0.01, 0.55, 0.0), v3(0.02, 0.64, 0.0), 0.055, 0.05, dark, 0.02))
+    } else if kind == GOAT {
+        let coat = rgb(0x8d6a4a)
+        let belly = rgb(0xd8c4a0)
+        let back = rgb(0x3f2c20)
+        out.push(oval(p[0], p[1], 0.15, 0.22, coat, 0.1, 0.86))
+        out.push(oval(p[1], p[2], 0.22, 0.225, coat, 0.12, 0.82))
+        out.push(oval(p[2], v3(0.27, 0.05, 0.0), 0.225, 0.265, coat, 0.12, 0.8))
+        out.push(oval(v3(0.3, 0.04, 0.0), p[4], 0.17, 0.085, coat, 0.1, 0.75))
+        out.push(oval(v3(-0.22, -0.11, 0.0), v3(0.2, -0.1, 0.0), 0.13, 0.14, belly, 0.09, 0.95))
+        out.push(oval(v3(-0.46, 0.24, 0.0), v3(0.3, 0.26, 0.0), 0.04, 0.055, back, 0.07, 0.7))
+        out.push(oval(v3(0.42, 0.06, 0.0), v3(0.56, 0.24, 0.0), 0.11, 0.05, belly, 0.07, 0.7))
+        // Shoulders and haunches that the legs grow out of.
+        for side in [-1.0f32, 1.0] {
+            out.push(blob(v3(0.33, 0.04, side * 0.13), v3(0.27, -0.2, side * 0.155), 0.125, 0.07, coat, 0.08))
+            out.push(blob(v3(-0.36, 0.08, side * 0.12), v3(-0.3, -0.18, side * 0.155), 0.14, 0.072, coat, 0.08))
+        }
+    } else if kind == SPIDER {
+        let coat = rgb(0x2b1d18)
+        let rust = rgb(0x9a3414)
+        // A heavy abdomen, a narrow waist and a flat front body.
+        out.push(oval(v3(-0.72, 0.22, 0.0), v3(-0.45, 0.19, 0.0), 0.19, 0.22, coat, 0.04, 1.05))
+        out.push(oval(v3(-0.72, 0.38, 0.0), v3(-0.42, 0.35, 0.0), 0.05, 0.075, rust, 0.09, 1.6))
+        out.push(blob(v3(-0.9, 0.18, -0.04), v3(-1.0, 0.12, -0.05), 0.035, 0.008, coat, 0.01))
+        out.push(blob(v3(-0.9, 0.18, 0.04), v3(-1.0, 0.12, 0.05), 0.035, 0.008, coat, 0.01))
+        out.push(blob(v3(-0.26, 0.07, 0.0), v3(-0.16, 0.03, 0.0), 0.04, 0.04, coat, 0.02))
+        out.push(oval(v3(-0.07, 0.03, 0.0), v3(0.12, 0.05, 0.0), 0.125, 0.11, coat, 0.025, 1.35))
+        out.push(oval(v3(-0.04, 0.12, 0.0), v3(0.1, 0.13, 0.0), 0.05, 0.035, rust, 0.04, 1.4))
+    } else if kind == BEETLE {
+        let shell = rgb(0x17705a)
+        let dark = rgb(0x0d201a)
+        out.push(oval(v3(-0.22, 0.06, 0.0), v3(0.0, 0.08, 0.0), 0.11, 0.15, shell, 0.015, 1.25))
+        out.push(oval(v3(0.08, 0.06, 0.0), v3(0.18, 0.04, 0.0), 0.1, 0.08, shell, 0.012, 1.35))
+        out.push(oval(v3(-0.24, 0.0, 0.0), v3(0.2, 0.0, 0.0), 0.06, 0.06, dark, 0.02, 1.5))
+    } else {
+        let stone = rgb(0x8a948a)
+        let moss = rgb(0x4e6b3c)
+        let pale = rgb(0xc9c2ac)
+        out.push(oval(p[0], p[1], 0.11, 0.2, stone, 0.09, 0.95))
+        out.push(oval(p[1], p[2], 0.2, 0.25, stone, 0.1, 1.0))
+        out.push(oval(p[2], p[3], 0.21, 0.1, stone, 0.09, 0.85))
+        out.push(oval(p[3], p[4], 0.1, 0.06, pale, 0.06, 0.9))
+        out.push(oval(v3(-0.34, 0.24, 0.0), v3(0.1, 0.36, 0.0), 0.08, 0.13, moss, 0.09, 1.3))
+        out.push(oval(v3(-0.15, -0.06, 0.0), v3(0.2, -0.02, 0.0), 0.09, 0.09, pale, 0.07, 1.0))
+    }
+    out
+}
+
+/// Shapes of the head, from the end of the neck, looking along x.
+pub fn head_blobs(kind: u32) -> Vec<Blob> {
+    let out: Vec<Blob> = []
+    if kind == RANGER {
+        let cream = rgb(0xded6c6)
+        out.push(oval(v3(-0.02, 0.11, 0.0), v3(0.03, 0.12, 0.0), 0.135, 0.13, cream, 0.02, 1.05))
+        out.push(oval(v3(0.0, 0.215, 0.0), v3(0.03, 0.215, 0.0), 0.08, 0.075, rgb(0xe8862d), 0.012, 1.4))
+        out.push(blob(v3(0.0, 0.1, -0.15), v3(0.0, 0.1, 0.15), 0.045, 0.045, rgb(0x2d3440), 0.012))
+    } else if kind == GOAT {
+        let coat = rgb(0x8d6a4a)
+        let pale = rgb(0xd8c4a0)
+        let nose = rgb(0x2a1d18)
+        out.push(oval(v3(0.0, 0.04, 0.0), v3(0.08, 0.05, 0.0), 0.105, 0.1, coat, 0.05, 0.95))
+        out.push(oval(v3(0.08, 0.04, 0.0), v3(0.28, -0.06, 0.0), 0.085, 0.05, coat, 0.05, 0.85))
+        out.push(oval(v3(0.21, -0.055, 0.0), v3(0.29, -0.075, 0.0), 0.052, 0.042, pale, 0.02, 0.95))
+        out.push(blob(v3(0.315, -0.066, -0.02), v3(0.315, -0.066, 0.02), 0.022, 0.022, nose, 0.008))
+        // Ears and beard.
+        for side in [-1.0f32, 1.0] { out.push(oval(v3(-0.01, 0.09, side * 0.08), v3(-0.07, 0.08, side * 0.21), 0.036, 0.012, coat, 0.012, 0.6)) }
+        out.push(blob(v3(0.18, -0.11, 0.0), v3(0.13, -0.24, 0.0), 0.032, 0.006, rgb(0x4a382a), 0.02))
+    } else if kind == SPIDER {
+        let coat = rgb(0x2a1e1a)
+        out.push(oval(v3(-0.08, 0.04, 0.0), v3(0.03, 0.04, 0.0), 0.1, 0.082, coat, 0.025, 1.2))
+        for side in [-1.0f32, 1.0] {
+            // Heavy chelicerae with long curved fangs, and the palps.
+            out.push(blob(v3(0.03, 0.02, side * 0.052), v3(0.17, -0.04, side * 0.062), 0.06, 0.047, coat, 0.01))
+            out.push(blob(v3(0.17, -0.05, side * 0.062), v3(0.21, -0.15, side * 0.05), 0.027, 0.016, rgb(0x100806), 0.006))
+            out.push(blob(v3(0.21, -0.15, side * 0.05), v3(0.15, -0.21, side * 0.022), 0.016, 0.002, rgb(0x0a0403), 0.004))
+            out.push(blob(v3(0.0, -0.02, side * 0.11), v3(0.2, 0.03, side * 0.18), 0.028, 0.025, coat, 0.006))
+            out.push(blob(v3(0.2, 0.03, side * 0.18), v3(0.33, -0.12, side * 0.14), 0.026, 0.018, coat, 0.006))
+        }
+    } else if kind == BEETLE {
+        let dark = rgb(0x102a22)
+        out.push(oval(v3(-0.02, 0.0, 0.0), v3(0.07, -0.005, 0.0), 0.062, 0.05, dark, 0.012, 1.25))
+        for side in [-1.0f32, 1.0] {
+            out.push(blob(v3(0.08, -0.02, side * 0.035), v3(0.15, -0.035, side * 0.045), 0.018, 0.012, dark, 0.006))
+            out.push(blob(v3(0.15, -0.035, side * 0.045), v3(0.18, -0.04, side * 0.008), 0.012, 0.003, dark, 0.004))
+        }
+    } else {
+        let pale = rgb(0xc9c2ac)
+        let dark = rgb(0x3c4a45)
+        out.push(oval(v3(-0.02, 0.05, 0.0), v3(0.12, 0.05, 0.0), 0.11, 0.08, pale, 0.05, 0.85))
+        out.push(oval(v3(0.1, 0.04, 0.0), v3(0.36, -0.08, 0.0), 0.065, 0.022, pale, 0.045, 0.7))
+        out.push(blob(v3(-0.04, 0.12, 0.0), v3(-0.3, 0.2, 0.0), 0.06, 0.008, dark, 0.04))
+    }
+    out
+}

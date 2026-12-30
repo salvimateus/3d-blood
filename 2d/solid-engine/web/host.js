@@ -1,7 +1,7 @@
 // Runs the Blood simulation: in a worker, or on the page where a worker is not allowed.
 /* global WASM */
 
-const STREAMS = { back: 60000, backLines: 40000, shapes: 320000, mesh: 700000, lines: 800000, front: 40000, fx: 48000, events: 160, hud: 64, camera: 8, hair: 200000 };
+const STREAMS = { back: 60000, backLines: 40000, shapes: 320000, mesh: 700000, lines: 800000, front: 40000, fx: 48000, events: 160, hud: 64, camera: 8, hair: 200000, sprites: 16000 };
 const ORDER = Object.keys(STREAMS);
 
 // eslint-disable-next-line no-unused-vars

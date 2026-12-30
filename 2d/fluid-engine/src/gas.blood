@@ -1,0 +1,313 @@
+/// Burning air on the grid of the water: velocity, temperature, fuel, oxygen, soot and vapor.
+///
+/// After Wrede et al., Fire-X (2025): species carried by the flow, a one step reaction limited by
+/// fuel or oxygen with heat release by stoichiometry, Boussinesq buoyancy from temperature and
+/// expansion in the pressure solve. After Nguyen, Fedkiw and Jensen (2002): vorticity confinement
+/// and a fourth power radiative cooling.
+///
+/// Temperatures are in degrees Celsius, fuel and oxygen are mass fractions.
+namespace fx
+
+pub const AMBIENT: f32 = 20.0
+pub const OXYGEN: f32 = 0.233
+/// Oxygen mass that one mass of fuel consumes (methane needs 4, wood gas less).
+pub const STOICH: f32 = 3.0
+/// Temperature rise of a cell for a unit mass fraction of fuel burnt in it.
+pub const HEAT: f32 = 9000.0
+/// Temperature from which fuel reacts.
+pub const KINDLE: f32 = 320.0
+
+pub struct Gas {
+    on: bool = false
+    u: Vec<f32>
+    v: Vec<f32>
+    u2: Vec<f32>
+    v2: Vec<f32>
+    t: Vec<f32>
+    fuel: Vec<f32>
+    oxygen: Vec<f32>
+    soot: Vec<f32>
+    vapor: Vec<f32>
+    /// Fuel burnt in the last step, per second.
+    burn: Vec<f32>
+    /// Soot that settled on the wall behind.
+    stain: Vec<f32>
+    /// Extra outflow of each cell, in metres per second.
+    grow: Vec<f32>
+    scratch: Vec<f32>
+    curl: Vec<f32>
+    solid: Vec<u32>
+    q: Vec<f32>
+    solver: Vec<Solver>
+    wind: f32 = 0.0
+    /// Fuel burnt and oxygen used since the start, for the balance.
+    fuel_burnt: f32 = 0.0
+    fuel_in: f32 = 0.0
+    fire: f32 = 0.0
+    fire_x: f32 = 0.0
+    fire_y: f32 = 0.0
+}
+
+pub fn Gas.new() -> Gas {
+    Gas {
+        u: [], v: [], u2: [], v2: [], t: [], fuel: [], oxygen: [], soot: [], vapor: [], burn: [],
+        stain: [], grow: [], scratch: [], curl: [], solid: [], q: [], solver: [],
+    }
+}
+
+pub fn World.ignitable(mut w: World) {
+    let n = w.grid.cells
+    w.gas.on = true
+    w.gas.u = zeros(n)
+    w.gas.v = zeros(n)
+    w.gas.u2 = zeros(n)
+    w.gas.v2 = zeros(n)
+    w.gas.t = Vec.filled(n, AMBIENT)
+    w.gas.fuel = zeros(n)
+    w.gas.oxygen = Vec.filled(n, OXYGEN)
+    w.gas.soot = zeros(n)
+    w.gas.vapor = zeros(n)
+    w.gas.burn = zeros(n)
+    w.gas.stain = zeros(n)
+    w.gas.grow = zeros(n)
+    w.gas.scratch = zeros(n)
+    w.gas.curl = zeros(n)
+    w.gas.solid = flags(n)
+    w.gas.q = zeros(n)
+    w.gas.solver.push(Solver.new(w.grid))
+}
+
+/// The cell that holds a point, clamped to the inside of the border.
+pub fn World.cell_at(w: World, x: f32, y: f32) -> u64 {
+    let i = clampf(x * w.grid.inv + 1.0, 1.0, w.grid.nx.to_f32() + 0.5).to_u64()
+    let j = clampf(y * w.grid.inv + 1.0, 1.0, w.grid.ny.to_f32() + 0.5).to_u64()
+    i + w.grid.w * j
+}
+
+/// Semi Lagrangian transport of one field along the velocity, from `from` into `into`.
+@overflow(wrap)
+fn carry_field(from: Vec<f32>, mut into: Vec<f32>, back: Vec<f32>, back_y: Vec<f32>, w: u64, nx: u64, ny: u64, ox: f32, oy: f32) {
+    for j in 1..ny + 1 {
+        for i in 1..nx + 1 {
+            let c = i + w * j
+            into[c] = sample(from, w, back[c] + ox, back_y[c] + oy, ox, oy)
+        }
+    }
+}
+
+/// Where the air in each sample point was one step ago, in grid units.
+@overflow(wrap)
+fn trace(s: Gas, mut back_x: Vec<f32>, mut back_y: Vec<f32>, g: Grid, dt: f32, ox: f32, oy: f32) {
+    let w = g.w
+    let high_x = g.nx.to_f32() + 0.45
+    let high_y = g.ny.to_f32() + 0.45
+    for j in 1..g.ny + 1 {
+        for i in 1..g.nx + 1 {
+            let c = i + w * j
+            let gx = i.to_f32() + ox
+            let gy = j.to_f32() + oy
+            let u = sample(s.u, w, gx, gy, 0.0, 0.5)
+            let v = sample(s.v, w, gx, gy, 0.5, 0.0)
+            back_x[c] = clampf(gx - u * dt * g.inv, 1.05, high_x + 0.5) - ox
+            back_y[c] = clampf(gy - v * dt * g.inv, 1.05, high_y + 0.5) - oy
+        }
+    }
+}
+
+fn World.advect_gas(mut w: World, dt: f32) {
+    let g = w.grid
+    // The scalars live at cell centres and share one path back.
+    trace(w.gas, mut w.gas.scratch, mut w.gas.curl, g, dt, 0.5, 0.5)
+    carry_field(w.gas.t, mut w.gas.grow, w.gas.scratch, w.gas.curl, g.w, g.nx, g.ny, 0.5, 0.5)
+    copy_field(w.gas.grow, mut w.gas.t)
+    carry_field(w.gas.fuel, mut w.gas.grow, w.gas.scratch, w.gas.curl, g.w, g.nx, g.ny, 0.5, 0.5)
+    copy_field(w.gas.grow, mut w.gas.fuel)
+    carry_field(w.gas.oxygen, mut w.gas.grow, w.gas.scratch, w.gas.curl, g.w, g.nx, g.ny, 0.5, 0.5)
+    copy_field(w.gas.grow, mut w.gas.oxygen)
+    carry_field(w.gas.soot, mut w.gas.grow, w.gas.scratch, w.gas.curl, g.w, g.nx, g.ny, 0.5, 0.5)
+    copy_field(w.gas.grow, mut w.gas.soot)
+    carry_field(w.gas.vapor, mut w.gas.grow, w.gas.scratch, w.gas.curl, g.w, g.nx, g.ny, 0.5, 0.5)
+    copy_field(w.gas.grow, mut w.gas.vapor)
+    trace(w.gas, mut w.gas.scratch, mut w.gas.curl, g, dt, 0.0, 0.5)
+    carry_field(w.gas.u, mut w.gas.u2, w.gas.scratch, w.gas.curl, g.w, g.nx, g.ny, 0.0, 0.5)
+    trace(w.gas, mut w.gas.scratch, mut w.gas.curl, g, dt, 0.5, 0.0)
+    carry_field(w.gas.v, mut w.gas.v2, w.gas.scratch, w.gas.curl, g.w, g.nx, g.ny, 0.5, 0.0)
+    copy_field(w.gas.u2, mut w.gas.u)
+    copy_field(w.gas.v2, mut w.gas.v)
+}
+
+@overflow(wrap)
+fn copy_field(from: Vec<f32>, mut into: Vec<f32>) {
+    for i in 0..into.len() { into[i] = from[i] }
+}
+
+/// The reaction, the heat it releases, what it leaves behind and the loss by radiation.
+@overflow(wrap)
+fn World.react(mut w: World, dt: f32) {
+    let g = w.grid
+    let fire = 0.0f32
+    let fx = 0.0f32
+    let fy = 0.0f32
+    for j in 1..g.ny + 1 {
+        for i in 1..g.nx + 1 {
+            let c = i + g.w * j
+            w.gas.grow[c] = 0.0
+            w.gas.burn[c] = 0.0
+            if w.gas.solid[c] != 0 { continue }
+            let t = w.gas.t[c]
+            let fuel = w.gas.fuel[c]
+            if t > KINDLE && fuel > 0.0005 && w.gas.oxygen[c] > 0.035 {
+                // An Arrhenius like ramp: slow at the kindling point, fast when hot.
+                let speed = 5.5 * clampf((t - KINDLE) / 500.0, 0.12, 1.0)
+                let can = std.f32.min(fuel, (w.gas.oxygen[c] - 0.035) / STOICH)
+                let burnt = can * std.f32.min(speed * dt, 1.0)
+                let lean = clampf(1.0 - w.gas.oxygen[c] / (fuel * STOICH + 0.001), 0.0, 1.0)
+                w.gas.fuel[c] = fuel - burnt
+                w.gas.oxygen[c] -= burnt * STOICH
+                w.gas.t[c] = std.f32.min(t + burnt * HEAT, 1600.0)
+                // Little oxygen for the fuel there is means more soot.
+                w.gas.soot[c] += burnt * (6.0 + 14.0 * lean)
+                w.gas.vapor[c] += burnt * 0.6
+                w.gas.burn[c] = burnt / dt
+                w.gas.fuel_burnt += burnt
+                w.gas.grow[c] = std.f32.min(burnt * HEAT / (t + 273.0), 0.12) * g.h / dt
+                let weight = burnt
+                fire += weight
+                fx += weight * (i.to_f32() - 0.5) * g.h
+                fy += weight * (j.to_f32() - 0.5) * g.h
+            }
+            let hot = w.gas.t[c] - AMBIENT
+            if hot > 0.0 {
+                let r = hot / 1100.0
+                let lost = (r * r * r * r * 900.0 + hot * 0.25) * dt
+                w.gas.t[c] = AMBIENT + std.f32.max(hot - lost, 0.0)
+            }
+            // Fuel that found no flame thins out.
+            w.gas.fuel[c] *= 0.998
+            w.gas.soot[c] *= 0.9992
+            w.gas.vapor[c] *= 0.994
+        }
+    }
+    w.gas.fire = fire
+    if fire > 0.0 {
+        w.gas.fire_x += (fx / fire - w.gas.fire_x) * 0.12
+        w.gas.fire_y += (fy / fire - w.gas.fire_y) * 0.12
+    }
+}
+
+/// Heat rises, soot weighs a little, the wind blows outside, and lost swirls come back.
+@overflow(wrap)
+fn World.force_gas(mut w: World, dt: f32) {
+    let g = w.grid
+    let row = g.w
+    for j in 2..g.ny + 1 {
+        for i in 1..g.nx + 1 {
+            let c = i + row * j
+            let t = (w.gas.t[c] + w.gas.t[c - row]) * 0.5 - AMBIENT
+            w.gas.v[c] += (t * 0.0095 - (w.gas.soot[c] + w.gas.soot[c - row]) * 0.08) * dt
+            w.gas.v[c] *= 0.995
+            w.gas.u[c] *= 0.995
+        }
+    }
+    for j in 2..g.ny {
+        for i in 2..g.nx {
+            let c = i + row * j
+            w.gas.curl[c] = (w.gas.v[c + 1] - w.gas.v[c - 1] - w.gas.u[c + row] + w.gas.u[c - row]) * 0.5 * g.inv
+        }
+    }
+    for j in 3..g.ny - 1 {
+        for i in 3..g.nx - 1 {
+            let c = i + row * j
+            if w.gas.solid[c] != 0 { continue }
+            let nx = std.f32.abs(w.gas.curl[c + 1]) - std.f32.abs(w.gas.curl[c - 1])
+            let ny = std.f32.abs(w.gas.curl[c + row]) - std.f32.abs(w.gas.curl[c - row])
+            let l = std.f32.sqrt(nx * nx + ny * ny) + 0.00001
+            let push = 8.0 * g.h * w.gas.curl[c] * dt
+            w.gas.u[c] += ny / l * push
+            w.gas.v[c] -= nx / l * push
+        }
+    }
+}
+
+/// Pressure projection with the expansion of the flames; the sides and the sky are open.
+fn World.project_gas(mut w: World) {
+    let g = w.grid
+    let row = g.w
+    for c in 0..g.cells {
+        w.gas.solver[0].diag[c] = 0.0
+        w.gas.solver[0].base[c] = 0.0
+        w.gas.solver[0].ax[c] = 0.0
+        w.gas.solver[0].ay[c] = 0.0
+        if w.gas.solid[c] != 0 { w.gas.q[c] = 0.0 }
+    }
+    w.gas.solver[0].cells.clear()
+    w.gas.solver[0].couples.clear()
+    w.gas.solver[0].starts.clear()
+    for j in 1..g.ny {
+        for i in 2..g.nx {
+            let c = i + row * j
+            if w.gas.solid[c] != 0 { continue }
+            let left = if w.gas.solid[c - 1] == 0 { 1.0 } else { 0.0 }
+            let right = if w.gas.solid[c + 1] == 0 { 1.0 } else { 0.0 }
+            let down = if j > 1 && w.gas.solid[c - row] == 0 { 1.0 } else { 0.0 }
+            let up = if w.gas.solid[c + row] == 0 { 1.0 } else { 0.0 }
+            let diag: f32 = left + right + down + up
+            if diag <= 0.0 { continue }
+            w.gas.solver[0].cells.push(c.to_u32())
+            w.gas.solver[0].diag[c] = diag
+            w.gas.solver[0].base[c] = diag
+            if right > 0.0 && i + 1 < g.nx { w.gas.solver[0].ax[c] = -1.0 }
+            if up > 0.0 && j + 1 < g.ny { w.gas.solver[0].ay[c] = -1.0 }
+            let flux = right * w.gas.u[c + 1] - left * w.gas.u[c] + up * w.gas.v[c + row] - down * w.gas.v[c]
+            w.gas.solver[0].rhs[c] = w.gas.grow[c] - flux
+        }
+    }
+    w.gas.solver[0].coarsen()
+    w.gas.solver[0].solve(mut w.gas.q, w.bodies, false, 0.04, 5)
+    for c in 0..g.cells {
+        if w.gas.solver[0].diag[c] <= 0.0 { w.gas.q[c] = 0.0 }
+    }
+    for j in 1..g.ny + 1 {
+        for i in 2..g.nx + 1 {
+            let c = i + row * j
+            if w.gas.solid[c] != 0 || w.gas.solid[c - 1] != 0 { w.gas.u[c] = 0.0 }
+            else { w.gas.u[c] = clampf(w.gas.u[c] - (w.gas.q[c] - w.gas.q[c - 1]), -12.0, 12.0) }
+        }
+    }
+    for j in 2..g.ny + 1 {
+        for i in 1..g.nx + 1 {
+            let c = i + row * j
+            if w.gas.solid[c] != 0 || w.gas.solid[c - row] != 0 { w.gas.v[c] = 0.0 }
+            else { w.gas.v[c] = clampf(w.gas.v[c] - (w.gas.q[c] - w.gas.q[c - row]), -12.0, 12.0) }
+        }
+    }
+}
+
+/// Fresh air at the open border.
+fn World.open_air(mut w: World) {
+    let g = w.grid
+    for j in 1..g.ny + 1 {
+        for i in 1..g.nx + 1 {
+            if i > 1 && i < g.nx && j < g.ny { continue }
+            let c = i + g.w * j
+            w.gas.t[c] = AMBIENT
+            w.gas.fuel[c] = 0.0
+            w.gas.oxygen[c] = OXYGEN
+            w.gas.soot[c] = 0.0
+            w.gas.vapor[c] = 0.0
+            if w.gas.wind != 0.0 && (i == 1 || i == g.nx) { w.gas.u[if i == 1 { c + 1 } else { c }] = w.gas.wind }
+        }
+    }
+}
+
+pub fn World.step_gas(mut w: World, dt: f32) {
+    w.open_air()
+    w.force_gas(dt)
+    w.project_gas()
+    w.advect_gas(dt)
+    w.react(dt)
+    for c in 0..w.grid.cells {
+        // Smoke that lingers leaves soot on the wall.
+        if w.gas.soot[c] > 0.05 { w.gas.stain[c] = std.f32.min(w.gas.stain[c] + w.gas.soot[c] * dt * 0.05, 1.0) }
+    }
+}

@@ -1,0 +1,270 @@
+/// The walkers as painted parts laid bone by bone, the ground, and the view of what the controller thinks.
+namespace solid
+
+pub const PART_TORSO: f32 = 0.0
+pub const PART_HEAD: f32 = 1.0
+pub const PART_THIGH: f32 = 2.0
+pub const PART_SHIN: f32 = 3.0
+pub const PART_BOOT: f32 = 4.0
+pub const PART_UPARM: f32 = 5.0
+pub const PART_FOREARM: f32 = 6.0
+pub const PART_WOLF_BODY: f32 = 7.0
+pub const PART_WOLF_HEAD: f32 = 8.0
+pub const PART_WOLF_THIGH: f32 = 9.0
+pub const PART_WOLF_SHIN: f32 = 10.0
+pub const PART_PAW: f32 = 11.0
+pub const PART_TAIL: f32 = 12.0
+pub const PART_ABDOMEN: f32 = 13.0
+pub const PART_THORAX: f32 = 14.0
+pub const PART_FEMUR: f32 = 15.0
+pub const PART_TIBIA: f32 = 16.0
+pub const PART_SHELL: f32 = 17.0
+pub const PART_BUG_HEAD: f32 = 18.0
+pub const PART_BUG_UPPER: f32 = 19.0
+pub const PART_BUG_LOWER: f32 = 20.0
+
+/// One part from `a` to `b`; `side` scales its width and mirrors it when negative.
+pub fn part(mut f: Frame, id: f32, a: V2, b: V2, side: f32, light: f32) {
+    f.sprites.push(id)
+    f.sprites.push(a.x)
+    f.sprites.push(a.y)
+    f.sprites.push(b.x)
+    f.sprites.push(b.y)
+    f.sprites.push(side)
+    f.sprites.push(light)
+    f.sprites.push(1.0)
+}
+
+/// Where every joint is, from the controller or, after a fall, from the particles.
+@derive(Copy)
+pub struct Figure {
+    rear: V2 = V2 {}
+    front: V2 = V2 {}
+    head: V2 = V2 {}
+    hips: [V2; 8] = [V2 {}; 8]
+    knees: [V2; 8] = [V2 {}; 8]
+    ankles: [V2; 8] = [V2 {}; 8]
+    /// Heel to toe of each sole.
+    heels: [V2; 8] = [V2 {}; 8]
+    toes: [V2; 8] = [V2 {}; 8]
+    face: f32 = 1.0
+}
+
+pub fn Creature.figure(c: Creature, w: World) -> Figure {
+    let f = Figure { face: if c.turn >= 0.0 { 1.0 } else { -1.0 } }
+    let size = c.s.size
+    let tall = c.s.kind == TRAVELER
+    if c.mode == FALLEN {
+        let a = c.first_part.to_u64()
+        f.rear = w.parts[a].p
+        f.front = w.parts[a + 1].p
+        f.head = w.parts[a + 2].p
+        for i in 0..c.n {
+            let root = if c.legs[i].pair * 2 >= c.s.pairs && c.s.pairs > 1 { f.front } else { f.rear }
+            f.hips[i] = root
+            f.knees[i] = w.parts[a + 3 + i * 2].p
+            f.ankles[i] = w.parts[a + 4 + i * 2].p
+            let dir = f.ankles[i].sub(f.knees[i]).normal().perp().scale(-f.face)
+            f.heels[i] = f.ankles[i].sub(dir.scale(c.legs[i].sole * 0.6))
+            f.toes[i] = f.ankles[i].add(dir.scale(c.legs[i].sole * 1.4))
+        }
+        return f
+    }
+    f.rear = c.frame(v2(if tall { 0.0 } else { -c.s.half }, 0.0))
+    f.front = c.frame(if tall { v2(0.02 * size, 0.46 * size) } else { v2(c.s.half, 0.0) })
+    f.head = c.frame(if tall { v2(0.05 * size, 0.74 * size) } else { v2(c.s.half + 0.3 * size, 0.1 * size) })
+    for i in 0..c.n {
+        let l = c.legs[i]
+        f.hips[i] = c.hip(i)
+        f.knees[i] = c.knee(i)
+        let d = f.knees[i].sub(f.hips[i]).normal()
+        // The end of the second segment, which is the ankle whenever the leg can reach it.
+        let knee = f.knees[i]
+        let end = knee.add(c.ankle(i).sub(knee).normal().scale(l.lower))
+        f.ankles[i] = end
+        let _ = d
+        let along = v2(l.normal.y, -l.normal.x).scale(c.face)
+        f.heels[i] = l.foot.sub(along.scale(l.sole))
+        f.toes[i] = l.foot.add(along.scale(l.sole))
+    }
+    f
+}
+
+fn leg_art(c: Creature, mut f: Frame, g: Figure, i: u64) {
+    let size = c.s.size
+    let flip = g.face
+    let near = c.legs[i].near
+    let light: f32 = if near { 1.0 } else if c.s.kind == SPIDER { 0.42 } else { 0.58 }
+    let k = size / 300.0 * flip
+    if c.s.kind == TRAVELER {
+        part(mut f, PART_THIGH, g.hips[i], g.knees[i], k, light)
+        part(mut f, PART_SHIN, g.knees[i], g.ankles[i], k, light)
+        part(mut f, PART_BOOT, g.heels[i], g.toes[i], k, light)
+    } else if c.s.kind == WOLF {
+        part(mut f, PART_WOLF_THIGH, g.hips[i], g.knees[i], k, light)
+        part(mut f, PART_WOLF_SHIN, g.knees[i], g.ankles[i], k * 1.15, light)
+        let heel = g.heels[i].lerp(g.toes[i], 0.2).add(c.legs[i].normal.scale(0.035 * size))
+        part(mut f, PART_WOLF_SHIN, g.ankles[i], heel, k * 0.85, light)
+        part(mut f, PART_PAW, heel, g.toes[i].add(c.legs[i].normal.scale(0.022 * size)), k, light)
+    } else if c.s.kind == SPIDER {
+        part(mut f, PART_FEMUR, g.hips[i], g.knees[i], k, light)
+        part(mut f, PART_TIBIA, g.knees[i], g.ankles[i], k, light)
+        line(mut f.lines, g.ankles[i], c.legs[i].foot, 0.012 * size, 0.004 * size, if near { rgb(0x241a18) } else { rgb(0x17100f) }, 0.0)
+    } else {
+        part(mut f, PART_BUG_UPPER, g.hips[i], g.knees[i], k, light)
+        part(mut f, PART_BUG_LOWER, g.knees[i], g.ankles[i], k, light)
+        line(mut f.lines, g.ankles[i], c.legs[i].foot, 0.014 * size, 0.006 * size, if near { rgb(0x1a2430) } else { rgb(0x10161e) }, 0.0)
+    }
+}
+
+/// An arm that swings against the legs, or reaches out to keep the balance in the air.
+fn arm_art(c: Creature, mut f: Frame, g: Figure, near: bool) {
+    let size = c.s.size
+    let flip = g.face
+    let up = g.front.sub(g.rear).normal()
+    let ahead = v2(up.y, -up.x).scale(flip)
+    let shoulder = g.front.add(up.scale(-0.04 * size)).add(ahead.scale((if near { 0.0f32 } else { 0.05 }) * size))
+    let swing = std.f32.sin(c.phase * 6.2831853 + (if near { 3.1415927f32 } else { 0.0 })) * clampf(std.f32.abs(c.v.x) * 0.3, 0.05, 0.75)
+    let angle = if c.mode == GROUNDED { swing } else if c.mode == FALLEN { 1.2 } else { -0.9 + (if near { 0.4f32 } else { 1.6 }) }
+    let down = up.neg()
+    let upper = down.turn(std.f32.cos(angle * flip), std.f32.sin(angle * flip))
+    let elbow = shoulder.add(upper.scale(0.27 * size))
+    let bend = (0.35 + std.f32.max(angle, 0.0) * 0.8 + std.f32.abs(c.v.x) * 0.08) * flip
+    let fore = upper.turn(std.f32.cos(bend), std.f32.sin(bend))
+    let light: f32 = if near { 1.0 } else { 0.6 }
+    part(mut f, PART_UPARM, shoulder, elbow, size / 300.0 * flip, light)
+    part(mut f, PART_FOREARM, elbow, elbow.add(fore.scale(0.28 * size)), size / 300.0 * flip, light)
+}
+
+pub fn Creature.draw(c: Creature, w: World, mut f: Frame, time: f32) {
+    let g = c.figure(w)
+    let size = c.s.size
+    let flip = g.face
+    let k = size / 300.0 * flip
+    if c.mode == SILK { line(mut f.lines, c.silk_at, g.front.lerp(g.rear, 0.8), 0.006, 0.006, rgb(0xe8eef6), 0.0) }
+    for i in 0..c.n { if !c.legs[i].near { leg_art(c, mut f, g, i) } }
+    if c.s.kind == TRAVELER {
+        arm_art(c, mut f, g, false)
+        // The pelvis to the neck, then the head, the near legs and the near arm over them.
+        for i in 0..c.n { if c.legs[i].near { leg_art(c, mut f, g, i) } }
+        let neck = g.front
+        part(mut f, PART_TORSO, g.rear, neck, k, 1.0)
+        part(mut f, PART_HEAD, neck, neck.add(g.head.sub(neck).normal().scale(0.34 * size)), k, 1.0)
+        arm_art(c, mut f, g, true)
+    } else if c.s.kind == WOLF {
+        let axis = g.front.sub(g.rear).normal()
+        let wag = std.f32.sin(time * 2.2 + c.phase * 6.28) * 0.18 + clampf(c.v.x * flip * 0.06, -0.2, 0.3)
+        let back = axis.neg()
+        let tail = back.turn(std.f32.cos((wag - 0.35) * -flip), std.f32.sin((wag - 0.35) * -flip))
+        let rump = g.rear.sub(axis.scale(0.1 * size))
+        part(mut f, PART_TAIL, rump, rump.add(tail.scale(0.55 * size)), k, 1.0)
+        part(mut f, PART_WOLF_BODY, g.rear, g.front, k, 1.0)
+        for i in 0..c.n { if c.legs[i].near { leg_art(c, mut f, g, i) } }
+        // The head looks where it goes, a little down when it runs.
+        let neck = g.front.add(axis.scale(0.06 * size)).add(c.up.scale(0.07 * size))
+        let look = v2(flip, 0.02 - clampf(std.f32.abs(c.v.x) * 0.04, 0.0, 0.2) + std.f32.sin(time * 1.3) * 0.03).normal()
+        part(mut f, PART_WOLF_HEAD, neck, neck.add(look.scale(0.47 * size)), k, 1.0)
+    } else if c.s.kind == SPIDER {
+        let axis = g.front.sub(g.rear).normal()
+        let breathe = 1.0 + std.f32.sin(time * 3.1) * 0.025
+        let lift = c.up.scale(0.07 * size)
+        part(mut f, PART_ABDOMEN, g.rear.add(axis.scale(0.14 * size)).add(lift), g.rear.sub(axis.scale(0.68 * size * breathe)).add(c.up.scale(0.22 * size)), k * 1.3 * breathe, 1.15)
+        part(mut f, PART_THORAX, g.rear.sub(axis.scale(0.02 * size)).add(lift), g.front.add(axis.scale(0.2 * size)).add(lift), k * 1.25, 1.15)
+        for i in 0..c.n { if c.legs[i].near { leg_art(c, mut f, g, i) } }
+    } else {
+        let axis = g.front.sub(g.rear).normal()
+        part(mut f, PART_BUG_HEAD, g.front, g.front.add(axis.scale(0.3 * size)), k, 1.0)
+        part(mut f, PART_SHELL, g.rear.sub(axis.scale(0.2 * size)), g.front.add(axis.scale(0.06 * size)), k, 1.0)
+        for i in 0..c.n { if c.legs[i].near { leg_art(c, mut f, g, i) } }
+    }
+}
+
+/// A thin bar in the front layer, so that it shows over the painted parts.
+fn rod(mut out: Vec<f32>, a: V2, b: V2, wa: f32, wb: f32, color: f32, material: f32) {
+    let d = b.sub(a)
+    let l = d.length()
+    if l < 1.0e-4 { return }
+    let mid = a.add(b).scale(0.5)
+    let _ = wb
+    let _ = material
+    quad(mut out, mid.x, mid.y, l * 0.5, wa, std.f32.atan2(d.y, d.x), Style { material: 10, color, shadow: 0.0, round: wa })
+}
+
+fn glow(mut f: Frame, p: V2, size: f32, color: f32, alpha: f32, kind: f32, stretch: f32) {
+    sprite(mut f.fx, p, size, 0.0, color, alpha, kind, stretch)
+}
+
+/// Bones, the arc of each foot, soft marks for the steps to come and the balance of the body.
+pub fn Creature.xray(c: Creature, w: World, mut f: Frame, time: f32) {
+    let g = c.figure(w)
+    let bone = rgb(0xbdf6ff)
+    let gold = rgb(0xffc94d)
+    let green = rgb(0x7dffb0)
+    for i in 0..c.n {
+        let l = c.legs[i]
+        let soft: f32 = if l.near { 1.0 } else { 0.55 }
+        let tone = shade(bone, soft)
+        rod(mut f.front, g.hips[i], g.knees[i], 0.008, 0.008, tone, 0.0)
+        rod(mut f.front, g.knees[i], g.ankles[i], 0.007, 0.007, tone, 0.0)
+        rod(mut f.front, g.ankles[i], l.foot, 0.005, 0.005, tone, 0.0)
+        disc(mut f.front, g.hips[i].x, g.hips[i].y, 0.022, 0.0, Style { material: 10, color: tone, shadow: 0.0 })
+        disc(mut f.front, g.knees[i].x, g.knees[i].y, 0.018, 0.0, Style { material: 10, color: tone, shadow: 0.0 })
+        glow(mut f, g.knees[i], 0.07, rgb(0x4fb8d8), 0.5 * soft, FX_GLOW, 1.0)
+        if l.planted {
+            // A foot that carries weight: a soft light along the sole and its normal.
+            glow(mut f, l.foot, 0.13, green, 0.75 * soft, FX_GLOW, 1.0)
+            glow(mut f, l.foot, 0.05, green, 0.9 * soft, FX_DOT, 2.4)
+            rod(mut f.front, l.foot, l.foot.add(l.normal.scale(0.16)), 0.004, 0.004, shade(green, soft), 0.0)
+        } else if l.t < 1.0 && c.mode == GROUNDED {
+            let up = l.from_n.add(l.goal.n).normal()
+            for k in 0..=14u32 {
+                let s = k.to_f32() / 14.0
+                let ease = s * s * (3.0 - 2.0 * s)
+                let p = l.from.lerp(l.goal.p, ease).add(up.scale(l.lift * 4.0 * s * (1.0 - s)))
+                let done = if s < l.t { 0.35f32 } else { 0.95 }
+                glow(mut f, p, 0.022, gold, done * soft, FX_DOT, 1.0)
+            }
+            let pulse = 1.0 + std.f32.sin(time * 9.0) * 0.12
+            glow(mut f, l.goal.p, 0.11 * pulse, gold, 0.8 * soft, FX_RING, 1.0)
+            glow(mut f, l.goal.p, 0.16, gold, 0.55 * soft, FX_GLOW, 1.0)
+        }
+    }
+    // The steps to come, as the planner would take them at this speed.
+    if c.mode == GROUNDED && !c.s.clings && std.f32.abs(c.v.x) > 0.3 {
+        let dir = if c.v.x > 0.0 { 1.0f32 } else { -1.0 }
+        let span = c.legs[0].upper + c.legs[0].lower
+        let stride = span * (if std.f32.abs(c.v.x) > c.s.walk * 1.4 { 1.15f32 } else { 0.62 })
+        for k in 1..7u32 {
+            let x = c.p.x + dir * (stride * 0.55 + stride * k.to_f32() * (if c.s.pairs > 1 { 0.5f32 } else { 1.0 }) * 0.8)
+            let h = w.ray(v2(x, c.p.y + 0.9), v2(0.0, -1.0), 4.0)
+            if !h.ok || h.n.y < 0.62 { continue }
+            let fade = 1.0 - k.to_f32() / 7.5
+            glow(mut f, h.p.add(h.n.scale(0.015)), 0.035, gold, fade * 0.9, FX_DOT, 2.6)
+            glow(mut f, h.p, 0.19 * fade + 0.05, gold, fade * 0.5, FX_GLOW, 1.0)
+        }
+    }
+    rod(mut f.front, g.rear, g.front, 0.009, 0.009, bone, 0.0)
+    rod(mut f.front, g.front, g.head, 0.008, 0.008, bone, 0.0)
+    disc(mut f.front, g.head.x, g.head.y, 0.04, 0.0, Style { material: 10, color: bone, shadow: 0.0 })
+    let pink = rgb(0xff6f8a)
+    let centre = c.p.lerp(g.front, if c.s.kind == TRAVELER { 0.45 } else { 0.5 })
+    glow(mut f, centre, 0.2, pink, 0.7, FX_GLOW, 1.0)
+    glow(mut f, centre, 0.075, pink, 1.0, FX_RING, 1.0)
+    glow(mut f, centre, 0.03, rgb(0xffffff), 1.0, FX_DOT, 1.0)
+    if !c.s.clings {
+        let below = w.ray(centre, v2(0.0, -1.0), 6.0)
+        let floor = if below.ok { below.p.y } else { centre.y - c.s.height }
+        // The plumb line, dashed, and the capture point: where a step would stop the body.
+        for k in 0..12u32 {
+            let y = centre.y - (centre.y - floor) * (k.to_f32() + 0.5) / 12.0
+            glow(mut f, v2(centre.x, y), 0.014, pink, 0.75, FX_DOT, 1.0)
+        }
+        glow(mut f, v2(centre.x, floor), 0.05, pink, 0.9, FX_DOT, 2.2)
+        let cp = centre.x + c.v.x * std.f32.sqrt(std.f32.max(c.s.height, 0.2) / 10.0)
+        let at = w.ray(v2(cp, centre.y), v2(0.0, -1.0), 6.0)
+        if at.ok {
+            glow(mut f, at.p, 0.12, rgb(0xff9a4d), 0.95, FX_RING, 1.0)
+            rod(mut f.front, centre, at.p, 0.0035, 0.0035, rgb(0xff9a4d), 0.0)
+        }
+    }
+}

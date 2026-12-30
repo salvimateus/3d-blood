@@ -13,6 +13,8 @@ pub struct Water {
     vx: Vec<f32>
     vy: Vec<f32>
     foam: Vec<f32>
+    /// Which liquid each particle is: 0 water, the rest is set by a game.
+    species: Vec<f32>
     swap: Vec<f32>
     key: Vec<u32>
     count: Vec<u32>
@@ -58,7 +60,7 @@ pub fn Water.new(grid: Grid, capacity: u64) -> Water {
     Water {
         capacity,
         px: zeros(capacity), py: zeros(capacity), vx: zeros(capacity), vy: zeros(capacity),
-        foam: zeros(capacity), swap: zeros(capacity), key: flags(capacity), count: flags(n + 1),
+        foam: zeros(capacity), species: zeros(capacity), swap: zeros(capacity), key: flags(capacity), count: flags(n + 1),
         u: zeros(n), v: zeros(n), u0: zeros(n), v0: zeros(n), mu: zeros(n), mv: zeros(n), mc: zeros(n),
         su: zeros(n), sv: zeros(n), au: zeros(n), av: zeros(n),
         owner_u: flags(n), owner_v: flags(n), near: flags(n), wall: zeros(n), touched: [], front: [],
@@ -75,6 +77,7 @@ pub fn World.add_water(mut w: World, x: f32, y: f32, vx: f32, vy: f32) {
     w.water.vx[n] = vx
     w.water.vy[n] = vy
     w.water.foam[n] = 0.0
+    w.water.species[n] = 0.0
     w.water.n += 1
 }
 
@@ -667,6 +670,7 @@ fn World.remove_water(mut w: World, p: u64) {
     w.water.vx[p] = w.water.vx[last]
     w.water.vy[p] = w.water.vy[last]
     w.water.foam[p] = w.water.foam[last]
+    w.water.species[p] = w.water.species[last]
     w.water.n = last
 }
 
@@ -729,6 +733,7 @@ fn sort_water(mut s: Water, g: Grid) {
     reorder(mut s.vx, mut s.swap, s.key, s.n)
     reorder(mut s.vy, mut s.swap, s.key, s.n)
     reorder(mut s.foam, mut s.swap, s.key, s.n)
+    reorder(mut s.species, mut s.swap, s.key, s.n)
 }
 
 @overflow(wrap)

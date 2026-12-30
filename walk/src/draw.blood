@@ -1,0 +1,465 @@
+/// Turns the scene into instances, trunk frames, debug lines and the camera matrices.
+namespace walk
+
+// Meshes: tube, ball, cube, rock, one trunk and one head for each species, and the ground.
+pub const M_TUBE: u32 = 0
+pub const M_BALL: u32 = 1
+pub const M_CUBE: u32 = 2
+pub const M_ROCK: u32 = 3
+pub const M_TORSO: u32 = 4
+pub const M_HEAD: u32 = 9
+pub const M_GROUND: u32 = 14
+pub const MESHES: u64 = 15
+
+/// Materials that exist only on screen.
+const LOOK_ROPE: u32 = 10
+const LOOK_PLANK: u32 = 11
+const LOOK_STONE: u32 = 12
+const LOOK_LEAF: u32 = 13
+const LOOK_CLOTH: u32 = 14
+
+pub struct Batch {
+    lists: Vec<Vec<f32>> = []
+}
+
+pub fn Batch.new() -> Batch {
+    let b = Batch {}
+    for _ in 0..MESHES {
+        let list: Vec<f32> = []
+        b.lists.push(move list)
+    }
+    b
+}
+
+pub fn Batch.put(mut b: Batch, mesh: u32, x: V3, y: V3, z: V3, at: V3, color: V3, material: f32) {
+    let m = mesh.to_u64()
+    for value in [x.x, x.y, x.z, y.x, y.y, y.z, z.x, z.y, z.z, at.x, at.y, at.z, color.x, color.y, color.z, material] {
+        b.lists[m].push(value)
+    }
+}
+
+/// A tapered tube from `a` to `b`.
+fn Batch.seg(mut b: Batch, a: V3, to: V3, r0: f32, r1: f32, color: V3, material: u32, side: V3) {
+    let d = to.sub(a)
+    let length = d.length()
+    if length < 0.0005 { return }
+    let dir = d.scale(1.0 / length)
+    let y = side.sub(dir.scale(side.dot(dir)))
+    if y.length() < 0.01 { y = v3(dir.y, -dir.x, 0.0).add(v3(0.0, 0.0, 0.001)) }
+    y = y.normal()
+    let ratio = clampf(r1 / r0, 0.02, 1.2) * 0.8
+    b.put(M_TUBE, d, y.scale(r0), dir.cross(y).scale(r0), a, color, material.to_f32() + std.f32.min(ratio, 0.99))
+}
+
+fn Batch.orb(mut b: Batch, at: V3, r: f32, color: V3, material: u32) {
+    b.put(M_BALL, v3(r, 0.0, 0.0), v3(0.0, r, 0.0), v3(0.0, 0.0, r), at, color, material.to_f32())
+}
+
+/// An oval or a box with its own axes.
+fn Batch.shape(mut b: Batch, mesh: u32, at: V3, f: V3, u: V3, r: V3, half: V3, color: V3, material: u32) {
+    b.put(mesh, f.scale(half.x), u.scale(half.y), r.scale(half.z), at, color, material.to_f32())
+}
+
+fn Batch.leg(mut b: Batch, w: Walker, i: u64) {
+    let s = w.spec
+    let base = J_LEG + i * LEG_JOINTS
+    let hip = w.joints[base]
+    let root = w.joints[base + 1]
+    let knee = w.joints[base + 2]
+    let ankle = w.joints[base + 3]
+    let foot = w.joints[base + 4]
+    let side = w.right().scale(w.legs[i].side)
+    let t = s.thick
+    let g = w.leg_scale
+    let look = s.leg_look
+    let color = s.leg_color
+    let robot = w.kind == RANGER
+    if s.stub > 0.0 { b.seg(hip, root, t[0] * g * 1.1, t[0] * g * 0.95, color, look, side) }
+    let upper_color = if robot { s.color } else { color }
+    b.seg(root, knee, t[0] * g, t[1] * g, upper_color, look, side)
+    b.seg(knee, ankle, t[1] * g, t[2] * g, color, look, side)
+    if s.end > 0.0 { b.seg(ankle, foot, t[2] * g, t[3] * g, color.scale(0.9), look, side) }
+    if robot {
+        b.orb(hip, t[0] * g * 0.9, rgb(0x2d3440), LOOK_RUBBER)
+        b.orb(knee, t[1] * g * 1.15, rgb(0x2d3440), LOOK_RUBBER)
+    } else if w.kind == SPIDER {
+        // Pale bands at the joints.
+        b.orb(knee, t[1] * g * 1.08, rgb(0x9a5a30), LOOK_HAIRY)
+        b.orb(ankle, t[2] * g * 1.1, rgb(0x9a5a30), LOOK_HAIRY)
+    } else if w.kind == GOAT {
+        // Knobby joints and a tuft above each hoof.
+        b.orb(knee, t[1] * g * 1.14, color.scale(0.7), look)
+        b.orb(ankle, t[2] * g * 1.3, color.scale(0.65), look)
+        b.seg(ankle.lerp(foot, 0.68), ankle.lerp(foot, 0.86), t[3] * g * 1.25, t[3] * g * 1.05, rgb(0xd8c4a0), LOOK_FUR, side)
+    } else {
+        b.orb(knee, t[1] * g * 1.04, color, look)
+    }
+    // Long bristles stand out of the legs of a spider.
+    if w.kind == SPIDER {
+        let points: [V3; 4] = [root, knee, ankle, foot]
+        for part in 0..3 {
+            let a = points[part]
+            let d = points[part + 1].sub(a)
+            let dir = d.normal()
+            let one = dir.cross(w.right()).normal()
+            let two = dir.cross(one)
+            let radius = t[part + 1] * g
+            for n in 0..12 {
+                let along = (n.to_u32().to_f32() + 0.5) / 12.0
+                let turn = chance(i * 997 + part * 131 + n * 17) * 6.2831853
+                let out = one.scale(std.f32.cos(turn)).add(two.scale(std.f32.sin(turn)))
+                let from = a.add(d.scale(along)).add(out.scale(radius * 0.8))
+                let length = (0.035 + chance(i * 31 + part * 7 + n) * 0.045) * g
+                b.seg(from, from.add(out.scale(length)).add(dir.scale(length * 0.55)), 0.0028 * g, 0.0004, rgb(0x8a6448), LOOK_LEAF, side)
+            }
+        }
+    }
+    // The foot keeps to the surface that it stands on.
+    let l = w.legs[i]
+    let n = if l.planted { l.normal } else { l.normal.lerp(w.up, 0.3).normal() }
+    let f = w.heading.sub(n.scale(w.heading.dot(n))).normal()
+    let r = f.cross(n)
+    if s.foot == 0 {
+        b.shape(M_CUBE, foot.add(n.scale(0.05 * g)).add(f.scale(0.045 * g)), f, n, r, v3(0.14, 0.05, 0.078).scale(g), rgb(0x3a3430), LOOK_RUBBER)
+        b.shape(M_CUBE, foot.add(n.scale(0.1 * g)), f, n, r, v3(0.075, 0.05, 0.07).scale(g), s.color, LOOK_PAINT)
+    } else if s.foot == 1 {
+        for half in [-1.0f32, 1.0] {
+            let toe = foot.add(r.scale(half * 0.027 * g))
+            b.seg(toe.add(n.scale(0.085 * g)), toe.add(f.scale(0.03 * g)).add(r.scale(half * 0.008 * g)).add(n.scale(0.012)), 0.031 * g, 0.046 * g, rgb(0x17100c), LOOK_HORN, r)
+            // The small claws behind.
+            b.seg(toe.sub(f.scale(0.03 * g)).add(n.scale(0.1 * g)), toe.sub(f.scale(0.055 * g)).add(n.scale(0.075 * g)), 0.014 * g, 0.006 * g, rgb(0x17100c), LOOK_HORN, r)
+        }
+    } else if s.foot == 2 {
+        for half in [-1.0f32, 1.0] {
+            b.seg(foot.add(n.scale(t[3] * g * 1.2)), foot.add(f.scale(t[3] * g * 1.4)).add(r.scale(half * t[3] * g)).add(n.scale(0.004)), t[3] * g * 0.7, t[3] * g * 0.12, rgb(0x120d0b), LOOK_HORN, r)
+        }
+    } else {
+        b.shape(M_BALL, foot.add(n.scale(0.025 * g)), f, n, r, v3(0.085, 0.032, 0.085).scale(g), rgb(0x2f3a36), LOOK_BARK)
+    }
+}
+
+/// The frame of the head: at the end of the neck, looking ahead.
+fn head_frame(w: Walker) -> (V3, V3, V3, V3) {
+    let at = w.joints[4]
+    let f = w.joints[J_HEAD].sub(at).normal()
+    let u = w.up.sub(f.scale(w.up.dot(f))).normal()
+    (at, f, u, f.cross(u))
+}
+
+fn Batch.head(mut b: Batch, w: Walker) {
+    let (at, f, u, r) = head_frame(w)
+    if w.mode == FALLEN { f = w.joints[4].sub(w.joints[3]).normal() }
+    b.put(M_HEAD + w.kind, f, u, r, at, v3(1.0, 1.0, 1.0), w.spec.look.to_f32())
+    let p = [at, f, u, r]
+    if w.kind == RANGER {
+        b.shape(M_CUBE, spot(p, 0.118, 0.11, 0.0), f, u, r, v3(0.028, 0.048, 0.1), rgb(0x10161e), LOOK_EYE)
+        // The eyes blink now and then.
+        let open: f32 = if w.age - std.f32.floor(w.age / 3.7) * 3.7 < 0.12 { 0.15 } else { 1.0 }
+        for side in [-1.0f32, 1.0] { b.shape(M_BALL, spot(p, 0.147, 0.115, side * 0.043), f, u, r, v3(0.006, 0.021 * open, 0.018), v3(0.3, 1.6, 1.8), LOOK_GLOW) }
+        b.seg(spot(p, -0.03, 0.2, 0.095), spot(p, -0.07, 0.34, 0.12), 0.008, 0.006, rgb(0x2d3440), LOOK_METAL, r)
+        b.orb(spot(p, -0.072, 0.35, 0.122), 0.018, v3(1.8, 0.35, 0.1), LOOK_GLOW)
+    } else if w.kind == GOAT {
+        for side in [-1.0f32, 1.0] {
+            b.orb(spot(p, 0.085, 0.068, side * 0.079), 0.024, rgb(0xb4761e), LOOK_EYE)
+            b.shape(M_CUBE, spot(p, 0.09, 0.068, side * 0.102), f, u, r, v3(0.015, 0.005, 0.003), rgb(0x080503), LOOK_EYE)
+            let previous = spot(p, 0.01, 0.11, side * 0.045)
+            for n in 1..8 {
+                let t = n.to_f32() / 7.0
+                let next = spot(p, 0.01 - 0.3 * t * t, 0.11 + 0.2 * std.f32.sin(t * 2.3), side * (0.045 + 0.09 * t))
+                b.seg(previous, next, 0.034 - 0.004 * n.to_f32(), 0.034 - 0.004 * (n + 1).to_f32(), rgb(if n % 2 == 0 { 0x7a6a55 } else { 0x665744 }), LOOK_HORN, r)
+                previous = next
+            }
+        }
+    } else if w.kind == SPIDER {
+        let eyes: [f32; 16] = [0.075, 0.098, 0.024, 0.025, 0.055, 0.092, 0.07, 0.017, 0.022, 0.118, 0.036, 0.015, -0.002, 0.108, 0.088, 0.013]
+        for i in 0..4 {
+            for side in [-1.0f32, 1.0] {
+                let at = spot(p, eyes[i * 4], eyes[i * 4 + 1], side * eyes[i * 4 + 2])
+                b.orb(at, eyes[i * 4 + 3], rgb(0x0a0605), LOOK_EYE)
+                // A dull red glint deep in each eye.
+                b.orb(at.add(f.scale(eyes[i * 4 + 3] * 0.82)).add(u.scale(eyes[i * 4 + 3] * 0.2)), eyes[i * 4 + 3] * 0.24, v3(0.9, 0.07, 0.02), LOOK_GLOW)
+            }
+        }
+    } else if w.kind == BEETLE {
+        for side in [-1.0f32, 1.0] {
+            b.orb(spot(p, 0.028, 0.02, side * 0.068), 0.024, rgb(0x14100c), LOOK_EYE)
+            let previous = spot(p, 0.05, 0.035, side * 0.03)
+            for n in 1..6 {
+                let t = n.to_f32() / 5.0
+                let feel = std.f32.sin(w.age * 6.0 + side * 2.0) * 0.02 * t
+                let next = spot(p, 0.05 + 0.17 * t, 0.035 + 0.09 * std.f32.sin(t * 2.2) + feel, side * (0.03 + 0.1 * t))
+                b.seg(previous, next, 0.008, 0.007, rgb(0x0d1d17), LOOK_SHELL, r)
+                previous = next
+            }
+            b.orb(previous, 0.012, rgb(0x0d1d17), LOOK_SHELL)
+        }
+    } else {
+        for side in [-1.0f32, 1.0] {
+            b.orb(spot(p, 0.075, 0.075, side * 0.075), 0.024, v3(2.0, 1.2, 0.25), LOOK_GLOW)
+            let base = spot(p, 0.0, 0.11, side * 0.05)
+            let mid = spot(p, -0.1, 0.38, side * 0.2)
+            let tip = spot(p, -0.32, 0.55, side * 0.3)
+            let fork = spot(p, 0.08, 0.58, side * 0.34)
+            let wood = rgb(0x5a4a38)
+            b.seg(base, mid, 0.034, 0.025, wood, LOOK_BARK, r)
+            b.seg(mid, tip, 0.025, 0.007, wood, LOOK_BARK, r)
+            b.seg(mid, fork, 0.02, 0.006, wood, LOOK_BARK, r)
+            // Lanterns that swing from the antlers.
+            let swing = w.right().scale(std.f32.sin(w.age * 2.3 + side) * 0.03)
+            let lamp = fork.sub(v3(0.0, 0.16, 0.0)).add(swing)
+            b.seg(fork, lamp, 0.004, 0.004, wood, LOOK_BARK, r)
+            b.orb(lamp, 0.04, v3(2.2, 1.45, 0.45), LOOK_GLOW)
+        }
+    }
+}
+
+/// A point in the frame `p`: origin, forward, up and right.
+fn spot(p: [V3; 4], x: f32, y: f32, z: f32) -> V3 {
+    p[0].add(p[1].scale(x)).add(p[2].scale(y)).add(p[3].scale(z))
+}
+
+/// The arms, the tail and the legs; the trunk has its own list.
+fn Batch.walker(mut b: Batch, w: Walker) {
+    for i in 0..w.legs.len() { b.leg(w, i) }
+    b.head(w)
+    let s = w.spec
+    let right = w.right()
+    if w.kind == RANGER {
+        for k in 0..2 {
+            let shoulder = w.joints[J_ARM + k * 3]
+            let elbow = w.joints[J_ARM + k * 3 + 1]
+            let hand = w.joints[J_ARM + k * 3 + 2]
+            b.orb(shoulder, 0.092, s.color, LOOK_PAINT)
+            b.seg(shoulder, elbow, 0.06, 0.047, s.leg_color, LOOK_PAINT, right)
+            b.orb(elbow, 0.052, rgb(0x2d3440), LOOK_RUBBER)
+            b.seg(elbow, hand, 0.05, 0.058, s.color, LOOK_PAINT, right)
+            b.orb(hand, 0.062, rgb(0x2d3440), LOOK_RUBBER)
+        }
+    }
+    let previous = w.joints[0]
+    for n in 0..s.tail {
+        let next = w.joints[J_TAIL + n]
+        let t = n.to_u32().to_f32() / s.tail.to_u32().to_f32()
+        if w.kind == GOAT {
+            b.seg(previous, next, 0.06 * (1.0 - t * 0.5), 0.05 * (1.0 - t * 0.6), rgb(0x3f2c20), LOOK_FUR, right)
+        } else {
+            b.seg(previous, next, 0.07 * (1.0 - t), 0.07 * (1.0 - t - 0.2), s.leg_color, LOOK_BARK, right)
+        }
+        previous = next
+    }
+    if w.kind == STRIDER { b.orb(previous, 0.045, v3(1.6, 1.1, 0.35), LOOK_GLOW) }
+}
+
+/// The five frames that bend the trunk: a 3x3 matrix by columns and an offset, for each spine point.
+pub fn trunk_frames(w: Walker, mut out: [f32]) {
+    if out.len() < 64 { return }
+    out[0] = w.kind.to_f32()
+    out[1] = w.spec.look.to_f32()
+    out[2] = w.spec.fur * w.leg_scale
+    let rest = species(w.kind).spine
+    let right = w.right()
+    let lean = w.right()
+    for i in 0..5 {
+        let before: u64 = if i == 0 { 0 } else { i - 1 }
+        let after: u64 = if i == 4 { 4 } else { i + 1 }
+        let t0 = rest[after].sub(rest[before]).normal()
+        let r0 = v3(0.0, 0.0, 1.0)
+        let u0 = r0.cross(t0)
+        let t = w.joints[after].sub(w.joints[before]).normal()
+        let r = lean.sub(t.scale(right.dot(t))).normal()
+        let u = r.cross(t)
+        // M = current frame times the transpose of the rest frame.
+        let cx = t.scale(t0.x).add(u.scale(u0.x)).add(r.scale(r0.x))
+        let cy = t.scale(t0.y).add(u.scale(u0.y)).add(r.scale(r0.y))
+        let cz = t.scale(t0.z).add(u.scale(u0.z)).add(r.scale(r0.z))
+        // A longer body keeps the blobs of the short one, stretched along the back.
+        let p = rest[i]
+        let at = w.joints[i].sub(cx.scale(p.x)).sub(cy.scale(p.y)).sub(cz.scale(p.z))
+        let base = 4 + i * 12
+        for n in 0..3 {
+            out[base + n] = cx.get(n)
+            out[base + 3 + n] = cy.get(n)
+            out[base + 6 + n] = cz.get(n)
+            out[base + 9 + n] = at.get(n)
+        }
+    }
+}
+
+fn Batch.bridge(mut b: Batch, w: World) {
+    let count = w.bridge.len()
+    let wood = rgb(0x9a6a3c)
+    let rope = rgb(0xb79a68)
+    let z = v3(0.0, 0.0, 1.0)
+    for i in 0..count / 2 - 1 {
+        let c = w.ground.moving[i]
+        b.shape(M_CUBE, c.p, c.q.rotate(v3(1.0, 0.0, 0.0)), c.q.rotate(v3(0.0, 1.0, 0.0)), c.q.rotate(v3(0.0, 0.0, 1.0)), v3(0.175, 0.038, 0.8), wood.scale(0.85 + chance(i + 7) * 0.3), LOOK_PLANK)
+    }
+    for side in 0..2 {
+        let out = v3(0.0, 0.0, if side == 0 { -0.14 } else { 0.14 })
+        let high = v3(0.0, 0.82, 0.0).add(out)
+        for i in 0..count / 2 - 1 {
+            let a = w.bridge[i * 2 + side]
+            let c = w.bridge[i * 2 + 2 + side]
+            b.seg(a.add(out.scale(0.6)), c.add(out.scale(0.6)), 0.028, 0.028, rope, LOOK_ROPE, z)
+            b.seg(a.add(high), c.add(high), 0.022, 0.022, rope, LOOK_ROPE, z)
+            if i % 2 == 1 { b.seg(a.add(out.scale(0.6)), a.add(high), 0.011, 0.011, rope, LOOK_ROPE, z) }
+        }
+        for end in [0u64, count - 2] {
+            let a = w.bridge[end + side].add(out)
+            b.seg(a.sub(v3(0.0, 0.3, 0.0)), a.add(v3(0.0, 0.95, 0.0)), 0.085, 0.065, rgb(0x6b4628), LOOK_PLANK, z)
+        }
+    }
+}
+
+/// Plants, the camp and the loose things that only the eye meets. Built one time.
+pub fn scenery(ground: Ground, mut b: Batch) {
+    for i in 0..330 {
+        let s = i * 11 + 5000
+        let x = -19.5 + chance(s) * 39.0
+        let z = -7.2 + chance(s + 1) * 14.6
+        if x > 2.6 && x < 13.6 && i % 3 != 0 { continue }
+        let (hit, p, _) = ground.cast(v3(x, 5.0, z), v3(0.0, -1.0, 0.0), 9.0)
+        if !hit || ground.normal(p).y < 0.8 || p.y < WATER_LEVEL { continue }
+        let dry: bool = chance(s + 2) < 0.6
+        let color = if dry { rgb(0xc8a24a) } else { rgb(0x6f8f3a) }
+        let size = 0.6 + chance(s + 3) * 0.8
+        for n in 0..6 {
+            let a = n.to_u32().to_f32() * 1.05 + chance(s + 4) * 6.0
+            let lean = 0.05 + chance(s + 5 + n) * 0.11
+            let tip = p.add(v3(std.f32.cos(a) * lean, 0.13 + chance(s + 9 + n) * 0.14, std.f32.sin(a) * lean).scale(size))
+            b.seg(p, tip, 0.014 * size, 0.002, color.scale(0.8 + chance(s + n) * 0.4), LOOK_LEAF, v3(1.0, 0.0, 0.0))
+        }
+    }
+    // Pebbles.
+    for i in 0..420 {
+        let s = i * 13 + 9000
+        let x = -19.5 + chance(s) * 39.0
+        let z = -6.8 + chance(s + 1) * 13.8
+        let (hit, p, _) = ground.cast(v3(x, 5.0, z), v3(0.0, -1.0, 0.0), 9.0)
+        if !hit { continue }
+        let r = 0.025 + chance(s + 2) * chance(s + 3) * 0.09
+        b.shape(M_ROCK, p, v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0), v3(r, r * 0.6, r), rgb(if i % 2 == 0 { 0xa97c5c } else { 0x8d7a6a }), LOOK_STONE)
+    }
+    // The camp: a tent and a fire ring.
+    let tent = v3(-19.0, 0.0, -5.0)
+    let x = v3(1.0, 0.0, 0.0)
+    for side in [-1.0f32, 1.0] {
+        let tilt = quat_axis(x, -side * 0.62)
+        b.shape(M_CUBE, tent.add(v3(0.0, 0.55, side * 0.5)), x, tilt.rotate(v3(0.0, 1.0, 0.0)), tilt.rotate(v3(0.0, 0.0, 1.0)), v3(1.1, 0.75, 0.03), rgb(0x2f7f86), LOOK_CLOTH)
+    }
+    let fire = v3(-17.2, 0.06, -1.4)
+    for n in 0..9 {
+        let a = n.to_u32().to_f32() * 0.698
+        b.shape(M_ROCK, fire.add(v3(std.f32.cos(a) * 0.35, 0.0, std.f32.sin(a) * 0.35)), x, v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.11, 0.08, 0.1), rgb(0x6d625a), LOOK_STONE)
+    }
+    for n in 0..5 {
+        let a = n.to_u32().to_f32() * 1.26
+        b.seg(fire.add(v3(std.f32.cos(a) * 0.24, 0.02, std.f32.sin(a) * 0.24)), fire.add(v3(0.0, 0.24, 0.0)), 0.045, 0.03, rgb(0x4a3020), LOOK_PLANK, x)
+    }
+}
+
+/// Everything that moves. `trunks` gets 64 floats for each walker.
+pub fn World.draw(w: World, mut b: Batch, mut trunks: [f32]) -> u32 {
+
+    let drawn: u32 = 0
+    for i in 0..w.walkers.len() {
+        if (drawn.to_u64() + 1) * 64 > trunks.len() { break }
+        b.walker(w.walkers[i])
+        let base = drawn.to_u64() * 64
+        let frames: [f32; 64] = [0.0; 64]
+        trunk_frames(w.walkers[i], mut frames)
+        for n in 0..64 { trunks[base + n] = frames[n] }
+        drawn += 1
+    }
+    b.put(M_GROUND, v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0), V3 {}, v3(1.0, 1.0, 1.0), 0.0)
+    b.bridge(w)
+    for i in 0..w.rocks.len() {
+        let r = w.rocks[i]
+        let x = r.spin.rotate(v3(1.0, 0.0, 0.0))
+        let y = r.spin.rotate(v3(0.0, 1.0, 0.0))
+        let z = r.spin.rotate(v3(0.0, 0.0, 1.0))
+        if r.ball {
+            b.shape(M_BALL, r.p, x, y, z, v3(r.r, r.r, r.r), rgb(0xe0452c), LOOK_RUBBER)
+            b.shape(M_BALL, r.p, x, y, z, v3(r.r * 1.02, r.r * 0.28, r.r * 1.02), rgb(0xf2e6c8), LOOK_RUBBER)
+        } else {
+            b.shape(M_ROCK, r.p, x, y, z, v3(r.r, r.r, r.r), rgb(0x9a7660), LOOK_STONE)
+        }
+    }
+    for i in 0..w.drops.len() {
+        let d = w.drops[i]
+        b.orb(d.p, d.r, v3(0.55, 0.75, 0.8), LOOK_EYE)
+    }
+    // The flames of the camp.
+    for n in 0..7 {
+        let t = w.time * 3.0 + n.to_u32().to_f32() * 0.9
+        let h = t - std.f32.floor(t)
+        let at = v3(-17.2 + std.f32.sin(t * 2.1 + n.to_u32().to_f32()) * 0.07, 0.14 + h * 0.45, -1.4 + std.f32.cos(t * 1.7) * 0.07)
+        b.orb(at, 0.09 * (1.0 - h), v3(2.4, 1.2 - h * 0.8, 0.2), LOOK_GLOW)
+    }
+    drawn
+}
+
+fn cross_column(mut m: [f32], col: u64, a: f32, b: f32, c: f32, d: f32) {
+    m[col * 4] = a
+    m[col * 4 + 1] = b
+    m[col * 4 + 2] = c
+    m[col * 4 + 3] = d
+}
+
+/// The view of the camera and the matrix of the sun. See render.js for the layout.
+pub fn World.view(w: World, aspect: f32, mut out: [f32]) {
+    if out.len() < 48 { return }
+    let back = v3(std.f32.sin(w.yaw) * std.f32.cos(w.pitch), std.f32.sin(w.pitch), std.f32.cos(w.yaw) * std.f32.cos(w.pitch))
+    // A narrow screen steps back to keep the body in view.
+    let distance = w.distance * std.f32.max(1.0, 1.1 / std.f32.max(aspect, 0.4))
+    let eye = w.target.add(back.scale(distance))
+    let forward = back.neg()
+    let right = forward.cross(v3(0.0, 1.0, 0.0)).normal()
+    let up = right.cross(forward)
+    let f: f32 = 2.4
+    let near: f32 = 0.08
+    let far: f32 = 300.0
+    let a = f / aspect
+    let c = (far + near) / (near - far)
+    let d = 2.0 * far * near / (near - far)
+    let axes: [V3; 3] = [v3(right.x, up.x, -forward.x), v3(right.y, up.y, -forward.y), v3(right.z, up.z, -forward.z)]
+    let shift = v3(-right.dot(eye), -up.dot(eye), forward.dot(eye))
+    for col in 0..3 { cross_column(mut out, col, a * axes[col].x, f * axes[col].y, c * axes[col].z, -axes[col].z) }
+    cross_column(mut out, 3, a * shift.x, f * shift.y, c * shift.z + d, -shift.z)
+    out[16] = eye.x
+    out[17] = eye.y
+    out[18] = eye.z
+    out[19] = w.time
+    out[20] = right.x
+    out[21] = right.y
+    out[22] = right.z
+    out[23] = aspect
+    out[24] = up.x
+    out[25] = up.y
+    out[26] = up.z
+    out[27] = f
+    out[28] = forward.x
+    out[29] = forward.y
+    out[30] = forward.z
+    let l = v3(-0.45, 0.72, 0.5).normal()
+    let lr = v3(0.0, 1.0, 0.0).cross(l).normal()
+    let lu = l.cross(lr)
+    let wide = clampf(distance * 1.5, 7.0, 24.0)
+    // The shadow map moves in whole texels, so that the edges of the shadows hold still.
+    let texel = wide * 2.0 / 2048.0
+    let middle = w.target
+    let mx = std.f32.floor(lr.dot(middle) / texel) * texel
+    let my = std.f32.floor(lu.dot(middle) / texel) * texel
+    let depth: f32 = 40.0
+    let lx: [V3; 3] = [v3(lr.x, lu.x, l.x), v3(lr.y, lu.y, l.y), v3(lr.z, lu.z, l.z)]
+    for col in 0..3 {
+        out[32 + col * 4] = lx[col].x / wide
+        out[32 + col * 4 + 1] = lx[col].y / wide
+        out[32 + col * 4 + 2] = -lx[col].z / depth
+        out[32 + col * 4 + 3] = 0.0
+    }
+    out[44] = -mx / wide
+    out[45] = -my / wide
+    out[46] = l.dot(middle) / depth
+    out[47] = 1.0
+}

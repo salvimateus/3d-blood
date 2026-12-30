@@ -1,0 +1,275 @@
+/// Surface nets over a sampled field, and the meshes that are made once: the ground, the trunks, the heads and
+/// the unit shapes. A vertex is position, normal, colour and one extra number.
+namespace walk
+
+pub const VERTEX: u64 = 10
+
+pub struct Mesh {
+    v: Vec<f32> = []
+    i: Vec<u32> = []
+}
+
+pub fn Mesh.vertex(mut m: Mesh, p: V3, n: V3, color: V3, extra: f32) -> u32 {
+    let at = (m.v.len() / VERTEX).to_u32()
+    for value in [p.x, p.y, p.z, n.x, n.y, n.z, color.x, color.y, color.z, extra] { m.v.push(value) }
+    at
+}
+
+fn Mesh.quad(mut m: Mesh, a: u32, b: u32, c: u32, d: u32) {
+    for n in [a, b, c, a, c, d] { m.i.push(n) }
+}
+
+/// Where the field crosses zero. Each vertex gets the colour and extra number that `paint` gives its point.
+pub fn nets(values: [f32], nx: u64, ny: u64, nz: u64, low: V3, cell: f32, mut points: Vec<V3>, mut indices: Vec<u32>) {
+    let cells: Vec<u32> = Vec.filled<u32>(nx * ny * nz, 4294967295)
+    let offsets: [u64; 8] = [0, 1, nx, nx + 1, nx * ny, nx * ny + 1, nx * ny + nx, nx * ny + nx + 1]
+    let edges: [u64; 24] = [0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5, 7, 0, 4, 1, 5, 2, 6, 3, 7]
+    for k in 0..nz - 1 {
+        for j in 0..ny - 1 {
+            for i in 0..nx - 1 {
+                let at = i + nx * (j + ny * k)
+                let inside: u32 = 0
+                for c in 0..8 { if values[at + offsets[c]] < 0.0 { inside += 1 } }
+                if inside == 0 || inside == 8 { continue }
+                let sum = V3 {}
+                let count: f32 = 0.0
+                for e in 0..12 {
+                    let a = edges[e * 2]
+                    let b = edges[e * 2 + 1]
+                    let va = values[at + offsets[a]]
+                    let vb = values[at + offsets[b]]
+                    if (va < 0.0) == (vb < 0.0) { continue }
+                    let t = va / (va - vb)
+                    let pa = v3((a % 2).to_u32().to_f32(), ((a / 2) % 2).to_u32().to_f32(), (a / 4).to_u32().to_f32())
+                    let pb = v3((b % 2).to_u32().to_f32(), ((b / 2) % 2).to_u32().to_f32(), (b / 4).to_u32().to_f32())
+                    sum = sum.add(pa.lerp(pb, t))
+                    count += 1.0
+                }
+                let local = sum.scale(1.0 / count).add(v3(i.to_u32().to_f32(), j.to_u32().to_f32(), k.to_u32().to_f32()))
+                cells[at] = points.len().to_u32()
+                points.push(low.add(local.scale(cell)))
+            }
+        }
+    }
+    let step: [u64; 3] = [1, nx, nx * ny]
+    let size: [u64; 3] = [nx, ny, nz]
+    for k in 0..nz - 1 {
+        for j in 0..ny - 1 {
+            for i in 0..nx - 1 {
+                let at = i + nx * (j + ny * k)
+                let index: [u64; 3] = [i, j, k]
+                for a in 0..3 {
+                    let u = (a + 1) % 3
+                    let v = (a + 2) % 3
+                    if index[u] == 0 || index[v] == 0 || index[a] + 1 >= size[a] { continue }
+                    let first = values[at]
+                    if (first < 0.0) == (values[at + step[a]] < 0.0) { continue }
+                    let q0 = cells[at - step[u] - step[v]]
+                    let q1 = cells[at - step[v]]
+                    let q2 = cells[at]
+                    let q3 = cells[at - step[u]]
+                    if q0 == 4294967295 || q1 == 4294967295 || q2 == 4294967295 || q3 == 4294967295 { continue }
+                    let quad: [u32; 6] = if first < 0.0 { [q0, q1, q2, q0, q2, q3] } else { [q0, q2, q1, q0, q3, q2] }
+                    for n in quad { indices.push(n) }
+                }
+            }
+        }
+    }
+}
+
+/// Distance to a tapered capsule that may be wider than tall.
+fn Blob.distance(b: Blob, p: V3) -> f32 {
+    // A wide cross section is a round one in a squeezed space.
+    let squeeze = v3(1.0, 1.0, 1.0 / b.wide)
+    let mid = b.a.lerp(b.b, 0.5)
+    let q = p.sub(mid).mul(squeeze)
+    let from = b.a.sub(mid).mul(squeeze)
+    let ab = b.b.sub(mid).mul(squeeze).sub(from)
+    let along = clampf(q.sub(from).dot(ab) / std.f32.max(ab.dot(ab), 0.000001), 0.0, 1.0)
+    q.sub(from.add(ab.scale(along))).length() - mix(b.ra, b.rb, along)
+}
+
+fn field(blobs: [Blob], p: V3) -> (f32, V3) {
+    let best: f32 = 10.0
+    let color = V3 {}
+    for n in 0..blobs.len() {
+        let b = blobs[n]
+        let d = b.distance(p)
+        // A smooth union that also carries the colour across the join.
+        let h = clampf(0.5 + 0.5 * (best - d) / b.blend, 0.0, 1.0)
+        best = mix(best, d, h) - b.blend * h * (1.0 - h)
+        let paint = smooth(0.25, 0.75, h)
+        color = color.lerp(b.color, if n == 0 { 1.0 } else { paint })
+    }
+    (best, color)
+}
+
+/// The skin of a set of blobs. `spine` gives each vertex its place along it: segment plus fraction.
+pub fn skin(blobs: [Blob], cell: f32, spine: [V3], mut m: Mesh) {
+    let low = v3(10.0, 10.0, 10.0)
+    let high = v3(-10.0, -10.0, -10.0)
+    for n in 0..blobs.len() {
+        let b = blobs[n]
+        let r = std.f32.max(b.ra, b.rb) * std.f32.max(b.wide, 1.0) + b.blend + cell * 2.0
+        low = low.min(b.a.min(b.b).sub(v3(r, r, r)))
+        high = high.max(b.a.max(b.b).add(v3(r, r, r)))
+    }
+    let nx = ((high.x - low.x) / cell).to_u64() + 2
+    let ny = ((high.y - low.y) / cell).to_u64() + 2
+    let nz = ((high.z - low.z) / cell).to_u64() + 2
+    let values: Vec<f32> = Vec.filled<f32>(nx * ny * nz, 1.0)
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                let p = low.add(v3(i.to_u32().to_f32(), j.to_u32().to_f32(), k.to_u32().to_f32()).scale(cell))
+                let (d, _) = field(blobs, p)
+                values[i + nx * (j + ny * k)] = d
+            }
+        }
+    }
+    let points: Vec<V3> = []
+    let indices: Vec<u32> = []
+    nets(values.view_of(), nx, ny, nz, low, cell, mut points, mut indices)
+    let base = (m.v.len() / VERTEX).to_u32()
+    let e = cell * 0.5
+    for n in 0..points.len() {
+        let p = points[n]
+        let (_, color) = field(blobs, p)
+        let (a, _) = field(blobs, p.add(v3(e, 0.0, 0.0)))
+        let (b, _) = field(blobs, p.sub(v3(e, 0.0, 0.0)))
+        let (c, _) = field(blobs, p.add(v3(0.0, e, 0.0)))
+        let (d, _) = field(blobs, p.sub(v3(0.0, e, 0.0)))
+        let (f, _) = field(blobs, p.add(v3(0.0, 0.0, e)))
+        let (g, _) = field(blobs, p.sub(v3(0.0, 0.0, e)))
+        let along: f32 = 0.0
+        let nearest: f32 = 100.0
+        for s in 0..(if spine.len() > 1 { spine.len() - 1 } else { 0 }) {
+            let ab = spine[s + 1].sub(spine[s])
+            let t = clampf(p.sub(spine[s]).dot(ab) / std.f32.max(ab.dot(ab), 0.000001), 0.0, 1.0)
+            let away = p.sub(spine[s].add(ab.scale(t))).length()
+            if away < nearest {
+                nearest = away
+                along = s.to_u32().to_f32() + t
+            }
+        }
+        let _ = m.vertex(p, v3(a - b, c - d, f - g).normal(), color, along)
+    }
+    for n in 0..indices.len() { m.i.push(indices[n] + base) }
+}
+
+fn ground_color(material: u32, p: V3, n: V3) -> V3 {
+    let patch = noise(p.scale(0.9)) * 0.5 + noise(p.scale(3.7)) * 0.3
+    let color = if material == GROUND_SAND { rgb(0xb67c48) } else if material == GROUND_WOOD { rgb(0x7a4a28) } else if material == GROUND_STONE { rgb(0x77706c) } else if material == GROUND_CLIFF { rgb(0x9c4f30) } else { rgb(0x7c5644) }
+    // Sand settles on what faces up.
+    if material == GROUND_ROCK || material == GROUND_CLIFF { color = color.lerp(rgb(0xd0a06a), smooth(0.9, 0.995, n.y) * 0.22) }
+    // Layers of the cliffs.
+    if material == GROUND_CLIFF {
+        let band = noise(v3(0.3, p.y * 2.6 + noise(p.scale(0.3)), 0.7))
+        color = color.lerp(rgb(0xe0a870), smooth(0.1, 0.5, band) * 0.6).lerp(rgb(0x6e3a2a), smooth(0.1, 0.5, -band) * 0.6)
+    }
+    color.scale(1.0 + patch * 0.35)
+}
+
+/// The mesh of the ground, from the same grid that the walkers read.
+pub fn ground_mesh(t: Terrain, mut m: Mesh) {
+    let points: Vec<V3> = []
+    let indices: Vec<u32> = []
+    nets(t.values.view_of(), t.nx, t.ny, t.nz, t.low, t.cell, mut points, mut indices)
+    let base = (m.v.len() / VERTEX).to_u32()
+    for n in 0..points.len() {
+        let p = points[n]
+        let normal = t.normal(p)
+        let (_, material) = t.exact(p)
+        let _ = m.vertex(p, normal, ground_color(material, p, normal), material.to_f32())
+    }
+    for n in 0..indices.len() { m.i.push(indices[n] + base) }
+}
+
+/// A tube along x from 0 to 1 that bulges like a muscle. The radius at both ends is 1 and `end`.
+pub fn tube(mut m: Mesh, end: f32, bulge: f32) {
+    let rows: u32 = 14
+    let around: u32 = 14
+    let base = (m.v.len() / VERTEX).to_u32()
+    let white = v3(1.0, 1.0, 1.0)
+    for r in 0..rows {
+        // Three rows close each end into a ball.
+        let x: f32 = 0.0
+        let radius: f32 = 0.0
+        let cap: f32 = 0.0
+        if r < 3 {
+            let a = r.to_f32() / 3.0 * 1.5707963
+            radius = std.f32.sin(a)
+            cap = -std.f32.cos(a)
+        } else if r >= rows - 3 {
+            let a = (rows - 1 - r).to_f32() / 3.0 * 1.5707963
+            radius = std.f32.sin(a) * end
+            cap = std.f32.cos(a) * end
+            x = 1.0
+        } else {
+            let t = (r - 3).to_f32() / (rows - 7).to_f32()
+            radius = mix(1.0, end, t) * (1.0 + bulge * std.f32.sin(t * 3.14159265) * (1.0 - t * 0.5))
+            x = t
+        }
+        for c in 0..around {
+            let a = c.to_f32() / (around - 1).to_f32() * 6.2831853
+            let normal = v3(cap * 0.8, std.f32.cos(a) * (if radius > 0.01 { 1.0 } else { 0.0 }), std.f32.sin(a) * (if radius > 0.01 { 1.0 } else { 0.0 })).normal()
+            // The extra number carries how far the cap sticks out along the axis, in radii.
+            let _ = m.vertex(v3(x, std.f32.cos(a) * radius, std.f32.sin(a) * radius), normal, white, cap)
+        }
+    }
+    for r in 0..rows - 1 {
+        for c in 0..around - 1 {
+            let a = base + r * around + c
+            m.quad(a, a + 1, a + around + 1, a + around)
+        }
+    }
+}
+
+/// A sphere of radius 1; `bumps` makes a rock of it.
+pub fn ball(mut m: Mesh, bumps: f32) {
+    let rows: u32 = 16
+    let around: u32 = 24
+    let base = (m.v.len() / VERTEX).to_u32()
+    for r in 0..rows {
+        let lat = (r.to_f32() / (rows - 1).to_f32() - 0.5) * 3.14159265
+        for c in 0..around {
+            let lon = c.to_f32() / (around - 1).to_f32() * 6.2831853
+            let d = v3(std.f32.cos(lat) * std.f32.cos(lon), std.f32.sin(lat), -std.f32.cos(lat) * std.f32.sin(lon))
+            let size = 1.0 + noise(d.scale(2.1)) * bumps + noise(d.scale(5.0)) * bumps * 0.4
+            let _ = m.vertex(d.scale(size), d, v3(1.0, 1.0, 1.0), 0.0)
+        }
+    }
+    for r in 0..rows - 1 {
+        for c in 0..around - 1 {
+            let a = base + r * around + c
+            m.quad(a, a + 1, a + around + 1, a + around)
+        }
+    }
+}
+
+/// A box from -1 to 1 with soft edges.
+pub fn cube(mut m: Mesh) {
+    let signs: [f32; 6] = [-1.0, -0.86, -0.7, 0.7, 0.86, 1.0]
+    for face in 0..6 {
+        let axis = face / 2
+        let side: f32 = if face % 2 == 0 { 1.0 } else { -1.0 }
+        let n: V3 = if axis == 0 { v3(side, 0.0, 0.0) } else if axis == 1 { v3(0.0, side, 0.0) } else { v3(0.0, 0.0, side) }
+        let u: V3 = if axis == 0 { v3(0.0, 0.0, -side) } else if axis == 1 { v3(1.0, 0.0, 0.0) } else { v3(side, 0.0, 0.0) }
+        let w = n.cross(u)
+        let base = (m.v.len() / VERTEX).to_u32()
+        for r in 0..6 {
+            for c in 0..6 {
+                let p = n.add(u.scale(signs[c])).add(w.scale(signs[r]))
+                let core = v3(clampf(p.x, -0.82, 0.82), clampf(p.y, -0.82, 0.82), clampf(p.z, -0.82, 0.82))
+                let out = p.sub(core).normal()
+                let _ = m.vertex(core.add(out.scale(0.18)), out, v3(1.0, 1.0, 1.0), 0.0)
+            }
+        }
+        for r in 0..5 {
+            for c in 0..5 {
+                let a = base + r.to_u32() * 6 + c.to_u32()
+                m.quad(a, a + 1, a + 7, a + 6)
+            }
+        }
+    }
+}

@@ -1,0 +1,206 @@
+namespace solid
+
+const DT: f32 = 0.016666667
+
+/// Flat start, then slopes, steps, bumps and gaps of random size.
+fn World.random_ground(mut w: World, mut rng: Rng) {
+    let c = rgb(0x6f5241)
+    let x: f32 = -3.0
+    let y: f32 = 0.0
+    w.ground_run(x, y, 2.0, y, c)
+    x = 2.0
+    while x < 20.0 {
+        let kind = (rng.unit() * 5.0).to_u64().to_u32()
+        let len = rng.range(1.0, 2.4)
+        if kind == 0 {
+            w.ground_run(x, y, x + len, y, c)
+        } else if kind == 1 {
+            let next = clampf(y + len * rng.range(-0.4, 0.4), -0.9, 1.2)
+            w.ground_run(x, y, x + len, next, c)
+            y = next
+        } else if kind == 2 {
+            y = clampf(y + rng.range(-0.22, 0.22), -0.9, 1.2)
+            w.ground_run(x, y, x + len, y, c)
+        } else if kind == 3 {
+            w.ground_run(x, y, x + len, y, c)
+            for _ in 0..3u32 {
+                let bx = x + rng.range(0.1, len - 0.1)
+                let h = rng.range(0.04, 0.14)
+                let _ = w.slab(v2(bx - 0.16, y - 0.05), v2(bx + 0.16, y - 0.05), v2(bx + 0.05, y + h), v2(bx - 0.07, y + h * 0.9), MAT_STONE, c)
+            }
+        } else {
+            let gap = rng.range(0.12, 0.34)
+            w.ground_run(x + gap, y, x + len, y, c)
+        }
+        x += len
+    }
+    w.ground_run(x, y, x + 6.0, y, c)
+}
+
+/// The worst of the planted feet: how far the drawn ankle misses its place, how far a foot moved on
+/// fixed ground, and the angle of the drawn sole against the ground under it.
+struct Measure {
+    slide: f32 = 0.0
+    tilt: f32 = 0.0
+    held: [V2; 8] = [V2 {}; 8]
+    was: [bool; 8] = [false; 8]
+    mark: [u32; 8] = [0; 8]
+    loaded: u64 = 0
+}
+
+fn Measure.take(mut m: Measure, c: Creature, w: World) {
+    let g = c.figure(w)
+    for i in 0..c.n {
+        let l = c.legs[i]
+        let on = l.planted && c.mode == GROUNDED
+        if on {
+            m.loaded += 1
+            m.slide = std.f32.max(m.slide, g.ankles[i].sub(c.ankle(i)).length())
+            // The same landing, on rock: the foot must be where it was in the step before.
+            if m.was[i] && l.body != NO && w.bodies[l.body.to_u64()].mass <= 0.0 && l.foot.sub(m.held[i]).length() < 0.02 {
+                m.slide = std.f32.max(m.slide, l.foot.sub(m.held[i]).length())
+            }
+            m.held[i] = l.foot
+            let sole = g.toes[i].sub(g.heels[i]).normal().scale(c.face)
+            let under = w.ray(l.foot.add(l.normal.scale(0.03)), l.normal.neg(), 0.08)
+            if under.ok {
+                let along = v2(under.n.y, -under.n.x)
+                m.tilt = std.f32.max(m.tilt, std.f32.abs(std.f32.atan2(sole.cross(along), sole.dot(along))) * 57.29578)
+            }
+        }
+        m.was[i] = on
+    }
+}
+
+fn walker(mut w: World, kind: u32, at: V2) -> Creature {
+    let c = Creature {}
+    c.build(mut w, species_of(kind, born_pairs(kind), 1.0, 1.0, 1.0))
+    c.spawn(mut w, at)
+    c
+}
+
+test "planted feet do not slide and the soles lie on the ground, on a hundred random terrains" {
+    let seeds = Rng { state: 77123 }
+    for kind in 0..4u32 {
+        let done: u32 = 0
+        let fallen: u32 = 0
+        let m = Measure {}
+        for t in 0..100u32 {
+            let w = World.new()
+            let rng = Rng { state: 1000 + (t * 7919).to_u64() }
+            w.random_ground(mut rng)
+            let c = walker(mut w, kind, v2(0.0, 1.0))
+            let stuck: f32 = 0.0
+            let last: f32 = 0.0
+            for s in 0..1500u32 {
+                let jump = stuck > 0.6
+                if jump { stuck = 0.0 }
+                c.step(mut w, Command { way: v2(1.0, 0.0), jump }, DT)
+                assert(c.p.finite() && c.v.finite())
+                m.take(c, w)
+                if s % 6 == 5 {
+                    stuck = if c.p.x - last < 0.02 { stuck + 0.1 } else { 0.0 }
+                    last = c.p.x
+                }
+                if c.p.y < -4.0 || c.p.x > 19.0 { break }
+            }
+            if c.p.x > 19.0 { done += 1 }
+            if c.falls > 0 { fallen += 1 }
+        }
+        let slide = m.slide * 1000.0
+        let tilt = m.tilt
+        let loaded = m.loaded
+        let _ = dbg("body $kind: crossed $done of 100, fell in $fallen, worst slide $slide mm, worst sole angle $tilt deg, loaded foot steps $loaded")
+        assert(m.slide < 0.005)
+        assert(m.tilt < 5.0)
+        assert(done >= 80)
+    }
+}
+
+test "a push is taken by steps, a hard blow by a fall, and the body gets up by itself" {
+    let seeds = Rng { state: 5 }
+    for kind in 0..4u32 {
+        let kept: f32 = 0.0
+        let felled: f32 = 0.0
+        for k in 1..16u32 {
+            let push = k.to_f32() * 0.5
+            let w = World.new()
+            w.ground_run(-30.0, 0.0, 30.0, 0.0, rgb(0x6f5241))
+            let c = walker(mut w, kind, v2(0.0, 1.0))
+            for _ in 0..40u32 { c.step(mut w, Command {}, DT) }
+            c.kick(v2(-push, 0.0))
+            for _ in 0..480u32 {
+                c.step(mut w, Command {}, DT)
+                w.step()
+                assert(c.p.finite())
+            }
+            // On its feet again in every case.
+            assert(c.mode == GROUNDED)
+            assert(c.p.y > c.s.height * 0.75)
+            if c.falls == 0 && push > kept { kept = push }
+            if c.falls > 0 && felled == 0.0 { felled = push }
+        }
+        let _ = dbg("body $kind: keeps its feet up to $kept m/s of push, falls from $felled m/s, and got up after all of them")
+        assert(kept >= 1.0)
+        assert(felled > 0.0)
+    }
+}
+
+test "every body reaches the end of the journey" {
+    for kind in 0..4u32 {
+        let g = Game.new(kind)
+        let stuck: f32 = 0.0
+        let last: f32 = 0.0
+        for s in 0..7200u32 {
+            let hit: u32 = if stuck > 0.7 { BTN_A } else { 0 }
+            if hit != 0 { stuck = 0.0 }
+            g.tick(Input { lx: 1.0, hit, device: 1 })
+            if s % 6 == 5 {
+                stuck = if g.c.p.x - last < 0.02 { stuck + 0.1 } else { 0.0 }
+                last = g.c.p.x
+            }
+            if g.arrived { break }
+        }
+        let x = g.c.p.x
+        let falls = g.c.falls
+        let _ = dbg("body $kind: reached $x with $falls falls")
+        assert(g.arrived)
+    }
+}
+
+test "the spider climbs its thread, walks on the ceiling and drops again" {
+    let g = Game.new(2 + 12)
+    for _ in 0..60u32 { g.tick(Input {}) }
+    g.tick(Input { hit: BTN_LB, device: 1 })
+    assert(g.c.mode == SILK)
+    for _ in 0..240u32 { g.tick(Input { ly: 1.0, device: 1 }) }
+    let y = g.c.p.y
+    let upy = g.c.up.y
+    let from = g.c.p.x
+    let _ = dbg("on the ceiling at height $y with up $upy")
+    assert(g.c.mode == GROUNDED && y > 2.4 && upy < -0.9)
+    for _ in 0..90u32 { g.tick(Input { lx: 1.0, device: 1 }) }
+    let moved = g.c.p.x - from
+    let held = g.c.p.y
+    let _ = dbg("walked $moved on the ceiling, at height $held")
+    assert(moved > 0.5 && held > 2.2)
+    g.tick(Input { hit: BTN_A, device: 1 })
+    for _ in 0..180u32 { g.tick(Input {}) }
+    assert(g.c.p.y < 1.5 && g.c.up.y > 0.8)
+}
+
+test "no NaN and nothing through the floor with random input, balls and blocks" {
+    for kind in 0..4u32 {
+        let g = Game.new(kind)
+        let rng = Rng { state: 99 + kind.to_u64() }
+        let lx: f32 = 1.0
+        for s in 0..1800u32 {
+            if s % 40 == 0 { lx = rng.range(-1.0, 1.0) }
+            let hit: u32 = if s % 90 == 30 { BTN_A } else if s % 130 == 50 { BTN_B } else if s % 200 == 90 { BTN_LB } else if s % 170 == 10 { BTN_RB } else { 0 }
+            g.tick(Input { lx, ly: rng.range(-1.0, 1.0), hit, mx: rng.range(-0.8, 0.8), my: rng.range(-0.6, 0.6), pressed: s % 150 == 0, down: s % 150 < 4, rt: if s % 300 > 150 { 1.0f32 } else { 0.0 } })
+            assert(g.c.p.finite() && g.c.v.finite())
+        }
+        assert(g.w.all_finite())
+        assert(g.c.p.y > -3.0 && g.c.p.x > -10.5 && g.c.p.x < 76.5)
+    }
+}

@@ -1,0 +1,11 @@
+  #who { position: fixed; left: 50%; top: 4.2rem; translate: -50% 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 0.4rem; width: max-content; max-width: calc(100vw - 1rem); }
+  [aria-pressed="true"] { background: oklch(52% 0.14 40); }
+  #editor { position: fixed; right: 0.6rem; top: 7.2rem; display: grid; gap: 0.35rem; font-size: 0.75rem; max-width: 15rem; }
+  #editor button { font-size: 0.8rem; }
+  #editor label { display: none; grid-template-columns: 1fr auto; column-gap: 0.5rem; }
+  #editor.open label { display: grid; }
+  #editor input { grid-column: 1; width: 12rem; accent-color: #ff9d5c; }
+  #editor b { grid-column: 2; font-variant-numeric: tabular-nums; }
+  #won { position: fixed; left: 50%; top: 30%; translate: -50% 0; font-size: 1.3rem; }
+  #won[hidden] { display: none; }
+  @media (max-width: 40rem) { #who { top: 6.6rem; } #editor { top: auto; bottom: 7.6rem; right: 0.4rem; } #editor input { width: 8rem; } }

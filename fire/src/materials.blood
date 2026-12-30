@@ -1,0 +1,99 @@
+/// The table of materials. Every behaviour of a piece comes from these values.
+/// Values are the usual handbook figures, rounded; `burn` is the game time of a whole piece.
+namespace fire
+
+@derive(Copy)
+pub struct Material {
+    /// kg/m3, J/(kg K), W/(m K).
+    density: f32
+    heat: f32
+    conduct: f32
+    /// Kelvin where it starts to give off gas and where that reaches its full rate.
+    ignite: f32
+    full: f32
+    /// Seconds to give off all its gas at the full rate.
+    burn: f32
+    /// Heat of combustion, MJ/kg. Zero does not burn.
+    energy: f32
+    /// Share of the fuel that stays as glowing char, and share left when all is burnt.
+    char: f32
+    residue: f32
+    /// Water held, kg per kg.
+    moisture: f32
+    soot: f32
+    /// Kelvin where it turns liquid and where it sags under its own weight; zero never.
+    melt: f32
+    soften: f32
+    /// 0 none, 1 green, 2 blue, 3 orange: the colour it gives a flame.
+    tint: u32
+    /// 1 carries its own oxygen.
+    oxidiser: f32
+    /// 0 round, 1 square, 2 lump.
+    shape: u32
+}
+
+pub const LOG: u32 = 0
+pub const WET_LOG: u32 = 1
+pub const COAL: u32 = 2
+pub const STRAW: u32 = 3
+pub const CLOTH: u32 = 4
+pub const GAS_CAN: u32 = 5
+pub const PROPANE: u32 = 6
+pub const POWDER: u32 = 7
+pub const FIREWORK: u32 = 8
+pub const RUBBER: u32 = 9
+pub const ROPE: u32 = 10
+pub const PLASTIC: u32 = 11
+pub const STONE: u32 = 12
+pub const STEEL: u32 = 13
+pub const GLASS: u32 = 14
+pub const COPPER: u32 = 15
+pub const BLUE_SALT: u32 = 16
+pub const ORANGE_SALT: u32 = 17
+pub const ICE: u32 = 18
+pub const SAND: u32 = 19
+pub const BOARD: u32 = 20
+pub const GRASS: u32 = 21
+pub const MATERIALS: u32 = 22
+/// Floats per material in the copy that JavaScript reads.
+pub const MATERIAL_FLOATS: u64 = 16
+
+pub fn material(id: u32) -> Material {
+    let t: [Material; 22] = [
+        Material { density: 480.0, heat: 1700.0, conduct: 0.12, ignite: 500.0, full: 760.0, burn: 150.0, energy: 17.0, char: 0.55, residue: 0.08, moisture: 0.10, soot: 0.12, melt: 0.0, soften: 0.0, tint: 0, oxidiser: 0.0, shape: 0 },
+        Material { density: 750.0, heat: 2400.0, conduct: 0.25, ignite: 500.0, full: 760.0, burn: 160.0, energy: 16.0, char: 0.55, residue: 0.08, moisture: 0.85, soot: 0.45, melt: 0.0, soften: 0.0, tint: 0, oxidiser: 0.0, shape: 0 },
+        Material { density: 320.0, heat: 1300.0, conduct: 0.2, ignite: 620.0, full: 850.0, burn: 260.0, energy: 29.0, char: 0.9, residue: 0.1, moisture: 0.03, soot: 0.03, melt: 0.0, soften: 0.0, tint: 0, oxidiser: 0.0, shape: 2 },
+        Material { density: 110.0, heat: 1600.0, conduct: 0.06, ignite: 480.0, full: 640.0, burn: 26.0, energy: 16.0, char: 0.15, residue: 0.06, moisture: 0.08, soot: 0.25, melt: 0.0, soften: 0.0, tint: 0, oxidiser: 0.0, shape: 1 },
+        Material { density: 320.0, heat: 1300.0, conduct: 0.06, ignite: 490.0, full: 620.0, burn: 11.0, energy: 18.0, char: 0.08, residue: 0.05, moisture: 0.04, soot: 0.3, melt: 0.0, soften: 0.0, tint: 0, oxidiser: 0.0, shape: 1 },
+        Material { density: 900.0, heat: 2000.0, conduct: 0.15, ignite: 330.0, full: 420.0, burn: 20.0, energy: 44.0, char: 0.0, residue: 0.45, moisture: 0.0, soot: 0.5, melt: 0.0, soften: 0.0, tint: 0, oxidiser: 0.0, shape: 1 },
+        Material { density: 700.0, heat: 500.0, conduct: 40.0, ignite: 740.0, full: 760.0, burn: 6.0, energy: 46.0, char: 0.0, residue: 0.4, moisture: 0.0, soot: 0.05, melt: 0.0, soften: 0.0, tint: 0, oxidiser: 0.0, shape: 0 },
+        Material { density: 950.0, heat: 1000.0, conduct: 0.2, ignite: 520.0, full: 560.0, burn: 0.12, energy: 3.0, char: 0.0, residue: 0.05, moisture: 0.0, soot: 0.6, melt: 0.0, soften: 0.0, tint: 0, oxidiser: 1.0, shape: 2 },
+        Material { density: 600.0, heat: 1300.0, conduct: 0.15, ignite: 540.0, full: 600.0, burn: 5.0, energy: 4.0, char: 0.0, residue: 0.1, moisture: 0.0, soot: 0.3, melt: 0.0, soften: 0.0, tint: 3, oxidiser: 1.0, shape: 0 },
+        Material { density: 1100.0, heat: 1900.0, conduct: 0.16, ignite: 620.0, full: 780.0, burn: 110.0, energy: 33.0, char: 0.3, residue: 0.2, moisture: 0.0, soot: 1.0, melt: 0.0, soften: 0.0, tint: 0, oxidiser: 0.0, shape: 0 },
+        Material { density: 600.0, heat: 1400.0, conduct: 0.08, ignite: 520.0, full: 680.0, burn: 14.0, energy: 16.0, char: 0.25, residue: 0.04, moisture: 0.08, soot: 0.2, melt: 0.0, soften: 0.0, tint: 0, oxidiser: 0.0, shape: 0 },
+        Material { density: 940.0, heat: 2200.0, conduct: 0.3, ignite: 610.0, full: 720.0, burn: 40.0, energy: 43.0, char: 0.0, residue: 0.03, moisture: 0.0, soot: 0.55, melt: 420.0, soften: 390.0, tint: 0, oxidiser: 0.0, shape: 1 },
+        Material { density: 2600.0, heat: 850.0, conduct: 2.5, ignite: 0.0, full: 0.0, burn: 1.0, energy: 0.0, char: 0.0, residue: 1.0, moisture: 0.0, soot: 0.0, melt: 1500.0, soften: 0.0, tint: 0, oxidiser: 0.0, shape: 2 },
+        Material { density: 7800.0, heat: 500.0, conduct: 45.0, ignite: 0.0, full: 0.0, burn: 1.0, energy: 0.0, char: 0.0, residue: 1.0, moisture: 0.0, soot: 0.0, melt: 1700.0, soften: 780.0, tint: 0, oxidiser: 0.0, shape: 0 },
+        Material { density: 2500.0, heat: 840.0, conduct: 1.0, ignite: 0.0, full: 0.0, burn: 1.0, energy: 0.0, char: 0.0, residue: 1.0, moisture: 0.0, soot: 0.0, melt: 1100.0, soften: 850.0, tint: 0, oxidiser: 0.0, shape: 1 },
+        Material { density: 8900.0, heat: 390.0, conduct: 390.0, ignite: 0.0, full: 0.0, burn: 1.0, energy: 0.0, char: 0.0, residue: 1.0, moisture: 0.0, soot: 0.0, melt: 1360.0, soften: 0.0, tint: 1, oxidiser: 0.0, shape: 0 },
+        Material { density: 2100.0, heat: 800.0, conduct: 1.0, ignite: 0.0, full: 0.0, burn: 1.0, energy: 0.0, char: 0.0, residue: 1.0, moisture: 0.0, soot: 0.0, melt: 1300.0, soften: 0.0, tint: 2, oxidiser: 0.0, shape: 2 },
+        Material { density: 2160.0, heat: 860.0, conduct: 1.0, ignite: 0.0, full: 0.0, burn: 1.0, energy: 0.0, char: 0.0, residue: 1.0, moisture: 0.0, soot: 0.0, melt: 1070.0, soften: 0.0, tint: 3, oxidiser: 0.0, shape: 2 },
+        Material { density: 917.0, heat: 2100.0, conduct: 2.2, ignite: 0.0, full: 0.0, burn: 1.0, energy: 0.0, char: 0.0, residue: 0.0, moisture: 0.0, soot: 0.0, melt: 273.0, soften: 0.0, tint: 0, oxidiser: 0.0, shape: 1 },
+        Material { density: 1600.0, heat: 830.0, conduct: 0.3, ignite: 0.0, full: 0.0, burn: 1.0, energy: 0.0, char: 0.0, residue: 1.0, moisture: 0.0, soot: 0.0, melt: 1900.0, soften: 0.0, tint: 0, oxidiser: 0.0, shape: 2 },
+        Material { density: 480.0, heat: 1700.0, conduct: 0.12, ignite: 500.0, full: 740.0, burn: 80.0, energy: 17.0, char: 0.45, residue: 0.06, moisture: 0.10, soot: 0.15, melt: 0.0, soften: 0.0, tint: 0, oxidiser: 0.0, shape: 1 },
+        Material { density: 200.0, heat: 1600.0, conduct: 0.05, ignite: 470.0, full: 600.0, burn: 6.0, energy: 16.0, char: 0.1, residue: 0.05, moisture: 0.07, soot: 0.15, melt: 0.0, soften: 0.0, tint: 0, oxidiser: 0.0, shape: 1 },
+    ]
+    t[std.num.min(id, MATERIALS - 1).to_u64()]
+}
+
+pub fn write_materials(mut out: [f32]) {
+    for id in 0..MATERIALS {
+        let m = material(id)
+        let v: [f32; 16] = [m.density, m.heat, m.conduct, m.ignite, m.full, m.burn, m.energy, m.char, m.residue, m.moisture, m.soot, m.melt, m.soften, m.tint.to_f32(), m.oxidiser, m.shape.to_f32()]
+        let o = id.to_u64() * MATERIAL_FLOATS
+        if o + 16 > out.len() { break }
+        for k in 0..16 {
+            out[o + k] = v[k]
+        }
+    }
+}

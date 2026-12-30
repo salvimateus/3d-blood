@@ -10,7 +10,7 @@ let stepTime = 0;
 function post(events) {
   const state = sim.read();
   if (events) state.events = events;
-  const buffers = [state.water, state.grains, state.goo, state.bodies, state.parts, state.hud, state.events, state.sdf, state.material]
+  const buffers = [state.water, state.grains, state.goo, state.bodies, state.parts, state.hud, state.events, state.sdf, state.material, state.gasA, state.gasB]
     .filter(Boolean)
     .map((array) => array.buffer);
   state.stepTime = stepTime;

@@ -1,0 +1,958 @@
+/// The clearing: pieces of many materials, liquid fuel on the ground, the extinguishers, the embers
+/// and the books of water.
+namespace fire
+
+pub const PIECES: u64 = 1200
+pub const DROPS: u64 = 9000
+pub const EMBERS: u64 = 3000
+pub const SOURCES: u64 = 2400
+/// Floats of one source for the gas: place, radius, fuel, heat, vapour, solid, soot, tint, speed, inert.
+pub const SOURCE: u64 = 16
+/// Floats of one piece for drawing.
+pub const DRAWN: u64 = 16
+const DROP: f32 = 0.008
+const HOSE: f32 = 4.0
+pub const GROUND: u64 = 112
+pub const SPAN: f32 = 14.0
+pub const COARSE_X: u64 = 32
+pub const COARSE_Y: u64 = 48
+pub const WIDE: f32 = 6.4
+pub const TALL: f32 = 9.6
+
+/// Kinds of a drop: 0 water, 1 splash, 2 foam, 3 sand, 4 burning liquid.
+@derive(Copy)
+pub struct Drop {
+    at: V3
+    speed: V3
+    mass: f32
+    kind: u32
+}
+
+@derive(Copy)
+pub struct Ember {
+    at: V3
+    speed: V3
+    age: f32
+    life: f32
+    size: f32
+    tint: u32
+}
+
+/// Something that acts for a while: 0 a fireball, 1 a cloud of carbon dioxide, 2 a rocket.
+@derive(Copy)
+pub struct Burst {
+    at: V3
+    speed: V3
+    age: f32
+    life: f32
+    kind: u32
+}
+
+pub struct World {
+    pieces: Vec<Piece>
+    drops: Vec<Drop>
+    next_drop: u64
+    embers: Vec<Ember>
+    next_ember: u64
+    bursts: Vec<Burst>
+    /// Ground maps: water, liquid fuel, foam or sand cover, and how hot the liquid is.
+    wet: Vec<f32>
+    oil: Vec<f32>
+    cover: Vec<f32>
+    alight: Vec<f32>
+    random: u32
+    owed: f32
+    time: f32
+    cam: Camera
+    poured: f64
+    boiled: f64
+    lost: f64
+    melted: f64
+    steam: Vec<f32>
+    heat_out: f32
+    steaming: f32
+    fuel_start: f32
+    boom: f32
+}
+
+pub fn World.new() -> World {
+    let w = World {
+        pieces: [],
+        drops: Vec.filled<Drop>(DROPS, Drop { at: v3(0.0, -10.0, 0.0), speed: v3(0.0, 0.0, 0.0), mass: 0.0, kind: 0 }),
+        next_drop: 0,
+        embers: Vec.filled<Ember>(EMBERS, Ember { at: v3(0.0, -10.0, 0.0), speed: v3(0.0, 0.0, 0.0), age: 1.0, life: 0.0, size: 0.0, tint: 0 }),
+        next_ember: 0,
+        bursts: [],
+        wet: Vec.filled<f32>(GROUND * GROUND, 0.0),
+        oil: Vec.filled<f32>(GROUND * GROUND, 0.0),
+        cover: Vec.filled<f32>(GROUND * GROUND, 0.0),
+        alight: Vec.filled<f32>(GROUND * GROUND, 0.0),
+        random: 7,
+        owed: 0.0,
+        time: 0.0,
+        cam: Camera.new(),
+        poured: 0.0,
+        boiled: 0.0,
+        lost: 0.0,
+        melted: 0.0,
+        steam: [],
+        heat_out: 0.0,
+        steaming: 0.0,
+        fuel_start: 0.0,
+        boom: 0.0,
+    }
+    build(mut w)
+    w
+}
+
+fn rand(mut w: World) -> f32 {
+    w.random = xorshift(w.random)
+    (w.random >> 8).to_f32() / 16777216.0
+}
+
+fn jitter(mut w: World) -> f32 { rand(mut w) - 0.5 }
+
+@overflow(wrap)
+fn xorshift(x: u32) -> u32 {
+    let a = x ^ (x << 13)
+    let b = a ^ (a >> 17)
+    b ^ (b << 5)
+}
+
+/// Splits a timber into pieces. With `chain`, each one is held by the one before.
+fn timber(mut w: World, a: V3, b: V3, r: f32, mat: u32, parts: u32, under_a: u32, under_b: u32, chain: bool) -> u32 {
+    let first = w.pieces.len().to_u32()
+    if w.pieces.len() + parts.to_u64() > PIECES { return first }
+    for k in 0..parts {
+        let p = piece(a.add(b.sub(a).mul(k.to_f32() / parts.to_f32())), a.add(b.sub(a).mul((k + 1).to_f32() / parts.to_f32())), r, mat)
+        p.held_a = if k == 0 || !chain { under_a } else { first + k - 1 }
+        p.held_b = if k == 0 || !chain { under_b } else { NONE }
+        w.pieces.push(p)
+    }
+    first
+}
+
+/// A free thing: it falls to whatever is under it.
+fn loose(mut w: World, a: V3, b: V3, r: f32, mat: u32, parts: u32) {
+    let first = timber(mut w, a, b, r, mat, parts, NONE, NONE, false)
+    for k in first.to_u64()..w.pieces.len() {
+        w.pieces[k].falling = 0.01
+    }
+}
+
+fn build(mut w: World) {
+    for k in 0..3 {
+        let z = (k.to_f32() - 1.0) * 0.36
+        timber(mut w, v3(-0.75, 0.11, z), v3(0.75, 0.11, z), 0.105, LOG, 6, NONE, NONE, false)
+    }
+    for k in 0..3 {
+        let x = (k.to_f32() - 1.0) * 0.38
+        timber(mut w, v3(x, 0.3, -0.68), v3(x, 0.3, 0.68), 0.085, LOG, 5, NONE, NONE, false)
+    }
+    for k in 0u32..11u32 {
+        let angle = k.to_f32() / 11.0 * 6.28318 + hashf(k, 3, 1) * 0.35
+        let out = 0.74 + hashf(k, 4, 1) * 0.16
+        let foot = v3(std.f32.cos(angle) * out, 0.07, std.f32.sin(angle) * out)
+        let head = v3(std.f32.cos(angle + 2.6) * 0.09, 1.12 + hashf(k, 5, 1) * 0.3, std.f32.sin(angle + 2.6) * 0.09)
+        timber(mut w, foot, head, 0.052 + hashf(k, 6, 1) * 0.022, LOG, 6, NONE, NONE, true)
+    }
+    for k in 0u32..18u32 {
+        let angle = hashf(k, 7, 2) * 6.28318
+        let c = v3((hashf(k, 8, 2) - 0.5) * 0.7, 0.42 + hashf(k, 9, 2) * 0.12, (hashf(k, 10, 2) - 0.5) * 0.7)
+        let d = v3(std.f32.cos(angle) * 0.22, (hashf(k, 11, 2) - 0.5) * 0.1, std.f32.sin(angle) * 0.22)
+        timber(mut w, c.sub(d), c.add(d), 0.016, STRAW, 2, NONE, NONE, false)
+    }
+    // A ring of stones around the fire.
+    for k in 0u32..18u32 {
+        let angle = k.to_f32() / 18.0 * 6.28318
+        let at = v3(std.f32.cos(angle) * 1.05, 0.08, std.f32.sin(angle) * 1.05)
+        timber(mut w, at, at.add(v3(-std.f32.sin(angle) * 0.1, 0.0, std.f32.cos(angle) * 0.1)), 0.11 + hashf(k, 1, 4) * 0.05, STONE, 1, NONE, NONE, false)
+    }
+    tower(mut w, v3(2.25, 0.0, -0.75))
+    for k in 0u32..220u32 {
+        let angle = hashf(k, 1, 9) * 6.28318
+        let reach = 1.3 + hashf(k, 2, 9) * 1.6
+        let at = v3(std.f32.cos(angle) * reach, 0.0, std.f32.sin(angle) * reach)
+        let tower_way = at.x > 0.7 && absf(at.z + at.x * 0.3) < 0.75
+        if !tower_way && hashf(k, 3, 9) < 0.66 { continue }
+        let top = v3(at.x + (hashf(k, 4, 9) - 0.5) * 0.12, 0.2 + hashf(k, 5, 9) * 0.16, at.z + (hashf(k, 6, 9) - 0.5) * 0.12)
+        timber(mut w, at, top, 0.022, GRASS, 1, NONE, NONE, false)
+    }
+    // Some of the things of the palette, already there.
+    place(mut w, STRAW, -1.9, -1.1)
+    place(mut w, GAS_CAN, -1.6, 1.8)
+    place(mut w, PROPANE, 1.4, 2.0)
+    place(mut w, RUBBER, -2.3, 0.4)
+    place(mut w, ICE, 1.9, 1.0)
+    place(mut w, STEEL, -0.2, -2.0)
+    place(mut w, COPPER, 0.95, -1.45)
+    w.fuel_start = fuel_left(w)
+}
+
+fn tower(mut w: World, at: V3) {
+    let posts: [u32; 4] = [0; 4]
+    for k in 0..4 {
+        let x = at.x + (if k % 2 == 0 { -0.5 } else { 0.5 })
+        let z = at.z + (if k / 2 == 0 { -0.5 } else { 0.5 })
+        posts[k] = timber(mut w, v3(x, 0.0, z), v3(x, 2.1, z), 0.065, BOARD, 7, NONE, NONE, true)
+    }
+    let order: [u32; 4] = [0, 1, 3, 2]
+    for k in 0..4 {
+        let m = posts[order[k].to_u64()]
+        let n = posts[order[(k + 1) % 4].to_u64()]
+        let p = w.pieces[m.to_u64()].a
+        let q = w.pieces[n.to_u64()].a
+        timber(mut w, v3(p.x, 0.35, p.z), v3(q.x, 1.25, q.z), 0.032, BOARD, 4, m + 1, n + 4, false)
+        timber(mut w, v3(p.x, 2.1, p.z), v3(q.x, 2.1, q.z), 0.05, BOARD, 3, m + 6, n + 6, false)
+        timber(mut w, v3(p.x, 2.55, p.z), v3(q.x, 2.55, q.z), 0.03, BOARD, 3, m + 6, n + 6, false)
+        timber(mut w, v3(p.x, 2.1, p.z), v3(p.x, 3.05, p.z), 0.04, BOARD, 3, m + 6, NONE, true)
+    }
+    for k in 0..7 {
+        let z = at.z - 0.5 + k.to_f32() / 6.0
+        timber(mut w, v3(at.x - 0.62, 2.16, z), v3(at.x + 0.62, 2.16, z), 0.042, BOARD, 4, posts[if k < 4 { 0 } else { 2 }] + 6, posts[if k < 4 { 1 } else { 3 }] + 6, false)
+    }
+    for side in 0..2 {
+        let s: f32 = if side == 0 { -1.0 } else { 1.0 }
+        for k in 0..5 {
+            let t = k.to_f32() / 5.0
+            let x = at.x + s * (0.72 - t * 0.7)
+            let y = 3.05 + t * 0.55
+            timber(mut w, v3(x, y, at.z - 0.66), v3(x, y, at.z + 0.66), 0.038, BOARD, 4, posts[side] + 6, posts[side + 2] + 6, false)
+        }
+    }
+}
+
+/// Puts one thing of the palette at (x, z), thrown from a little above.
+pub fn place(mut w: World, kind: u32, x: f32, z: f32) {
+    if w.pieces.len() + 60 > PIECES { return }
+    let turn = rand(mut w) * 6.28318
+    let c = std.f32.cos(turn)
+    let s = std.f32.sin(turn)
+    let at = v3(x, 0.0, z)
+    let along = v3(c, 0.0, s)
+    let across = v3(-s, 0.0, c)
+    if kind == LOG || kind == WET_LOG {
+        let y = if x * x + z * z < 1.0 { 1.8 } else { 0.6 }
+        loose(mut w, at.sub(along.mul(0.55)).add(v3(0.0, y, 0.0)), at.add(along.mul(0.55)).add(v3(0.0, y, 0.0)), 0.085 + rand(mut w) * 0.03, kind, 4)
+    } else if kind == COAL {
+        for k in 0..14 {
+            let off = v3(jitter(mut w) * 0.4, 0.15 + rand(mut w) * 0.3, jitter(mut w) * 0.4)
+            loose(mut w, at.add(off), at.add(off).add(along.mul(0.07)), 0.055, COAL, 1)
+        }
+    } else if kind == STRAW {
+        for k in 0..3 {
+            let off = across.mul((k.to_f32() - 1.0) * 0.17).add(v3(0.0, 0.14, 0.0))
+            loose(mut w, at.sub(along.mul(0.4)).add(off), at.add(along.mul(0.4)).add(off), 0.13, STRAW, 3)
+        }
+    } else if kind == CLOTH {
+        // A tent: two sloping walls of cloth strips over two poles.
+        for k in 0..5 {
+            let q = along.mul((k.to_f32() - 2.0) * 0.22)
+            for side in 0..2 {
+                let out = across.mul(if side == 0 { -0.55 } else { 0.55 })
+                timber(mut w, at.add(q).add(out).add(v3(0.0, 0.03, 0.0)), at.add(q).add(v3(0.0, 0.9, 0.0)), 0.055, CLOTH, 4, NONE, NONE, true)
+            }
+        }
+    } else if kind == GAS_CAN {
+        loose(mut w, at.add(v3(0.0, 0.14, 0.0)), at.add(v3(0.0, 0.46, 0.0)), 0.14, GAS_CAN, 1)
+    } else if kind == PROPANE {
+        loose(mut w, at.add(v3(0.0, 0.16, 0.0)), at.add(v3(0.0, 0.66, 0.0)), 0.16, PROPANE, 1)
+    } else if kind == POWDER {
+        // A trail from here towards the fire.
+        let reach = hi(std.f32.sqrt(x * x + z * z) - 0.5, 0.5)
+        let count = (reach / 0.09).to_u32()
+        let dir = v3(-x, 0.0, -z).unit()
+        for k in 0..std.num.min(count, 50) {
+            let p = at.add(dir.mul(k.to_f32() * 0.09))
+            timber(mut w, p.add(v3(0.0, 0.015, 0.0)), p.add(dir.mul(0.07)).add(v3(0.0, 0.015, 0.0)), 0.022, POWDER, 1, NONE, NONE, false)
+        }
+    } else if kind == FIREWORK {
+        for k in 0..5 {
+            let p = at.add(across.mul((k.to_f32() - 2.0) * 0.12))
+            timber(mut w, p, p.add(v3(0.0, 0.3, 0.0)), 0.035, FIREWORK, 1, NONE, NONE, false)
+        }
+    } else if kind == RUBBER {
+        for k in 0..10 {
+            let a = k.to_f32() / 10.0 * 6.28318
+            let b = (k + 1).to_f32() / 10.0 * 6.28318
+            loose(mut w, at.add(v3(std.f32.cos(a) * 0.3, 0.1, std.f32.sin(a) * 0.3)), at.add(v3(std.f32.cos(b) * 0.3, 0.1, std.f32.sin(b) * 0.3)), 0.1, RUBBER, 1)
+        }
+    } else if kind == ROPE {
+        // Two posts, a rope between them and a load that hangs from its middle.
+        let left = at.sub(across.mul(0.6))
+        let right = at.add(across.mul(0.6))
+        let a = timber(mut w, left, left.add(v3(0.0, 1.3, 0.0)), 0.05, BOARD, 3, NONE, NONE, true)
+        let b = timber(mut w, right, right.add(v3(0.0, 1.3, 0.0)), 0.05, BOARD, 3, NONE, NONE, true)
+        let top = v3(0.0, 1.3, 0.0)
+        let line = timber(mut w, left.add(top), right.add(top), 0.018, ROPE, 8, a + 2, b + 2, false)
+        timber(mut w, at.add(v3(0.0, 0.85, 0.0)), at.add(v3(0.0, 1.1, 0.0)), 0.15, LOG, 1, line + 3, line + 3, false)
+        w.fuel_start += 0.0
+    } else if kind == PLASTIC {
+        for k in 0..2 {
+            let y = 0.35 + k.to_f32() * 0.22
+            timber(mut w, at.sub(along.mul(0.22)).add(v3(0.0, y, 0.0)), at.add(along.mul(0.22)).add(v3(0.0, y, 0.0)), 0.11, PLASTIC, 3, NONE, NONE, false)
+        }
+        loose(mut w, at.add(v3(0.0, 0.12, 0.0)).sub(along.mul(0.22)), at.add(v3(0.0, 0.12, 0.0)).add(along.mul(0.22)), 0.11, PLASTIC, 3)
+    } else if kind == STONE || kind == SAND || kind == BLUE_SALT || kind == ORANGE_SALT {
+        let count: u32 = if kind == STONE { 6 } else { 16 }
+        let size: f32 = if kind == STONE { 0.13 } else if kind == SAND { 0.11 } else { 0.045 }
+        for k in 0..count {
+            let off = v3(jitter(mut w) * 0.45, size + rand(mut w) * 0.2, jitter(mut w) * 0.45)
+            loose(mut w, at.add(off), at.add(off).add(along.mul(size * 0.6)), size * (0.7 + rand(mut w) * 0.6), kind, 1)
+        }
+    } else if kind == STEEL {
+        for side in 0..2 {
+            let p = at.add(along.mul(if side == 0 { -0.85 } else { 0.85 }))
+            timber(mut w, p, p.add(v3(0.0, 0.3, 0.0)), 0.1, STONE, 1, NONE, NONE, false)
+        }
+        timber(mut w, at.sub(along.mul(0.95)).add(v3(0.0, 0.38, 0.0)), at.add(along.mul(0.95)).add(v3(0.0, 0.38, 0.0)), 0.055, STEEL, 8, NONE, NONE, false)
+        w.fuel_start += 0.0
+    } else if kind == GLASS {
+        timber(mut w, at.sub(across.mul(0.35)).add(v3(0.0, 0.35, 0.0)), at.add(across.mul(0.35)).add(v3(0.0, 0.35, 0.0)), 0.3, GLASS, 1, NONE, NONE, false)
+        w.fuel_start += 0.0
+    } else if kind == COPPER {
+        for k in 0..5 {
+            let p = at.add(across.mul((k.to_f32() - 2.0) * 0.08))
+            loose(mut w, p.add(v3(0.0, 0.05, 0.0)).sub(along.mul(0.25)), p.add(v3(0.0, 0.05, 0.0)).add(along.mul(0.25)), 0.022, COPPER, 2)
+        }
+    } else if kind == ICE {
+        loose(mut w, at.sub(along.mul(0.18)).add(v3(0.0, 0.2, 0.0)), at.add(along.mul(0.18)).add(v3(0.0, 0.2, 0.0)), 0.2, ICE, 1)
+    }
+}
+
+/// Kilograms of fuel left in all the pieces.
+pub fn fuel_left(w: World) -> f32 {
+    let sum: f32 = 0.0
+    for k in 0..w.pieces.len() {
+        let p = w.pieces[k]
+        let m = material(p.mat)
+        if !p.gone && m.energy > 0.0 { sum += p.full_mass() * (p.volatile * (1.0 - m.char) + p.coal * m.char) }
+    }
+    sum
+}
+
+fn stands(w: World, id: u32) -> bool {
+    let p = w.pieces[id.to_u64()]
+    !p.gone && p.falling == 0.0 && p.r > p.r0 * 0.5
+}
+
+/// Pieces that lost what held them fall to whatever is under them.
+fn settle(mut w: World, dt: f32) {
+    for k in 0..w.pieces.len() {
+        let p = w.pieces[k]
+        if p.gone { continue }
+        if p.falling == 0.0 {
+            let held = p.held_a == NONE && p.held_b == NONE
+                || p.held_a != NONE && stands(w, p.held_a)
+                || p.held_b != NONE && stands(w, p.held_b)
+            if held { continue }
+            p.falling = 0.01
+        }
+        p.falling += 9.81 * dt
+        let drop = p.falling * dt
+        let low = lo(p.a.y, p.b.y)
+        let floor: f32 = p.r
+        let m = p.middle()
+        for j in 0..w.pieces.len() {
+            let q = w.pieces[j]
+            if j == k || q.gone || q.mat == GRASS || q.falling != 0.0 { continue }
+            let n = q.middle()
+            if n.y > m.y - 0.01 || absf(n.x - m.x) > 1.2 || absf(n.z - m.z) > 1.2 { continue }
+            if distance(q, v3(m.x, n.y, m.z)) < q.r + p.r * 0.5 { floor = hi(floor, n.y + q.r * 0.8 + p.r * 0.6) }
+        }
+        if low - drop <= floor {
+            let by = hi(low - floor, 0.0)
+            p.a.y -= by
+            p.b.y -= by
+            let mid = (p.a.y + p.b.y) * 0.5
+            // What is long tips until it lies flat; a standing bottle stays up.
+            let lie: f32 = if p.mat == GAS_CAN || p.mat == PROPANE || p.mat == FIREWORK { 0.0 } else { 0.6 }
+            p.a.y = mixf(p.a.y, mid, lie)
+            p.b.y = mixf(p.b.y, mid, lie)
+            p.falling = 0.0
+            p.held_a = NONE
+            p.held_b = NONE
+        } else {
+            p.a.y -= drop
+            p.b.y -= drop
+        }
+        w.pieces[k] = p
+    }
+}
+
+fn puff(mut w: World, at: V3, kilograms: f32) {
+    w.steam.push(at.x)
+    w.steam.push(at.y)
+    w.steam.push(at.z)
+    w.steam.push(kilograms)
+}
+
+fn spark(mut w: World, at: V3, push: f32, tint: u32) {
+    let a = rand(mut w)
+    let b = rand(mut w)
+    let c = rand(mut w)
+    w.embers[w.next_ember] = Ember {
+        at,
+        speed: v3((a - 0.5) * 1.2 * push, 0.8 + b * 2.2 * push, (c - 0.5) * 1.2 * push),
+        age: 0.0, life: 1.0 + a * b * 3.5, size: 0.004 + c * 0.008, tint,
+    }
+    w.next_ember = (w.next_ember + 1) % EMBERS
+}
+
+fn map_cell(x: f32, z: f32) -> u64 {
+    let i = clampf((x / SPAN + 0.5) * GROUND.to_f32(), 0.0, (GROUND - 1).to_f32()).to_u64()
+    let j = clampf((z / SPAN + 0.5) * GROUND.to_f32(), 0.0, (GROUND - 1).to_f32()).to_u64()
+    j * GROUND + i
+}
+
+/// The pieces, one step. `probe` holds per piece the gas temperature and the oxygen around it.
+pub fn smoulder(mut w: World, probe: [f32], dt: f32) {
+    let n = w.pieces.len()
+    let shine = Vec.filled<f32>(n, 0.0)
+    let lamps: Vec<u32> = []
+    for k in 0..n {
+        let p = w.pieces[k]
+        if !p.gone && (p.glow > 0.05 || p.emit > 0.004) { lamps.push(k.to_u32()) }
+    }
+    // Radiation and contact: what burns or glows heats what is near.
+    let touch = Vec.filled<f32>(n, 0.0)
+    for i in 0..lamps.len() {
+        let j = lamps[i].to_u64()
+        let q = w.pieces[j]
+        let power = q.area() * (q.glow * 24000.0 + lo(q.emit * 30.0, 1.0) * 30000.0)
+        let from = q.middle()
+        for k in 0..n {
+            if k == j { continue }
+            let p = w.pieces[k]
+            let d = p.middle().sub(from)
+            let r2 = d.dot(d)
+            if r2 > 4.0 { continue }
+            shine[k] += power / (12.566 * hi(r2, 0.04))
+            let reach = p.r + q.r + 0.09
+            if r2 < reach * reach && q.temp > p.temp {
+                let conduct = std.f32.sqrt(material(p.mat).conduct * material(q.mat).conduct)
+                touch[k] += (q.temp - p.temp) * lo(p.area(), q.area()) * (14.0 + conduct * 3.0)
+            }
+        }
+    }
+    let heat: f32 = 0.0
+    for k in 0..n {
+        let p = w.pieces[k]
+        if p.gone { continue }
+        let gas = if k * 4 + 1 < probe.len() { probe[k * 4] } else { AMBIENT }
+        let oxygen = if k * 4 + 1 < probe.len() { probe[k * 4 + 1] } else { 0.23 }
+        let c = map_cell(p.middle().x, p.middle().z)
+        if p.a.y < 0.25 && w.alight[c] > 0.3 { gas = hi(gas, 900.0) }
+        p.cover = hi(p.cover - dt * 0.01, 0.0)
+        let steam = burn(mut p, gas, oxygen, lo(shine[k], 36000.0), dt) + warm(mut p, touch[k] * dt * HASTE)
+        if steam > 0.0 {
+            w.boiled += steam.to_f64()
+            puff(mut w, p.middle(), steam)
+        }
+        let m = material(p.mat)
+        heat += p.emit * p.full_mass() * m.energy
+        if p.drip > 0.0 {
+            let at = p.middle().sub(v3(jitter(mut w) * p.r, p.r, jitter(mut w) * p.r))
+            if p.mat == ICE {
+                w.melted += p.drip.to_f64()
+                if rand(mut w) < dt * 30.0 { emit_drop(mut w, at, v3(0.0, -0.3, 0.0), lo(p.drip * 20.0, 0.03), 1) } else { w.wet[map_cell(at.x, at.z)] += p.drip }
+            } else if rand(mut w) < dt * 14.0 {
+                emit_drop(mut w, at, v3(0.0, -0.2, 0.0), 0.006, 4)
+            }
+        }
+        // The valve of a bottle that is heated opens and vents before it bursts.
+        if p.mat == PROPANE && p.temp > 740.0 {
+            w.bursts.push(Burst { at: p.middle(), speed: v3(0.0, 0.0, 0.0), age: 0.0, life: 0.9, kind: 0 })
+            w.boom = 1.0
+            for i in 0..220 {
+                spark(mut w, p.middle(), 4.5, 0)
+            }
+            p.gone = true
+        }
+        if p.mat == FIREWORK && p.emit > 0.0 {
+            let lean = v3(jitter(mut w) * 3.0, 9.0 + rand(mut w) * 3.0, jitter(mut w) * 3.0)
+            w.bursts.push(Burst { at: p.b, speed: lean, age: 0.0, life: 0.9 + rand(mut w) * 0.5, kind: 2 })
+            p.gone = true
+        }
+        // The can opens near a flame and pours.
+        if p.mat == GAS_CAN && p.temp > 325.0 && p.volatile > 0.4 {
+            let poured = dt * 0.035
+            p.volatile -= poured
+            let dir = v3(-p.middle().x, 0.0, -p.middle().z).unit()
+            let reach = hi((0.6 - p.volatile) * 0.0 + p.age * 0.22, 0.1)
+            let at = p.middle().add(dir.mul(lo(reach, 1.4) * rand(mut w)))
+            w.oil[map_cell(at.x + jitter(mut w) * 0.3, at.z + jitter(mut w) * 0.3)] += poured * 9.0
+        }
+        if (p.glow > 0.25 || p.emit > 0.004) && rand(mut w) < (p.glow + lo(p.emit * 8.0, 1.0)) * p.area() * dt * 9.0 {
+            let t = rand(mut w)
+            spark(mut w, p.a.add(p.b.sub(p.a).mul(t)).add(v3(0.0, p.r, 0.0)), 1.0, m.tint)
+        }
+        w.pieces[k] = p
+    }
+    w.heat_out = heat
+    settle(mut w, dt)
+}
+
+/// Liquid fuel on the ground: it catches from heat or a burning neighbour, burns off, and floats on
+/// water, which carries it further. Foam and sand keep it from the air.
+pub fn pools(mut w: World, probe_hot: V3, dt: f32) {
+    let n = GROUND
+    for j in 1..n - 1 {
+        for i in 1..n - 1 {
+            let c = j * n + i
+            let oil = w.oil[c]
+            if oil <= 0.0005 {
+                w.alight[c] = 0.0
+                continue
+            }
+            let x = (i.to_f32() + 0.5) / n.to_f32() * SPAN - SPAN * 0.5
+            let z = (j.to_f32() + 0.5) / n.to_f32() * SPAN - SPAN * 0.5
+            let lit = w.alight[c]
+            if lit <= 0.0 {
+                let near = hi(hi(w.alight[c - 1], w.alight[c + 1]), hi(w.alight[c - n], w.alight[c + n]))
+                // The vapour over a pool takes fire from any flame or ember close by.
+                let flame = near > 0.6 || x * x + z * z < 1.1 && w.heat_out > 0.05
+                    || (x - probe_hot.x) * (x - probe_hot.x) + (z - probe_hot.z) * (z - probe_hot.z) < 0.09 && probe_hot.y < 0.6
+                if flame && w.cover[c] < 0.5 { w.alight[c] = 0.05 }
+            } else {
+                w.alight[c] = if w.cover[c] > 0.5 { 0.0 } else { lo(lit + dt * 5.0, 1.0) }
+                w.oil[c] = hi(oil - dt * 0.02 * lit, 0.0)
+            }
+            // A deep cell spreads to its neighbours; on water it spreads fast and thin.
+            let flow = (oil - 0.12) * dt * 2.0 + lo(w.wet[c], 1.0) * oil * dt * 1.5
+            if flow > 0.0 {
+                let share = lo(flow, oil * 0.5) * 0.25
+                w.oil[c] -= share * 4.0
+                w.oil[c - 1] += share
+                w.oil[c + 1] += share
+                w.oil[c - n] += share
+                w.oil[c + n] += share
+            }
+        }
+    }
+}
+
+fn emit_drop(mut w: World, at: V3, speed: V3, mass: f32, kind: u32) {
+    let slot = w.next_drop
+    if w.drops[slot].mass > 0.0 && w.drops[slot].kind < 2 { w.lost += w.drops[slot].mass.to_f64() }
+    w.drops[slot] = Drop { at, speed, mass, kind }
+    w.next_drop = (slot + 1) % DROPS
+}
+
+/// The extinguisher of the player, from `from` towards `aim`: 0 hose, 2 foam, 3 sand, 5 carbon dioxide.
+pub fn spray(mut w: World, tool: u32, from: V3, aim: V3, dt: f32) {
+    let flat = aim.sub(from)
+    let time = clampf(flat.length() / 8.5, 0.15, 1.1)
+    let speed = v3(flat.x / time, flat.y / time + 4.905 * time, flat.z / time)
+    if tool == 5 {
+        // A cold heavy cloud that carries no oxygen.
+        if rand(mut w) < dt * 30.0 {
+            w.bursts.push(Burst { at: from.add(flat.mul(0.55)), speed: flat.unit().mul(3.5), age: 0.0, life: 0.7, kind: 1 })
+        }
+        return
+    }
+    w.owed += dt * (if tool == 3 { 3.0 } else { HOSE }) / DROP
+    while w.owed >= 1.0 {
+        w.owed -= 1.0
+        let a = jitter(mut w)
+        let b = jitter(mut w)
+        let c = jitter(mut w)
+        let lead = rand(mut w) * dt
+        let spread: f32 = if tool == 3 { 1.4 } else if tool == 2 { 1.0 } else { 0.55 }
+        emit_drop(mut w, from.add(speed.mul(lead)), speed.add(v3(a * spread, b * spread, c * spread)), DROP, if tool == 3 { 3 } else if tool == 2 { 2 } else { 0 })
+        if tool == 0 { w.poured += DROP.to_f64() }
+    }
+}
+
+pub fn bucket(mut w: World, from: V3, aim: V3) {
+    let flat = aim.sub(from)
+    let time = clampf(flat.length() / 5.0, 0.3, 1.1)
+    let speed = v3(flat.x / time, flat.y / time + 4.905 * time, flat.z / time)
+    for k in 0..500 {
+        let a = jitter(mut w)
+        let b = jitter(mut w)
+        let c = jitter(mut w)
+        let d = rand(mut w)
+        emit_drop(mut w, from.add(v3(a * 0.3, b * 0.2, c * 0.3)), speed.mul(0.9 + d * 0.2).add(v3(a * 1.6, b * 1.2, c * 1.6)), 0.024, 0)
+        w.poured += 0.024f32.to_f64()
+    }
+}
+
+fn gas(coarse: [f32], at: V3) -> (f32, V3) {
+    let x = (at.x / WIDE + 0.5) * COARSE_X.to_f32()
+    let y = at.y / TALL * COARSE_Y.to_f32()
+    let z = (at.z / WIDE + 0.5) * COARSE_X.to_f32()
+    if x < 0.0 || y < 0.0 || z < 0.0 || x >= COARSE_X.to_f32() || y >= COARSE_Y.to_f32() || z >= COARSE_X.to_f32() {
+        return (AMBIENT, v3(0.0, 0.0, 0.0))
+    }
+    let c = (y.to_u64() * COARSE_X * COARSE_X + z.to_u64() * COARSE_X + x.to_u64()) * 4
+    if c + 3 >= coarse.len() { return (AMBIENT, v3(0.0, 0.0, 0.0)) }
+    (coarse[c], v3(coarse[c + 1], coarse[c + 2], coarse[c + 3]))
+}
+
+/// The drops fly, boil in hot gas, wet and cool what they hit, splash, and end on the ground.
+pub fn water(mut w: World, coarse: [f32], dt: f32) {
+    let n = w.pieces.len()
+    let boiled_before = w.boiled
+    for k in 0..DROPS {
+        let d = w.drops[k]
+        if d.mass <= 0.0 { continue }
+        let (temp, wind) = gas(coarse, d.at)
+        let fine = d.kind == 1
+        let drag: f32 = if fine { 1.6 } else if d.kind == 2 { 1.1 } else { 0.25 }
+        d.speed = d.speed.add(wind.sub(d.speed).mul(dt * drag))
+        d.speed.y -= 9.81 * dt * (if d.kind == 2 { 0.55 } else { 1.0 })
+        d.at = d.at.add(d.speed.mul(dt))
+        if temp > 385.0 && d.kind < 2 {
+            let taken = lo(d.mass, d.mass * (temp - 373.0) * dt * (if fine { 0.010 } else { 0.0035 }))
+            d.mass -= taken
+            w.boiled += taken.to_f64()
+            puff(mut w, d.at, taken)
+        }
+        let hit = false
+        if d.mass > 0.0 && d.kind != 4 {
+            for j in 0..n {
+                let p = w.pieces[j]
+                if p.gone { continue }
+                if absf(d.at.y - p.a.y) > 0.5 && absf(d.at.y - p.b.y) > 0.5 { continue }
+                if absf(d.at.x - p.a.x) > 0.9 || absf(d.at.z - p.a.z) > 0.9 { continue }
+                if distance(p, d.at) > p.r + 0.05 { continue }
+                hit = true
+                if d.kind >= 2 {
+                    p.cover = lo(p.cover + 0.06 * d.mass / DROP, 1.0)
+                    if d.kind == 2 { let cooled = warm(mut p, -d.mass * 200000.0 * smooth(330.0, 500.0, p.temp)) + 0.0 }
+                    d.mass = 0.0
+                } else {
+                    // Wood keeps what it can; a hot skin boils the water at once.
+                    let share = if fine { d.mass } else { d.mass * 0.6 }
+                    let room = hi(p.full_mass() * 0.6 - p.water, 0.0)
+                    let kept = lo(share, room)
+                    p.water += kept
+                    d.mass -= kept
+                    let flash = warm(mut p, -kept * WATER_HEAT * hi(p.temp - AMBIENT, 0.0) * 3.0 - kept * 600000.0 * smooth(380.0, 700.0, p.temp))
+                    if p.temp > 376.0 {
+                        let steam = lo(p.water, kept * 0.5)
+                        p.water -= steam
+                        w.boiled += steam.to_f64()
+                        puff(mut w, d.at, steam + flash)
+                    }
+                    p.glow *= 0.85
+                }
+                w.pieces[j] = p
+                if d.mass > 0.0 && !fine {
+                    let a = jitter(mut w)
+                    let b = rand(mut w)
+                    let c = jitter(mut w)
+                    emit_drop(mut w, d.at, v3(a * 2.2, b * 1.4, c * 2.2), d.mass, 1)
+                    d.mass = 0.0
+                }
+                break
+            }
+        }
+        if d.mass > 0.0 && d.at.y <= 0.02 {
+            let c = map_cell(d.at.x, d.at.z)
+            if d.kind == 2 || d.kind == 3 {
+                w.cover[c] = lo(w.cover[c] + d.mass * 14.0, 1.0)
+                w.cover[c - std.num.min(c, 1)] = lo(w.cover[c - std.num.min(c, 1)] + d.mass * 6.0, 1.0)
+                d.mass = 0.0
+            } else if d.kind == 4 {
+                w.oil[c] += d.mass * 6.0
+                w.alight[c] = hi(w.alight[c], 0.6)
+                d.mass = 0.0
+            } else {
+                // Water on burning liquid throws it about: the liquid floats and spreads.
+                if w.oil[c] > 0.01 && w.alight[c] > 0.3 && rand(mut w) < 0.08 {
+                    let to = map_cell(d.at.x + jitter(mut w) * 1.2, d.at.z + jitter(mut w) * 1.2)
+                    let moved = w.oil[c] * 0.3
+                    w.oil[c] -= moved
+                    w.oil[to] += moved
+                    w.alight[to] = 0.5
+                    spark(mut w, v3(d.at.x, 0.1, d.at.z), 2.0, 0)
+                }
+                if !fine && rand(mut w) < 0.35 {
+                    let a = jitter(mut w)
+                    let b = rand(mut w)
+                    let g = jitter(mut w)
+                    w.wet[c] += d.mass * 0.75
+                    emit_drop(mut w, v3(d.at.x, 0.04, d.at.z), v3(a * 1.8, 0.6 + b * 1.2, g * 1.8), d.mass * 0.25, 1)
+                } else {
+                    w.wet[c] += d.mass
+                }
+                d.mass = 0.0
+            }
+        }
+        if d.mass > 0.0 && d.mass < 0.0004 {
+            if d.kind < 2 { w.lost += d.mass.to_f64() }
+            d.mass = 0.0
+        }
+        if w.next_drop != (k + 1) % DROPS { w.drops[k] = d }
+    }
+    for j in 0..GROUND {
+        for i in 0..GROUND {
+            let c = j * GROUND + i
+            w.cover[c] = hi(w.cover[c] - dt * 0.012, 0.0)
+            let amount = w.wet[c]
+            if amount <= 0.0 { continue }
+            let x = (i.to_f32() + 0.5) / GROUND.to_f32() * SPAN - SPAN * 0.5
+            let z = (j.to_f32() + 0.5) / GROUND.to_f32() * SPAN - SPAN * 0.5
+            let near = smooth(2.5, 0.3, std.f32.sqrt(x * x + z * z))
+            let gone = lo(amount, dt * (0.00002 + near * 0.0006 * lo(w.heat_out * 0.3, 1.0)))
+            w.wet[c] = amount - gone
+            w.boiled += gone.to_f64()
+        }
+    }
+    let rate = (w.boiled - boiled_before).to_f32() / hi(dt, 0.001)
+    w.steaming = mixf(w.steaming, rate, 0.1)
+}
+
+/// Out of the hose, flying, on the ground, in the pieces, gone as steam, gone elsewhere, melted.
+pub fn ledger(w: World, mut out: [f64]) {
+    let flying: f64 = 0.0
+    for k in 0..DROPS {
+        if w.drops[k].mass > 0.0 && w.drops[k].kind < 2 { flying += w.drops[k].mass.to_f64() }
+    }
+    let ground: f64 = 0.0
+    for c in 0..w.wet.len() {
+        ground += w.wet[c].to_f64()
+    }
+    let soaked: f64 = 0.0
+    for k in 0..w.pieces.len() {
+        soaked += w.pieces[k].water.to_f64()
+    }
+    out[0] = w.poured
+    out[1] = flying
+    out[2] = ground
+    out[3] = soaked
+    out[4] = w.boiled
+    out[5] = w.lost
+    out[6] = w.melted
+}
+
+pub fn embers(mut w: World, coarse: [f32], dt: f32) {
+    for k in 0..EMBERS {
+        let e = w.embers[k]
+        if e.age >= e.life { continue }
+        e.age += dt
+        let (_, wind) = gas(coarse, e.at)
+        e.speed = e.speed.add(wind.sub(e.speed).mul(dt * 2.2))
+        e.speed.x += jitter(mut w) * dt * 7.0
+        e.speed.y += jitter(mut w) * dt * 5.0 - dt * 1.4
+        e.speed.z += jitter(mut w) * dt * 7.0
+        e.at = e.at.add(e.speed.mul(dt))
+        if e.at.y < 0.02 { e.age = e.life }
+        w.embers[k] = e
+    }
+    let i: u64 = 0
+    while i < w.bursts.len() {
+        let b = w.bursts[i]
+        b.age += dt
+        if b.kind == 2 {
+            b.speed.y -= 9.81 * dt * 0.4
+            b.at = b.at.add(b.speed.mul(dt))
+            spark(mut w, b.at, 0.3, 3)
+            if b.age >= b.life {
+                let tint: u32 = 1 + (rand(mut w) * 3.0).to_u32()
+                for n in 0..240 {
+                    let a = rand(mut w) * 6.28318
+                    let up = rand(mut w) * 2.0 - 1.0
+                    let flat = std.f32.sqrt(1.0 - up * up)
+                    let speed = 4.0 + rand(mut w) * 1.5
+                    w.embers[w.next_ember] = Ember {
+                        at: b.at, speed: v3(std.f32.cos(a) * flat * speed, up * speed, std.f32.sin(a) * flat * speed),
+                        age: 0.0, life: 1.2 + rand(mut w), size: 0.03, tint,
+                    }
+                    w.next_ember = (w.next_ember + 1) % EMBERS
+                }
+                w.boom = hi(w.boom, 0.6)
+            }
+        } else {
+            b.at = b.at.add(b.speed.mul(dt))
+        }
+        if b.age >= b.life {
+            let last = w.bursts.len() - 1
+            let moved = w.bursts[last]
+            w.bursts[i] = moved
+            w.bursts.truncate(last)
+        } else {
+            w.bursts[i] = b
+            i += 1
+        }
+    }
+    w.boom = hi(w.boom - dt * 2.0, 0.0)
+}
+
+fn source(mut out: [f32], n: u64, at: V3, radius: f32, fuel: f32, heat: f32, vapor: f32, solid: f32, soot: f32, tint: u32, speed: V3, inert: f32) -> u64 {
+    if n >= SOURCES || (n + 1) * SOURCE > out.len() { return n }
+    let o = n * SOURCE
+    let colour = tint_colour(tint)
+    let v: [f32; 16] = [at.x, at.y, at.z, radius, fuel, heat, vapor, solid, soot, colour.x, colour.y, colour.z, speed.x, speed.y, speed.z, inert]
+    for k in 0..16 {
+        out[o + k] = v[k]
+    }
+    n + 1
+}
+
+pub fn tint_colour(tint: u32) -> V3 {
+    if tint == 1 { v3(0.15, 1.0, 0.35) } else if tint == 2 { v3(0.15, 0.35, 1.0) } else if tint == 3 { v3(1.0, 0.55, 0.05) } else { v3(0.0, 0.0, 0.0) }
+}
+
+/// What the gas receives this step: fuel and solids of the pieces, pools, bursts, steam, the torch.
+/// Returns how many sources were written.
+pub fn sources(mut w: World, torch: V3, torch_on: bool, dt: f32, mut out: [f32]) -> u32 {
+    let n: u64 = 0
+    for k in 0..w.pieces.len() {
+        let p = w.pieces[k]
+        if p.gone { continue }
+        let m = material(p.mat)
+        // How hard the piece is giving off gas (0 to 1 at full rate), more with more energy and skin.
+        let activity = lo(p.emit * m.burn, 1.5)
+        let fuel = activity * std.f32.sqrt(m.energy / 17.0) * (0.6 + lo(p.r, 0.15) * 6.0)
+        // Gas from wood hot enough to be alight leaves hot, so that it meets the air as a flame.
+        let heat = if m.oxidiser > 0.0 && p.emit > 0.0 { 9000.0 } else { smooth(540.0, 700.0, p.temp) * lo(activity * 4.0, 1.0) * 5200.0 + p.glow * 900.0 }
+        let soot = m.soot * fuel
+        if fuel < 0.02 { fuel = 0.0 }
+        let tint: u32 = if p.temp > 600.0 || p.emit > 0.002 { m.tint } else { 0 }
+        let solid: f32 = if p.r > 0.075 && p.mat != GRASS && p.mat != CLOTH { 1.0 } else { 0.0 }
+        if solid == 0.0 && fuel < 0.001 && heat == 0.0 && tint == 0 { continue }
+        let parts = 1 + std.num.min((p.length() / hi(p.r * 2.0, 0.08)).to_u32(), 5)
+        for i in 0..parts {
+            let t = (i.to_f32() + 0.5) / parts.to_f32()
+            let at = p.a.add(p.b.sub(p.a).mul(t))
+            if solid > 0.0 { n = source(mut out, n, at, p.r, 0.0, 0.0, 0.0, 1.0, 0.0, 0, v3(0.0, 0.0, 0.0), 0.0) }
+            let skin = v3(at.x, at.y + p.r + 0.03, at.z)
+            n = source(mut out, n, skin, hi(p.r * 0.8, 0.05), fuel, heat, 0.0, 0.0, soot, tint, v3(0.0, 0.0, 0.0), 0.0)
+        }
+        // A heated bottle vents a jet from its valve.
+        if p.mat == PROPANE && p.temp > 345.0 && p.volatile > 0.0 {
+            p.volatile = hi(p.volatile - dt * 0.012, 0.0)
+            w.pieces[k] = p
+            n = source(mut out, n, p.b.add(v3(0.12, 0.05, 0.0)), 0.09, 7.0, if p.temp > 480.0 { 2500.0 } else { 0.0 }, 0.0, 0.0, 0.2, 0, v3(6.0, 1.2, 0.0), 0.0)
+        }
+    }
+    for j in 0..GROUND {
+        for i in 0..GROUND {
+            let c = j * GROUND + i
+            let lit = w.alight[c]
+            if lit <= 0.0 || (i + j) % 2 != 0 { continue }
+            let at = v3((i.to_f32() + 0.5) / GROUND.to_f32() * SPAN - SPAN * 0.5, 0.05, (j.to_f32() + 0.5) / GROUND.to_f32() * SPAN - SPAN * 0.5)
+            n = source(mut out, n, at, 0.11, lit * 3.2, lit * 1500.0, 0.0, 0.0, lit * 1.4, 0, v3(0.0, 0.0, 0.0), 0.0)
+        }
+    }
+    for k in 0..w.bursts.len() {
+        let b = w.bursts[k]
+        if b.kind == 0 {
+            let young = 1.0 - b.age / b.life
+            // A fireball: much fuel at once, hot enough to light, and a push outwards.
+            n = source(mut out, n, b.at, 0.35 + b.age * 0.8, 26.0 * young, 9000.0 * young, 0.0, 0.0, 6.0 * young, 0, v3(0.0, 3.0, 0.0), 0.0)
+            for i in 0..8 {
+                let a = i.to_f32() * 0.785398
+                let dir = v3(std.f32.cos(a), 0.15, std.f32.sin(a))
+                n = source(mut out, n, b.at.add(dir.mul(0.4 + b.age * 2.0)), 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0, dir.mul(60.0 * young * young), 0.0)
+            }
+        } else if b.kind == 1 {
+            n = source(mut out, n, b.at, 0.25 + b.age * 0.6, 0.0, -1500.0, 0.0, 0.0, 0.0, 0, b.speed, 6.0 * (1.0 - b.age / b.life))
+        }
+    }
+    let puffs = w.steam.len() / 4
+    let skip = 1 + puffs / 400
+    let i: u64 = 0
+    while i < puffs {
+        let at = v3(w.steam[i * 4], w.steam[i * 4 + 1], w.steam[i * 4 + 2])
+        let mass = w.steam[i * 4 + 3] * skip.to_f32()
+        // Steam swells to many times the water: it shows, it cools and it pushes the air away.
+        n = source(mut out, n, at, 0.16, 0.0, -lo(mass * 90000.0, 4000.0), lo(mass * 900.0, 14.0), 0.0, 0.0, 0, v3(0.0, 0.6, 0.0), 0.0)
+        i += skip
+    }
+    w.steam.clear()
+    if torch_on {
+        n = source(mut out, n, torch, 0.13, 5.0, 7000.0, 0.0, 0.0, 0.3, 0, v3(0.0, 0.5, 0.0), 0.0)
+    }
+    n.to_u32()
+}
+
+/// The torch also heats what it touches.
+pub fn scorch(mut w: World, at: V3, dt: f32) {
+    for k in 0..w.pieces.len() {
+        let p = w.pieces[k]
+        if p.gone || distance(p, at) > p.r + 0.16 { continue }
+        let steam = warm(mut p, p.area() * 1600000.0 * dt)
+        if steam > 0.0 {
+            w.boiled += steam.to_f64()
+            puff(mut w, p.middle(), steam)
+        }
+        w.pieces[k] = p
+    }
+    let c = map_cell(at.x, at.z)
+    if at.y < 0.4 && w.oil[c] > 0.001 && w.cover[c] < 0.5 { w.alight[c] = hi(w.alight[c], 0.4) }
+}
+
+/// Per piece: a, radius, b, material, temperature, gas left, char left, water share, glow, sag or
+/// crack, cover, seed.
+pub fn drawn(w: World, mut out: [f32]) -> u32 {
+    let n: u64 = 0
+    for k in 0..w.pieces.len() {
+        let p = w.pieces[k]
+        if p.gone || (n + 1) * DRAWN > out.len() { continue }
+        let o = n * DRAWN
+        let m = material(p.mat)
+        let v: [f32; 16] = [p.a.x, p.a.y, p.a.z, p.r, p.b.x, p.b.y, p.b.z, p.mat.to_f32(), p.temp, p.volatile, p.coal,
+            clampf(p.water / hi(p.full_mass() * 0.25, 0.001), 0.0, 1.0), p.glow, hi(p.sag, p.cracked), p.cover, m.shape.to_f32() + hashf(k.to_u32(), 3, 8) * 0.9]
+        for i in 0..16 {
+            out[o + i] = v[i]
+        }
+        n += 1
+    }
+    n.to_u32()
+}
+
+/// Per piece the point whose gas it feels, for the card to sample.
+pub fn probes(w: World, mut out: [f32]) -> u32 {
+    let n = std.num.min(w.pieces.len(), out.len() / 4)
+    for k in 0..n {
+        let p = w.pieces[k]
+        let m = p.middle()
+        out[k * 4] = m.x
+        out[k * 4 + 1] = m.y
+        out[k * 4 + 2] = m.z
+        out[k * 4 + 3] = p.r
+    }
+    n.to_u32()
+}
+
+/// x, y, z, size, velocity, then the kind plus the share of life left. Drops and embers.
+pub fn particles(w: World, mut out: [f32]) -> u32 {
+    let n: u64 = 0
+    for k in 0..DROPS {
+        let d = w.drops[k]
+        if d.mass <= 0.0 || (n + 1) * 8 > out.len() { continue }
+        let o = n * 8
+        let size = std.f32.pow(d.mass / DROP, 0.33) * (if d.kind == 2 { 0.05 } else if d.kind == 3 { 0.022 } else if d.kind == 1 { 0.012 } else { 0.02 })
+        let v: [f32; 8] = [d.at.x, d.at.y, d.at.z, size, d.speed.x, d.speed.y, d.speed.z, d.kind.to_f32() + 0.9]
+        for i in 0..8 {
+            out[o + i] = v[i]
+        }
+        n += 1
+    }
+    for k in 0..EMBERS {
+        let e = w.embers[k]
+        if e.age >= e.life || (n + 1) * 8 > out.len() { continue }
+        let o = n * 8
+        let v: [f32; 8] = [e.at.x, e.at.y, e.at.z, e.size, e.speed.x, e.speed.y, e.speed.z, 5.0 + e.tint.to_f32() + 0.999 * clampf(1.0 - e.age / e.life, 0.0, 1.0)]
+        for i in 0..8 {
+            out[o + i] = v[i]
+        }
+        n += 1
+    }
+    n.to_u32()
+}
+
+/// Ground maps as four bytes per cell: wet, liquid fuel, cover, alight.
+pub fn ground_map(w: World, mut out: [u8]) {
+    for c in 0..GROUND * GROUND {
+        if c * 4 + 3 >= out.len() { break }
+        out[c * 4] = (clampf(w.wet[c] * 3.0, 0.0, 1.0) * 255.0).to_u8()
+        out[c * 4 + 1] = (clampf(w.oil[c] * 4.0, 0.0, 1.0) * 255.0).to_u8()
+        out[c * 4 + 2] = (clampf(w.cover[c], 0.0, 1.0) * 255.0).to_u8()
+        out[c * 4 + 3] = (clampf(w.alight[c], 0.0, 1.0) * 255.0).to_u8()
+    }
+}

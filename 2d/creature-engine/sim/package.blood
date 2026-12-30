@@ -1,0 +1,8 @@
+/// Planar simulator of a jointed creature whose body is data. The same source builds the training library and the games.
+Package {
+    name: "creature"
+    toolchain: "0.0.26"
+    entry: "creature.root"
+    caps: []
+    ffi: Ffi { symbols: ["cr_*"] }
+}

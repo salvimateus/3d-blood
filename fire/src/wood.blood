@@ -1,0 +1,146 @@
+/// A piece of any material: a short round, square or lumpy body that heats, dries, gives off gas,
+/// chars, melts, sags, shrinks and breaks, as its row of the table says.
+///
+/// Pyrolysis and char after Liu et al. 2024 (FlameForge), Eqs. 8 to 11: relative volatile and char
+/// masses, a smooth temperature ramp, and a char layer that slows both. Char thickness from the lost
+/// mass and the shrinking radius after Pirk et al. 2017, Eqs. 5, 6 and 14. Added here: moisture takes
+/// its latent heat before the piece can pass the boiling point.
+namespace fire
+
+pub const AMBIENT: f32 = 288.0
+const BOIL: f32 = 373.0
+/// Game time of the wood: one second on screen is this many seconds of slow heating.
+pub const HASTE: f32 = 5.0
+const CHAR_MIN: f32 = 0.22
+const CHAR_RATE: f32 = 55.0
+pub const WATER_LATENT: f32 = 2260000.0
+pub const WATER_HEAT: f32 = 4180.0
+const ICE_LATENT: f32 = 334000.0
+
+@derive(Copy)
+pub struct Piece {
+    a: V3
+    b: V3
+    r0: f32
+    r: f32
+    mat: u32
+    temp: f32
+    /// Water in the piece, in kilograms.
+    water: f32
+    volatile: f32
+    coal: f32
+    /// Gas given off in the last step, share of the piece per second.
+    emit: f32
+    glow: f32
+    /// The pieces that hold this one up, or none when it rests on the ground.
+    held_a: u32
+    held_b: u32
+    falling: f32
+    /// Share of the surface that sand or foam keeps from the air.
+    cover: f32
+    /// Liquid that ran off in the last step, in kilograms.
+    drip: f32
+    sag: f32
+    cracked: f32
+    age: f32
+    gone: bool
+}
+
+pub const NONE: u32 = 100000
+
+pub fn Piece.length(p: Piece) -> f32 { p.b.sub(p.a).length() }
+pub fn Piece.full_mass(p: Piece) -> f32 { 3.14159 * p.r0 * p.r0 * hi(p.length(), p.r0) * material(p.mat).density }
+pub fn Piece.area(p: Piece) -> f32 { 6.28318 * hi(p.r, 0.005) * hi(p.length(), p.r) }
+pub fn Piece.middle(p: Piece) -> V3 { p.a.add(p.b).mul(0.5) }
+
+/// Kilograms that warm with the surface: a deeper skin where heat runs fast through the material.
+fn Piece.skin_capacity(p: Piece) -> f32 {
+    let m = material(p.mat)
+    let depth = lo(0.006 + std.f32.sqrt(m.conduct) * 0.018, p.r * 0.5)
+    hi(p.area() * depth * m.density * m.heat, 4.0)
+}
+
+pub fn piece(a: V3, b: V3, r: f32, mat: u32) -> Piece {
+    let p = Piece { a, b, r0: r, r, mat, temp: AMBIENT, water: 0.0, volatile: 1.0, coal: 1.0, emit: 0.0, glow: 0.0, held_a: NONE, held_b: NONE, falling: 0.0, cover: 0.0, drip: 0.0, sag: 0.0, cracked: 0.0, age: 0.0, gone: false }
+    let m = material(mat)
+    p.water = p.full_mass() * m.moisture * 0.3
+    if mat == ICE { p.temp = 263.0 }
+    p
+}
+
+/// Adds or takes heat from the skin. Water in it boils before it gets hotter.
+/// Returns the water that left as steam.
+pub fn warm(mut p: Piece, joules: f32) -> f32 {
+    let capacity = p.skin_capacity()
+    let temp = p.temp + joules / capacity
+    let steam: f32 = 0.0
+    if temp > BOIL && p.water > 0.0 {
+        let spare = (temp - BOIL) * capacity
+        steam = lo(spare / WATER_LATENT, p.water)
+        p.water -= steam
+        temp = BOIL + (spare - steam * WATER_LATENT) / capacity
+    }
+    p.temp = clampf(temp, 200.0, 1500.0)
+    steam
+}
+
+/// One step of a piece in gas of temperature `gas` with oxygen mass fraction `oxygen`, receiving
+/// `radiation` watts per square metre. Returns the steam it gave off, in kilograms.
+pub fn burn(mut p: Piece, gas: f32, oxygen: f32, radiation: f32, dt: f32) -> f32 {
+    p.drip = 0.0
+    p.emit = 0.0
+    if p.gone { return 0.0 }
+    let m = material(p.mat)
+    let area = p.area()
+    let hot = p.temp * 0.001
+    let open = 1.0 - p.cover
+    // Convection from the gas, radiation in from the fire, radiation out.
+    let watts = area * (38.0 * (gas - p.temp) + radiation * 0.8 - 26.0 * (hot * hot * hot * hot - 0.0069))
+    let steam: f32 = 0.0
+    if m.melt > 0.0 && p.temp >= m.melt && watts > 0.0 {
+        // What melts runs off instead of getting hotter.
+        let latent = if p.mat == ICE { ICE_LATENT } else { 200000.0 }
+        p.drip = watts * dt * HASTE / latent
+        let lost = p.drip / hi(p.full_mass(), 0.001)
+        p.volatile = hi(p.volatile - lost, 0.0)
+        p.coal = hi(p.coal - lost, 0.0)
+        p.temp = hi(p.temp, m.melt)
+    } else {
+        steam = warm(mut p, watts * dt * HASTE)
+    }
+    if m.soften > 0.0 && p.temp > m.soften { p.sag = lo(p.sag + dt * (p.temp - m.soften) * 0.0006, 0.45) }
+    // A brittle thing cracks when it warms fast on one side.
+    if p.mat == GLASS && (p.temp > 520.0 || p.temp > 420.0 && steam > 0.0) { p.cracked = 1.0 }
+    if m.energy > 0.0 {
+        let ramp = smooth(m.ignite, m.full, p.temp)
+        let thickness = 0.8 * p.r0 * (1.0 - p.volatile) * m.char
+        let insulation = CHAR_MIN + (1.0 - CHAR_MIN) * std.f32.exp(-CHAR_RATE * thickness)
+        let pace = if m.burn < 2.0 { 1.0 } else { insulation }
+        let given = lo(p.volatile, ramp * pace * dt / m.burn * lo(1.6, 0.6 + 0.05 / hi(p.r, 0.03)) * open)
+        p.volatile -= given
+        p.emit = given / dt
+        // Char burns only where air reaches it, and glows while it does.
+        let air = smooth(0.05, 0.18, oxygen) * open
+        let spent = lo(p.coal, smooth(620.0, 900.0, p.temp) * air * insulation * dt / (m.burn * 2.5 + 1.0))
+        p.coal -= spent
+        p.glow = smooth(650.0, 1050.0, p.temp) * (0.3 + 0.7 * air) * (if m.char > 0.0 { m.char } else { 0.15 }) * smooth(0.0, 0.2, p.coal)
+        // The heat of the glowing char and a share of the flame's stays in the skin.
+        let heat = m.energy * 1000000.0 * p.full_mass()
+        steam += warm(mut p, (spent * m.char * 0.25 + given * 0.035 * (if m.oxidiser > 0.0 { 1.0 } else { air })) * heat)
+    } else {
+        p.glow = smooth(750.0, 1150.0, p.temp)
+    }
+    if p.temp > 330.0 || p.emit > 0.0 { p.age += dt }
+    let fuel = if m.energy > 0.0 { p.volatile * (1.0 - m.char) + p.coal * m.char } else { p.volatile }
+    let left = m.residue + (1.0 - m.residue) * fuel
+    p.r = p.r0 * std.f32.sqrt(clampf(left, 0.02, 1.0))
+    if left < 0.09 { p.gone = true }
+    steam
+}
+
+/// How far a point is from the axis of a piece.
+pub fn distance(p: Piece, at: V3) -> f32 {
+    let axis = p.b.sub(p.a)
+    let t = clampf(at.sub(p.a).dot(axis) / hi(axis.dot(axis), 0.000001), 0.0, 1.0)
+    at.sub(p.a.add(axis.mul(t))).length()
+}

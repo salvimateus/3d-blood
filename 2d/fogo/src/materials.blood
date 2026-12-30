@@ -1,0 +1,94 @@
+/// The table of materials. Every reaction to fire comes from these values.
+namespace fx
+
+pub const STRAW: u32 = 1
+pub const COTTON: u32 = 2
+pub const PAPER: u32 = 3
+pub const HARDWOOD: u32 = 4
+pub const WETWOOD: u32 = 5
+pub const CHARCOAL: u32 = 6
+pub const TIRE: u32 = 7
+pub const WAX: u32 = 8
+pub const PLASTIC: u32 = 9
+pub const ROPE: u32 = 10
+pub const ROCKY: u32 = 11
+pub const BRICK: u32 = 12
+pub const PANE: u32 = 13
+pub const STEELBAR: u32 = 14
+pub const COPPER: u32 = 15
+pub const SALTS: u32 = 16
+pub const ICE: u32 = 17
+pub const PROPANE: u32 = 19
+pub const POWDER: u32 = 20
+pub const ROCKET: u32 = 21
+pub const TIMBER: u32 = 22
+pub const CLOTH: u32 = 23
+pub const PANEL: u32 = 24
+pub const BLANKET: u32 = 25
+pub const WICK: u32 = 26
+
+/// Liquid species of the particles.
+pub const WATER: f32 = 0.0
+pub const GASOLINE: f32 = 1.0
+pub const ALCOHOL: f32 = 2.0
+pub const MOLTENWAX: f32 = 3.0
+pub const FOAMY: f32 = 4.0
+pub const MOLTENPLASTIC: f32 = 5.0
+pub const DUST: f32 = 6.0
+pub const COOKOIL: f32 = 7.0
+
+@derive(Copy)
+pub struct Matter {
+    /// Temperature where it starts to give off burnable gas, and where it does so fastest.
+    t0: f32 = 9000.0
+    t1: f32 = 9500.0
+    /// Share of its mass that leaves each second at full pyrolysis.
+    rate: f32 = 0.0
+    /// Fuel that a unit of its mass gives, the heat of combustion.
+    fuel: f32 = 0.0
+    /// How fast it takes the temperature of the air around it, per second.
+    soak: f32 = 0.6
+    /// Water it holds at the start, from 0 to 1.
+    water: f32 = 0.0
+    /// Soot that a unit of fuel adds.
+    soot: f32 = 0.0
+    /// Heat that passes to the pieces it touches, per second.
+    conduct: f32 = 0.3
+    /// Char left of it: it holds its shape, black, until this share of the mass is gone.
+    breaks: f32 = 0.3
+    /// Air passes through it.
+    porous: bool = false
+    /// Melting point, and the liquid it becomes (negative: none).
+    melt: f32 = 9000.0
+    liquid: f32 = -1.0
+    density: f32 = 0.6
+}
+
+pub fn matter(id: u32) -> Matter {
+    if id == STRAW { return Matter { t0: 220.0, t1: 330.0, rate: 0.3, fuel: 1.0, soak: 3.5, water: 0.04, soot: 0.3, conduct: 1.5, breaks: 0.15, porous: true, density: 0.15 } }
+    if id == COTTON { return Matter { t0: 210.0, t1: 320.0, rate: 0.22, fuel: 0.9, soak: 3.0, water: 0.08, soot: 0.3, conduct: 1.2, breaks: 0.12, porous: true, density: 0.2 } }
+    if id == PAPER { return Matter { t0: 233.0, t1: 360.0, rate: 0.16, fuel: 0.9, soak: 2.6, water: 0.05, soot: 0.25, conduct: 0.9, breaks: 0.2, porous: false, density: 0.5 } }
+    if id == HARDWOOD { return Matter { t0: 300.0, t1: 520.0, rate: 0.022, fuel: 3.0, soak: 0.45, water: 0.08, soot: 0.35, conduct: 0.25, density: 0.75 } }
+    if id == WETWOOD { return Matter { t0: 300.0, t1: 520.0, rate: 0.022, fuel: 3.0, soak: 0.45, water: 0.9, soot: 0.8, conduct: 0.25, density: 0.9 } }
+    if id == TIMBER { return Matter { t0: 270.0, t1: 480.0, rate: 0.028, fuel: 2.8, soak: 0.55, water: 0.1, soot: 0.35, conduct: 0.3, density: 0.6 } }
+    if id == PANEL { return Matter { t0: 250.0, t1: 440.0, rate: 0.045, fuel: 2.2, soak: 0.8, water: 0.08, soot: 0.3, conduct: 0.4, breaks: 0.25, density: 0.5 } }
+    if id == CLOTH { return Matter { t0: 250.0, t1: 380.0, rate: 0.11, fuel: 1.4, soak: 2.2, water: 0.06, soot: 0.6, conduct: 1.0, breaks: 0.2, porous: true, density: 0.3 } }
+    if id == CHARCOAL { return Matter { t0: 350.0, t1: 650.0, rate: 0.006, fuel: 5.0, soak: 0.35, soot: 0.1, conduct: 0.6, density: 0.9 } }
+    if id == TIRE { return Matter { t0: 370.0, t1: 520.0, rate: 0.016, fuel: 5.5, soak: 0.35, soot: 4.0, conduct: 0.2, density: 0.7 } }
+    if id == WAX { return Matter { t0: 250.0, t1: 370.0, rate: 0.02, fuel: 3.0, soak: 0.8, soot: 0.3, conduct: 0.2, melt: 130.0, liquid: MOLTENWAX, density: 0.9 } }
+    if id == WICK { return Matter { t0: 180.0, t1: 300.0, rate: 0.006, fuel: 8.0, soak: 2.0, soot: 0.2, conduct: 0.2, breaks: 0.05, porous: true, density: 0.5 } }
+    if id == PLASTIC { return Matter { t0: 340.0, t1: 460.0, rate: 0.04, fuel: 3.5, soak: 0.7, soot: 2.2, conduct: 0.2, melt: 160.0, liquid: MOLTENPLASTIC, density: 0.9 } }
+    if id == ROPE { return Matter { t0: 260.0, t1: 420.0, rate: 0.07, fuel: 1.4, soak: 1.6, water: 0.08, soot: 0.4, conduct: 0.8, breaks: 0.45, porous: true, density: 0.6 } }
+    if id == ROCKY { return Matter { soak: 0.2, conduct: 0.15, density: 2.4 } }
+    if id == BRICK { return Matter { soak: 0.15, conduct: 0.1, density: 1.9 } }
+    if id == PANE { return Matter { soak: 0.5, conduct: 0.2, density: 2.4 } }
+    if id == STEELBAR { return Matter { soak: 0.9, conduct: 6.0, density: 4.0 } }
+    if id == COPPER { return Matter { soak: 1.2, conduct: 8.0, density: 4.0 } }
+    if id == SALTS { return Matter { soak: 1.0, conduct: 0.3, density: 2.0 } }
+    if id == ICE { return Matter { soak: 0.6, conduct: 0.5, melt: 2.0, liquid: WATER, density: 0.92 } }
+    if id == PROPANE { return Matter { soak: 0.7, conduct: 2.0, density: 1.2 } }
+    if id == POWDER { return Matter { t0: 230.0, t1: 260.0, rate: 3.5, fuel: 0.7, soak: 5.0, soot: 3.0, conduct: 7.0, breaks: 0.05, porous: true, density: 1.0 } }
+    if id == ROCKET { return Matter { t0: 200.0, t1: 300.0, rate: 0.5, fuel: 0.3, soak: 3.0, soot: 1.0, density: 0.5 } }
+    if id == BLANKET { return Matter { soak: 0.3, conduct: 0.1, density: 0.6 } }
+    Matter {}
+}

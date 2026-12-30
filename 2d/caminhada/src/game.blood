@@ -1,0 +1,539 @@
+/// A walk through a ravine at dawn: the journey, the tools of the player and the camera.
+namespace solid
+
+const STEP: f32 = 0.016666667
+const GOAL_X: f32 = 70.0
+
+pub struct Game {
+    w: World
+    c: Creature
+    blobs: Vec<Blob> = []
+    cloak: Vec<V2> = []
+    cloak_was: Vec<V2> = []
+    camera: Camera = Camera {}
+    clock: Clock = Clock {}
+    rng: Rng = Rng {}
+    sparks: Sparks = Sparks {}
+    thrown: Vec<u32> = []
+    xray: bool = false
+    kind: u32 = 0
+    mouse: V2 = V2 {}
+    grab: u32 = 4294967295
+    pushing: bool = false
+    push_from: V2 = V2 {}
+    time: f32 = 0.0
+    arrived: bool = false
+    respawns: u32 = 0
+    safe: V2 = V2 {}
+}
+
+/// Rock, ground, rubble, steps, a slope, logs, a rope bridge, jelly and a cave.
+fn World.journey(mut w: World, mut rng: Rng, mut blobs: Vec<Blob>) {
+    let earth = rgb(0x6f5241)
+    let rock = rgb(0x6b6470)
+    w.ground_run(-10.0, 0.0, 12.0, 0.0, earth)
+    for _ in 0..34u32 { let _ = w.stone(rng.range(6.5, 11.5), rng.range(0.1, 0.5), rng.range(0.07, 0.17), mut rng) }
+    for k in 0..4u32 {
+        let x = 12.0 + k.to_f32() * 0.9
+        let y = 0.24 * (k + 1).to_f32()
+        let _ = w.slab(v2(x, -3.0), v2(x + 0.9, -3.0), v2(x + 0.9, y), v2(x, y), MAT_GROUND, shade(earth, 1.0 + k.to_f32() * 0.05))
+    }
+    w.ground_run(15.6, 0.96, 20.0, 0.96, earth)
+    w.ground_run(20.0, 0.96, 25.0, 0.0, shade(earth, 1.08))
+    w.ground_run(25.0, 0.0, 32.0, 0.0, earth)
+    for k in 0..3u32 {
+        let log = ball_body(27.0 + k.to_f32() * 1.25, 0.21, 0.2, MAT_WOOD)
+        log.color = rgb(0x8c5b33)
+        log.kind = 6
+        let _ = w.add(move log)
+    }
+    w.ground_run(32.0, -5.5, 39.2, -5.5, shade(rock, 0.5))
+    let _ = w.slab(v2(31.55, -5.5), v2(32.0, -5.5), v2(32.0, -0.11), v2(31.55, -0.11), MAT_STONE, rock)
+    let _ = w.slab(v2(39.2, -5.5), v2(39.65, -5.5), v2(39.65, -0.11), v2(39.2, -0.11), MAT_STONE, rock)
+    w.bridge(32.0, 39.2, 0.0)
+    w.ground_run(39.2, 0.0, 44.0, 0.0, earth)
+    // A ledge to jump to and a trunk that fell across the path.
+    let _ = w.slab(v2(40.6, 0.95), v2(42.2, 0.9), v2(42.3, 1.2), v2(40.7, 1.2), MAT_STONE, rock)
+    let trunk: [V2; 6] = [v2(22.6, 0.4), v2(23.5, 0.22), v2(23.6, 0.42), v2(23.42, 0.55), v2(22.78, 0.66), v2(22.55, 0.55)]
+    let wood = poly_body(trunk, MAT_WOOD)
+    wood.freeze()
+    wood.color = rgb(0x7b4f2e)
+    wood.kind = 3
+    let _ = w.add(move wood)
+    w.ground_run(44.0, -0.62, 47.0, -0.62, shade(rock, 0.8))
+    let jelly = w.soft_box(44.75, -0.31, 0.74, 0.29, 4, 2, 90.0, 2.2, 21)
+    jelly.color = rgb(0xe8577e)
+    blobs.push(move jelly)
+    let other = w.soft_box(46.25, -0.31, 0.74, 0.29, 4, 2, 90.0, 2.2, 22)
+    other.color = rgb(0x46b7c9)
+    blobs.push(move other)
+    w.ground_run(47.0, 0.0, 66.0, 0.0, rock)
+    // The cave: a roof to walk under or over, a column, a ledge with a wall to climb.
+    let _ = w.slab(v2(50.0, 3.3), v2(62.0, 3.1), v2(62.0, 6.5), v2(50.0, 6.5), MAT_STONE, shade(rock, 0.72))
+    let _ = w.slab(v2(52.4, 0.0), v2(53.6, 0.0), v2(53.4, 0.62), v2(52.6, 0.62), MAT_STONE, rock)
+    let _ = w.slab(v2(55.6, 0.0), v2(57.0, 0.0), v2(57.0, 1.0), v2(55.6, 1.0), MAT_STONE, shade(rock, 1.1))
+    let _ = w.slab(v2(57.0, 0.0), v2(58.4, 0.0), v2(58.0, 0.45), v2(57.0, 0.45), MAT_STONE, shade(rock, 0.95))
+    let _ = w.slab(v2(60.2, 3.11), v2(60.7, 3.11), v2(60.6, 2.0), v2(60.3, 2.0), MAT_STONE, shade(rock, 0.8))
+    w.ground_run(66.0, 0.0, 80.0, 0.0, earth)
+    let _ = w.slab(v2(-11.0, -3.0), v2(-10.0, -3.0), v2(-10.0, 7.0), v2(-11.0, 7.0), MAT_STONE, rock)
+    let _ = w.slab(v2(76.0, -3.0), v2(77.0, -3.0), v2(77.0, 7.0), v2(76.0, 7.0), MAT_STONE, rock)
+    // A mound of soil to dig.
+    for j in 0..3u32 {
+        for i in 0..(7 - j * 2) {
+            let cell = box_body(2.6 + (i + j).to_f32() * 0.34, 0.14 + j.to_f32() * 0.28, 0.17, 0.14, MAT_GROUND)
+            cell.freeze()
+            cell.color = shade(rgb(0x8a6440), rng.range(0.9, 1.1))
+            cell.kind = 5
+            let _ = w.add(move cell)
+        }
+    }
+}
+
+fn Game.make_creature(mut g: Game, kind: u32, pairs: u32, stretch: f32, size: f32, pace: f32, at: V2) {
+    let s = species_of(kind, pairs, stretch, size, pace)
+    g.kind = kind
+    g.c.build(mut g.w, s)
+    g.c.spawn(mut g.w, at)
+    g.dress()
+}
+
+/// Where the cloak wants to be: from the shoulder, falling in a soft curve behind the back.
+fn Game.cloak_home(g: Game, shoulder: V2, up: V2, back: V2, i: u64) -> V2 {
+    let s = i.to_u32().to_f32()
+    let size = g.c.s.size
+    shoulder.add(back.scale((0.042 * s - 0.0024 * s * s) * size)).sub(up.scale((0.078 * s) * size))
+}
+
+fn Game.dress(mut g: Game) {
+    let fig = g.c.figure(g.w)
+    let up = fig.front.sub(fig.rear).normal()
+    let back = v2(-up.y, up.x).scale(fig.face)
+    g.cloak.clear()
+    g.cloak_was.clear()
+    for i in 0..11u64 {
+        let p = g.cloak_home(fig.front.add(back.scale(0.05 * g.c.s.size)), up, back, i)
+        g.cloak.push(p)
+        g.cloak_was.push(p)
+    }
+}
+
+fn Game.wear(mut g: Game) {
+    if g.c.s.kind != TRAVELER || g.cloak.len() < 11 { return }
+    let size = g.c.s.size
+    let fig = g.c.figure(g.w)
+    let up = fig.front.sub(fig.rear).normal()
+    let back = v2(-up.y, up.x).scale(fig.face)
+    let shoulder = fig.front.add(back.scale(0.05 * size)).sub(up.scale(0.03 * size))
+    let seg = 0.096 * size
+    let fast = clampf(std.f32.abs(g.c.v.x) / 3.6, 0.0, 1.0)
+    for i in 1..11u64 {
+        let p = g.cloak[i]
+        let v = p.sub(g.cloak_was[i]).scale(0.9)
+        g.cloak_was[i] = p
+        let s = i.to_u32().to_f32() / 10.0
+        let gust = std.f32.sin(g.time * 7.0 - i.to_u32().to_f32() * 0.8) * (0.25 + fast * 1.6) * s
+        let air = v2(-g.c.v.x * (0.7 + s * 0.6), gust + fast * 2.0 * s)
+        let q = p.add(v).add(v2(0.0, -7.0).add(air).scale(STEP * STEP))
+        // Soft return to the shape behind the back, firmer near the shoulder.
+        let home = g.cloak_home(shoulder, up, back, i)
+        g.cloak[i] = q.lerp(home, 0.1 * (1.0 - s) * (1.0 - s) + 0.012)
+    }
+    g.cloak[0] = shoulder
+    for _ in 0..2u32 {
+        for i in 1..11u64 {
+            let way = g.cloak[i].sub(g.cloak[i - 1]).normal()
+            // Soft bending: the cloth does not fold back on itself.
+            if i > 1 {
+                let before = g.cloak[i - 1].sub(g.cloak[i - 2]).normal()
+                if way.dot(before) < 0.86 { way = way.lerp(before, 0.5).normal() }
+            }
+            g.cloak[i] = g.cloak[i - 1].add(way.scale(seg))
+            // It stays behind the body.
+            let ahead = g.cloak[i].sub(fig.rear).dot(back)
+            let want = 0.05 * size
+            if ahead < want { g.cloak[i] = g.cloak[i].add(back.scale(want - ahead)) }
+            if g.w.inside(g.cloak[i]) { g.cloak[i] = g.cloak[i].add(v2(0.0, 0.03)) }
+        }
+    }
+}
+
+fn Game.draw_cloak(g: Game, mut f: Frame) {
+    if g.c.s.kind != TRAVELER || g.cloak.len() < 11 { return }
+    let size = g.c.s.size
+    let face = if g.c.turn >= 0.0 { 1.0f32 } else { -1.0 }
+    for layer in 0..2u32 {
+        let cloth = if layer == 0 { rgb(0x6e1f2e) } else { rgb(0xa8333f) }
+        let spread: f32 = if layer == 0 { 1.25 } else { 0.8 }
+        let last_a = g.cloak[0]
+        let last_b = g.cloak[0]
+        for i in 0..11u64 {
+            let s = i.to_u32().to_f32() / 10.0
+            let way = if i == 0 { g.cloak[1].sub(g.cloak[0]) } else { g.cloak[i].sub(g.cloak[i - 1]) }
+            let n = way.normal().perp().scale(face)
+            let half = (0.045 + 0.13 * s) * size * spread
+            let wave = if i == 10 { 0.0f32 } else { std.f32.sin(g.time * 6.0 - i.to_u32().to_f32()) * 0.012 * s }
+            let a = g.cloak[i].add(n.scale(half + wave))
+            let b = g.cloak[i].sub(n.scale(half * 0.75 - wave))
+            if i > 0 {
+                let v0 = s - 0.1
+                let fold = std.f32.sin(i.to_u32().to_f32() * 1.7 - g.time * 4.0) * 0.18
+                mesh_vertex(mut f.mesh, last_a, v2(0.0, v0), 0.85 - fold, cloth, 17.0)
+                mesh_vertex(mut f.mesh, last_b, v2(1.0, v0), 0.25, cloth, 17.0)
+                mesh_vertex(mut f.mesh, b, v2(1.0, s), 0.2, cloth, 17.0)
+                mesh_vertex(mut f.mesh, last_a, v2(0.0, v0), 0.85, cloth, 17.0)
+                mesh_vertex(mut f.mesh, b, v2(1.0, s), 0.2, cloth, 17.0)
+                mesh_vertex(mut f.mesh, a, v2(0.0, s), 0.8, cloth, 17.0)
+            }
+            last_a = a
+            last_b = b
+        }
+        // A gold hem.
+        line(mut f.back_lines, last_a, last_b, 0.012, 0.012, rgb(0xe3b566), 0.0)
+    }
+}
+
+/// A number from 0 to 1 that is always the same for the same place.
+fn scatter(k: f32) -> f32 {
+    let v = std.f32.sin(k * 12.9898) * 43758.5453
+    v - std.f32.floor(v)
+}
+
+/// Rock and soil as painted meshes, with blades of grass and pebbles on the top edges.
+fn Game.draw_ground(g: Game, mut f: Frame, b: Body, left: f32, right: f32) {
+    let n = b.n.to_u64()
+    if n < 3 { return }
+    let pts: [V2; 8] = [V2 {}; 8]
+    let top: f32 = -100.0
+    for i in 0..n {
+        pts[i] = b.world(b.verts[i])
+        top = std.f32.max(top, pts[i].y)
+    }
+    let soil = b.material == MAT_GROUND
+    let material: f32 = if soil { 20.0 } else { 21.0 }
+    // The depth of a corner is measured down from the highest surface of the piece.
+    let deep: [f32; 8] = [0.0; 8]
+    for i in 0..n {
+        let surface = false
+        for k in 0..n {
+            let q = b.normals[k].rotate(b.a)
+            if q.y > 0.5 && (k == i || (k + 1) % n == i) { surface = true }
+        }
+        deep[i] = if surface { 0.0 } else { std.f32.max(top - pts[i].y, 0.0) }
+    }
+    for i in 1..n - 1 {
+        mesh_vertex(mut f.mesh, pts[0], pts[0], deep[0], b.color, material)
+        mesh_vertex(mut f.mesh, pts[i], pts[i], deep[i], b.color, material)
+        mesh_vertex(mut f.mesh, pts[i + 1], pts[i + 1], deep[i + 1], b.color, material)
+    }
+    for k in 0..n {
+        let normal = b.normals[k].rotate(b.a)
+        if normal.y < 0.5 { continue }
+        let a = pts[k]
+        let c = pts[(k + 1) % n]
+        let low = std.f32.max(std.f32.min(a.x, c.x), left)
+        let high = std.f32.min(std.f32.max(a.x, c.x), right)
+        if high <= low { continue }
+        let x = std.f32.floor(low / 0.055) * 0.055 + 0.055
+        while x < high {
+            let r = scatter(x)
+            let t = (x - a.x) / (c.x - a.x)
+            let at = v2(x, a.y + (c.y - a.y) * t)
+            if soil {
+                if r < 0.72 {
+                    let h = 0.035 + r * r * 0.16
+                    let lean = scatter(x * 3.1) * 0.07 - 0.035 + std.f32.sin(g.time * 1.7 + x * 2.3) * 0.012
+                    line(mut f.lines, at.sub(v2(0.0, 0.015)), at.add(v2(lean, h)), 0.011, 0.001, shade(rgb(0x87a24a), 0.6 + scatter(x * 7.7) * 0.75), 1.0)
+                }
+                if r > 0.985 { disc(mut f.shapes, at.x, at.y + 0.085, 0.022, 0.0, Style { material: 10, color: if r > 0.993 { rgb(0xf6d36b) } else { rgb(0xf2a3b3) }, shadow: 0.0 }) }
+            } else if r > 0.93 {
+                disc(mut f.shapes, at.x, at.y + 0.012, 0.02 + (r - 0.93) * 0.5, 0.0, Style { material: 5, color: shade(b.color, 1.15), shadow: 0.1 })
+            }
+            x += 0.055
+        }
+    }
+}
+
+/// Far scenery of the path: dead trees, bushes and the dark inside of the cave.
+fn Game.draw_scenery(g: Game, mut f: Frame, left: f32, right: f32) {
+    for k in 0..26u32 {
+        let x = -8.0 + k.to_f32() * 3.3 + scatter(k.to_f32()) * 1.6
+        if x < left - 2.0 || x > right + 2.0 || (x > 31.0 && x < 40.0) || (x > 49.0 && x < 63.0) { continue }
+        let y: f32 = if x > 15.0 && x < 21.0 { 0.96 } else { 0.0 }
+        let dark = rgb(0x4a3140)
+        if k % 3 == 0 {
+            let h = 1.5 + scatter(k.to_f32() * 2.0) * 1.3
+            line(mut f.back_lines, v2(x, y - 0.1), v2(x + 0.12, y + h), 0.11, 0.035, dark, 1.0)
+            for j in 1..5u32 {
+                let s = j.to_f32() / 5.0
+                let side: f32 = if j % 2 == 0 { 1.0 } else { -1.0 }
+                let from = v2(x + 0.12 * s, y + h * s)
+                let to = from.add(v2(side * (0.75 - s * 0.4), 0.3 + s * 0.2))
+                line(mut f.back_lines, from, to, 0.04 * (1.0 - s * 0.5), 0.008, dark, 1.0)
+                line(mut f.back_lines, to, to.add(v2(side * 0.18, 0.22)), 0.01, 0.004, dark, 1.0)
+            }
+        } else {
+            for j in 0..26u32 {
+                let q = scatter(k.to_f32() * 31.0 + j.to_f32())
+                let from = v2(x + (q - 0.5) * 0.7, y)
+                line(mut f.back_lines, from, from.add(v2((scatter(q * 91.0) - 0.5) * 0.4, 0.15 + q * 0.3)), 0.022, 0.002, shade(rgb(0x6d6a3c), 0.6 + q * 0.6), 1.0)
+            }
+        }
+    }
+    if right > 49.0 && left < 63.0 {
+        quad(mut f.back, 56.0, 1.6, 6.4, 1.75, 0.0, Style { material: 5, color: rgb(0x2b2130), shadow: 0.0, round: 0.9 })
+        for k in 0..16u32 {
+            let x = 50.3 + k.to_f32() * 0.74 + scatter(k.to_f32() * 5.0) * 0.3
+            let h = 0.15 + scatter(k.to_f32() * 9.0) * 0.55
+            let y: f32 = 3.3 - (x - 50.0) * 0.0167
+            let tooth: [V2; 3] = [v2(-0.13, 0.0), v2(0.02, -h), v2(0.14, 0.0)]
+            polygon(mut f.back, v2(x, y + 0.02), 0.0, tooth, Style { material: 5, color: rgb(0x453548), shadow: 0.2 })
+        }
+    }
+}
+
+pub fn Game.new(level: u32) -> Game {
+    let w = World.new()
+    w.gravity = 10.0
+    w.iterations = 8
+    let rng = Rng { state: 8812 }
+    let blobs: Vec<Blob> = []
+    w.journey(mut rng, mut blobs)
+    let g = Game { w, c: Creature {}, rng, blobs, camera: Camera { x: 1.0, y: 1.4, half: 3.2 } }
+    g.w.settle(60)
+    let kind = level % 4
+    // `level` also names a place to start from: the bridge, the jelly or the cave.
+    let spot = (level / 4) % 4
+    let start = if spot == 1 { 29.5f32 } else if spot == 2 { 42.6 } else if spot == 3 { 50.6 } else { -1.0 }
+    g.make_creature(kind, born_pairs(kind), 1.0, 1.0, 1.0, v2(start, 1.2))
+    g.camera.x = start
+    g.safe = g.c.p
+    g
+}
+
+/// Ball, block, digging and the hand of the mouse.
+fn Game.tools(mut g: Game, input: Input) {
+    let at = g.camera.unproject(input.mx, input.my)
+    let reach = g.c.p.sub(at).length()
+    if input.pressed && input.device != 1 {
+        if reach < 0.6 * g.c.s.size + 0.15 {
+            g.pushing = true
+            g.push_from = at
+        } else {
+            for i in 0..g.w.bodies.len() {
+                let b = g.w.bodies[i]
+                if b.active && b.mass > 0.0 && b.p.sub(at).length() < b.radius + 0.05 { g.grab = i.to_u32() }
+            }
+            if g.grab == NO {
+                // A ball from the side of the screen.
+                let from = v2(g.camera.x + (if at.x > g.c.p.x { 1.0f32 } else { -1.0 }) * g.camera.half * g.camera.aspect * 0.95, at.y + 0.6)
+                let ball = ball_body(from.x, from.y, 0.17, MAT_RUBBER)
+                ball.color = rgb(0xd84a3c)
+                ball.kind = 7
+                ball.v = at.sub(from).normal().scale(11.0).add(v2(0.0, 1.6))
+                g.add_thrown(move ball)
+            }
+        }
+    }
+    if g.grab != NO && input.down {
+        let k = g.grab.to_u64()
+        g.w.wake(k)
+        g.w.bodies[k].v = at.sub(g.w.bodies[k].p).scale(9.0).limit(10.0)
+    }
+    if !input.down {
+        g.grab = NO
+        if g.pushing {
+            g.pushing = false
+            let drag = at.sub(g.push_from)
+            let shove = if drag.length() > 0.12 { drag.scale(5.0).limit(9.0) } else { g.c.p.sub(at).normal().scale(2.4) }
+            g.c.kick(shove)
+        }
+    }
+    if input.tapped(BTN_B) {
+        let from = g.c.p.add(v2(g.c.face * 0.45, 0.45))
+        let aim = if input.device == 1 { v2(g.c.face, 0.45) } else { at.sub(from) }
+        let block = box_body(from.x, from.y, 0.13, 0.13, MAT_WOOD)
+        block.color = rgb(0xb07a45)
+        block.kind = 3
+        block.v = aim.normal().scale(7.5)
+        g.add_thrown(move block)
+    }
+    if input.tapped(BTN_X) {
+        let spot = if input.device == 1 { g.c.p.add(v2(g.c.face * 1.1, 0.2)) } else { at }
+        if !g.w.inside(spot) && spot.sub(g.c.p).length() > 0.6 {
+            let block = box_body(spot.x, spot.y, 0.24, 0.2, MAT_WOOD)
+            block.color = rgb(0xc08a50)
+            block.kind = 3
+            g.add_thrown(move block)
+        }
+    }
+    if input.tapped(BTN_RB) {
+        let spot = if input.device == 1 { g.c.p.add(v2(g.c.face * 0.8, -g.c.s.height + 0.1)) } else { at }
+        g.dig(spot)
+    }
+}
+
+fn Game.add_thrown(mut g: Game, move b: Body) {
+    let id = g.w.add(move b)
+    g.thrown.push(id)
+    if g.thrown.len() > 24 {
+        g.w.remove(g.thrown[0].to_u64())
+        for i in 1..g.thrown.len() { g.thrown[i - 1] = g.thrown[i] }
+        g.thrown.truncate(24)
+    }
+}
+
+fn Game.dig(mut g: Game, at: V2) {
+    for i in 0..g.w.bodies.len() {
+        let b = g.w.bodies[i]
+        if !b.active || b.kind != 5 || b.p.sub(at).length() > 0.34 { continue }
+        g.w.remove(i)
+        g.sparks.burst(b.p, 10, 2.4, 0.07, b.color, FX_SHARD, 0.8)
+    }
+    // Soil with nothing under it comes down.
+    for i in 0..g.w.bodies.len() {
+        let b = g.w.bodies[i]
+        if !b.active || b.kind != 5 || b.mass > 0.0 || b.p.y < 0.3 { continue }
+        let held = false
+        for k in 0..g.w.bodies.len() {
+            let o = g.w.bodies[k]
+            if k != i && o.active && o.kind == 5 && o.p.y < b.p.y - 0.2 && std.f32.abs(o.p.x - b.p.x) < 0.2 { held = true }
+        }
+        if !held {
+            g.w.bodies[i].mass = 0.2
+            g.w.bodies[i].inertia = 0.004
+        }
+    }
+}
+
+fn Game.tick(mut g: Game, input: Input) {
+    g.time += STEP
+    let cmd = Command {
+        way: v2(input.lx, input.ly),
+        run: input.rt > 0.3,
+        jump: input.tapped(BTN_A),
+        silk: input.tapped(BTN_LB)
+    }
+    g.tools(input)
+    g.c.step(mut g.w, cmd, STEP)
+    g.wear()
+    g.w.step()
+    g.w.separate(g.blobs, 2, 0.04)
+    for i in 0..g.w.events.len() { if g.w.events[i].kind == EVENT_HIT && g.w.events[i].strength > 3.0 { g.sparks.burst(g.w.events[i].p, 3, 1.2, 0.09, rgb(0xcbb79a), FX_SMOKE, 0.6) } }
+    g.sparks.tick(STEP, 10.0, -3.0)
+    // A place to come back to after a fall into the ravine.
+    let support: u32 = 0
+    for i in 0..g.c.n { if g.c.legs[i].planted && g.c.legs[i].body == NO { support += 1 } }
+    if g.c.mode == GROUNDED && support > 0 && g.c.p.y > -0.2 { g.safe = g.c.p }
+    if g.c.p.y < -2.4 || !g.c.p.finite() {
+        g.c.spawn(mut g.w, v2(g.safe.x - 0.8, g.safe.y + 0.4))
+        g.dress()
+        g.respawns += 1
+    }
+    if g.c.p.x > GOAL_X { g.arrived = true }
+}
+
+pub fn Game.frame(mut g: Game, input: Input, mut f: Frame) {
+    // Editor: pairs of legs, length, size and speed come from the page.
+    let pairs = if input.ex > 0.5 { std.num.clamp(input.ex.to_u64().to_u32(), 1u32, 4u32) } else { born_pairs(g.kind) }
+    let stretch = if input.ey > 0.1 { clampf(input.ey, 0.6, 1.6) } else { 1.0 }
+    let size = if input.ez > 0.1 { clampf(input.ez, 0.7, 1.5) } else { 1.0 }
+    let pace = if input.ew > 0.1 { clampf(input.ew, 0.5, 2.0) } else { 1.0 }
+    let kind = if input.tapped(BTN_UP) { TRAVELER } else if input.tapped(BTN_RIGHT) { WOLF } else if input.tapped(BTN_DOWN) { SPIDER } else if input.tapped(BTN_LEFT) { BEETLE } else { g.kind }
+    if kind != g.kind || pairs != g.c.s.pairs || std.f32.abs(stretch - g.c.s.stretch) > 0.001 || std.f32.abs(size - g.c.s.size) > 0.001 || std.f32.abs(pace - g.c.s.pace) > 0.001 {
+        // The editor forgets its legs when another body is chosen.
+        let want = if kind != g.kind { born_pairs(kind) } else { pairs }
+        let at = g.c.p.add(v2(0.0, 0.2))
+        g.make_creature(kind, want, stretch, size, pace, at)
+    }
+    if input.tapped(BTN_Y) {
+        let camera = g.camera
+        let xray = g.xray
+        let k = g.kind
+        g = Game.new(k)
+        g.camera = camera
+        g.xray = xray
+        return
+    }
+    if input.tapped(BTN_BACK) { g.xray = !g.xray }
+    let steps = g.clock.steps(input.dt, STEP, 2)
+    let once = input
+    for n in 0..steps {
+        if n > 0 {
+            once.hit = 0
+            once.pressed = false
+        }
+        g.tick(once)
+    }
+    if steps == 0 && input.hit != 0 { g.tick(input) }
+    let aspect = clampf(input.aspect, 0.45, 3.0)
+    let half = std.f32.max(2.9, 3.6 / aspect)
+    g.camera.aspect = aspect
+    let lead = clampf(g.c.v.x * 0.5, -1.5, 1.5) + g.c.face * 0.5
+    g.camera.follow(g.c.p.x + lead, clampf(g.c.p.y + 0.6, 0.9, 5.0), half, input.dt, 2.6)
+    g.render(mut f)
+}
+
+fn Game.render(mut g: Game, mut f: Frame) {
+    g.camera.write(mut f.camera, g.clock.time)
+    let left = g.camera.x - g.camera.half * g.camera.aspect - 3.0
+    let right = g.camera.x + g.camera.half * g.camera.aspect + 3.0
+    g.draw_scenery(mut f, left, right)
+    for i in 0..g.w.bodies.len() {
+        let b = g.w.bodies[i]
+        if !b.active || b.p.x + b.radius < left || b.p.x - b.radius > right { continue }
+        if b.kind == 1 {
+            g.draw_ground(mut f, b, left, right)
+            continue
+        }
+        let material: u32 = if b.kind == 1 { if b.material == MAT_GROUND { 9 } else { 5 } } else if b.kind == 2 { 5 } else if b.kind == 3 || b.kind == 4 || b.kind == 6 { 2 } else if b.kind == 5 { 0 } else { 14 }
+        let style = Style { material, color: b.color, accent: rgb(0x8fae4a), shadow: if b.kind == 1 { 0.15 } else { 0.4 }, seed: b.seed }
+        draw_body(mut f.shapes, b, g.clock.alpha(STEP), style)
+    }
+    // Ropes of the bridge and its posts.
+    let lastx: f32 = -100.0
+    let lasty: f32 = 0.0
+    for i in 0..g.w.bodies.len() {
+        let b = g.w.bodies[i]
+        if b.kind != 4 { continue }
+        let top = v2(b.p.x, b.p.y + 0.72)
+        if lastx > -99.0 { line(mut f.back_lines, v2(lastx, lasty), top, 0.02, 0.02, rgb(0xb59464), 3.0) }
+        line(mut f.back_lines, top, b.p, 0.012, 0.012, rgb(0x9a7c52), 3.0)
+        lastx = top.x
+        lasty = top.y
+    }
+    for x in [31.95f32, 39.25] { quad(mut f.back, x, 0.35, 0.09, 0.55, 0.0, Style { material: 2, color: rgb(0x6a4528) }) }
+    // The end of the journey.
+    line(mut f.back_lines, v2(GOAL_X, 0.0), v2(GOAL_X, 2.2), 0.05, 0.04, rgb(0x7a5a3a), 0.0)
+    let flap = std.f32.sin(g.time * 4.0) * 0.08
+    let flag: [V2; 3] = [v2(0.0, 0.0), v2(0.9, -0.22 + flap), v2(0.0, -0.55)]
+    polygon(mut f.back, v2(GOAL_X, 2.2), 0.0, flag, Style { material: 11, color: rgb(0xe2553f) })
+    for i in 0..g.blobs.len() { g.w.draw_blob(g.blobs[i], mut f.mesh, g.clock.alpha(STEP)) }
+    g.draw_cloak(mut f)
+    g.c.draw(g.w, mut f, g.time)
+    if g.xray {
+        // The body turns to glass, to show what moves it.
+        let k: u64 = 0
+        while k + 7 < f.sprites.len() {
+            f.sprites[k + 7] = 0.34
+            k += 8
+        }
+        g.c.xray(g.w, mut f, g.time)
+    }
+    g.sparks.draw(mut f.fx)
+    let planted: u32 = 0
+    for i in 0..g.c.n { if g.c.legs[i].planted { planted += 1 } }
+    f.hud[0] = g.kind.to_f32()
+    f.hud[1] = planted.to_f32()
+    f.hud[2] = g.c.n.to_u32().to_f32()
+    f.hud[3] = g.c.mode.to_f32()
+    f.hud[4] = std.f32.abs(g.c.v.x)
+    f.hud[5] = g.c.falls.to_f32()
+    f.hud[6] = if g.xray { 1.0 } else { 0.0 }
+    f.hud[7] = if g.arrived { 1.0 } else { 0.0 }
+    f.hud[8] = g.c.p.x
+    f.hud[9] = g.c.p.y
+    f.hud[10] = g.c.steps.to_f32()
+    f.hud[11] = g.c.s.pairs.to_f32()
+    f.hud[12] = g.c.slide * 1000.0
+    f.hud[13] = g.c.tilt * 57.29578
+}

@@ -1,5 +1,5 @@
 // Puts the WASM, the shared page code and the code of one game inside one HTML file.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,6 +16,8 @@ const script = [
   `const WORKER = ${JSON.stringify(`${bridge}\n${read(engine, 'web/worker.js')}`)};`,
   read(engine, 'web/render.js'),
   read(engine, 'web/sound.js'),
+  // A game may have more files than game.js; they come first.
+  ...readdirSync(join(game, 'web')).filter((file) => file.endsWith('.js') && file !== 'game.js').map((file) => read(game, 'web', file)),
   read(game, 'web/game.js'),
   read(engine, 'web/shell.js'),
 ].join('\n').replaceAll('</script', '<\\/script');

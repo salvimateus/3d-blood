@@ -1,0 +1,8 @@
+/// Procedural walkers on rough terrain: Blood plans the steps, solves the legs and builds the skins; the browser draws.
+Package {
+    name: "walk"
+    toolchain: "0.0.26"
+    entry: "walk.root"
+    caps: []
+    ffi: Ffi { symbols: ["walk_*"] }
+}

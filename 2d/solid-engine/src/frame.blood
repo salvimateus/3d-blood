@@ -29,6 +29,11 @@ pub struct Input {
     /// Drag of the pointer since the last frame, in screen units.
     dx: f32 = 0.0
     dy: f32 = 0.0
+    /// Four values that the page sets, for the controls of a game.
+    ex: f32 = 0.0
+    ey: f32 = 0.0
+    ez: f32 = 0.0
+    ew: f32 = 0.0
 }
 
 pub const INPUTS: u64 = 24
@@ -58,7 +63,8 @@ pub fn read_input(a: [f32]) -> Input {
         held: a[10].to_u64().to_u32(), hit: a[11].to_u64().to_u32(),
         wheel: a[12], aspect: a[13], device: a[14].to_u64().to_u32(),
         x2: a[15], y2: a[16], touches: a[17].to_u64().to_u32(),
-        dx: a[18], dy: a[19]
+        dx: a[18], dy: a[19],
+        ex: a[20], ey: a[21], ez: a[22], ew: a[23]
     }
 }
 
@@ -76,6 +82,8 @@ pub struct Frame {
     fx: Vec<f32> = []
     /// Points of the strands: x, y, points alive, colour.
     hair: Vec<f32> = []
+    /// Painted parts: part, two ends, width scale, light, alpha.
+    sprites: Vec<f32> = []
     events: Vec<f32> = []
     hud: Vec<f32> = []
     camera: Vec<f32> = []
@@ -92,6 +100,7 @@ pub fn Frame.clear(mut f: Frame) {
     f.front.clear()
     f.fx.clear()
     f.hair.clear()
+    f.sprites.clear()
     f.events.clear()
     f.hud.clear()
     for _ in 0..HUD { f.hud.push(0.0) }

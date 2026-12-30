@@ -1,0 +1,42 @@
+namespace creature
+
+pub const PI: f32 = 3.14159265358979
+
+/// sin and cos by polynomial, so that the native and the WebAssembly builds give the same bits.
+@inline pub fn sin_cos(x: f32) -> (f32, f32) {
+    let k = std.f32.floor(x * 0.63661977236758 + 0.5)
+    // Two-part constant of pi/2 keeps the reduced angle accurate.
+    let r = (x - k * 1.5707963705062866) + k * 0.0000000437113883
+    let z = r * r
+    let s = r + r * z * (-0.16666654611 + z * (0.0083321608736 + z * -0.00019515295891))
+    let c = 1.0 - 0.5 * z + z * z * (0.041666645683 + z * (-0.0013887316255 + z * 0.000024433157))
+    let q = k.to_i64() % 4
+    let n = if q < 0 { q + 4 } else { q }
+    if n == 0 { (s, c) } else if n == 1 { (c, 0.0 - s) } else if n == 2 { (0.0 - s, 0.0 - c) } else { (0.0 - c, s) }
+}
+
+/// e^x for x <= 0, by repeated squaring of a short series.
+pub fn exp_neg(x: f32) -> f32 {
+    if !(x > -30.0) { return 0.0 }
+    let y = std.f32.min(x, 0.0) * 0.015625
+    let p = 1.0 + y * (1.0 + y * (0.5 + y * (0.16666667 + y * 0.041666667)))
+    let a = p * p
+    let b = a * a
+    let c = b * b
+    let d = c * c
+    let e = d * d
+    e * e
+}
+
+@inline pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 { std.f32.min(std.f32.max(x, lo), hi) }
+
+/// xorshift32 in [0, 1).
+pub fn next_random(mut rng: [u32], i: u64) -> f32 {
+    let x = rng[i]
+    if x == 0 { x = 2463534242 }
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    rng[i] = x
+    (x >> 8).to_f32() * 0.000000059604644775390625
+}

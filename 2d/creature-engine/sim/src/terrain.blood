@@ -1,0 +1,103 @@
+/// Fits a pose that was made for a flat floor to the ground line: each foot keeps its height over the ground that
+/// is under it, lies along that ground while it carries the body, and the leg reaches it by inverse kinematics.
+namespace creature
+
+/// Below this height over the floor a foot lies along the ground; from six centimetres up it is free.
+const FLAT_FROM: f32 = 0.06
+const FLAT_SPAN: f32 = 0.045
+const STEEPEST: f32 = 0.55
+
+/// The angle of the ground line around x.
+pub fn ground_angle(ground: [f32], x: f32) -> f32 {
+    let rise = ground_height(ground, x + 0.07) - ground_height(ground, x - 0.07)
+    // A wall or a gap inside the span is no slope.
+    if std.f32.abs(rise) > 0.11 { return 0.0 }
+    clampf(rise / 0.14, 0.0 - STEEPEST, STEEPEST)
+}
+
+/// Sine and cosine give the angle back: arccos and atan2 from the series of math.blood would need more code than this.
+fn arc(y: f32, x: f32) -> f32 {
+    let a = std.f32.abs(y)
+    let b = std.f32.abs(x)
+    let hi = std.f32.max(a, b)
+    if !(hi > 0.0000001) { return 0.0 }
+    let t = std.f32.min(a, b) / hi
+    let big = t > 0.41421356
+    let u = if big { (t - 1.0) / (t + 1.0) } else { t }
+    let z = u * u
+    let r = u + u * z * (-0.33332949 + z * (0.19977711 + z * (-0.13877686 + z * 0.080537445)))
+    let r1 = if big { r + 0.78539816 } else { r }
+    let r2 = if a > b { 1.5707963 - r1 } else { r1 }
+    let r3 = if x < 0.0 { PI - r2 } else { r2 }
+    if y < 0.0 { 0.0 - r3 } else { r3 }
+}
+
+/// The lowest point of the capsule of link `i`, over a flat floor at 0.
+fn sole(w: Work, body: [f32], i: u64) -> f32 {
+    let at = i * LINK
+    let (_, a) = w.point(i, body[at + L_AX], body[at + L_AZ])
+    let (_, b) = w.point(i, body[at + L_BX], body[at + L_BZ])
+    std.f32.min(a, b) - body[at + L_RADIUS]
+}
+
+/// `q` stands on a floor at height 0; on return it stands on `ground`. Returns the height that the root was moved.
+pub fn Work.fit_to_ground(mut w: Work, body: [f32], mut q: [f32], ground: [f32]) -> f32 {
+    let n = link_count(body)
+    let still: [f32; 32] = [0.0; 32]
+    w.forward(body, q[0..q.len()], still[0..q.len()])
+    // The feet: the links that may touch the ground and that are key points.
+    let feet: [u64; 8] = [0; 8]
+    let height: [f32; 8] = [0.0; 8]
+    let ankle_x: [f32; 8] = [0.0; 8]
+    let ankle_z: [f32; 8] = [0.0; 8]
+    let turned: [f32; 8] = [0.0; 8]
+    let count: u64 = 0
+    for i in 0..n {
+        let at = i * LINK
+        if body[at + L_GROUND_OK] < 0.5 || body[at + L_KEY] < 0.5 || count >= 8 { continue }
+        feet[count] = i
+        height[count] = sole(w, body, i)
+        ankle_x[count] = w.ox[i]
+        ankle_z[count] = w.oz[i]
+        turned[count] = w.angle_of(i)
+        count += 1
+    }
+    // The root goes down to the lowest ground under the feet, so that no leg has to stretch beyond its length.
+    // Only a foot that carries the body says where the floor is; in the air, a gap below is no floor.
+    let lift: f32 = 1000.0
+    for k in 0..count { if height[k] < FLAT_FROM { lift = std.f32.min(lift, ground_height(ground, ankle_x[k])) } }
+    if lift > 999.0 {
+        lift = std.f32.max(ground_height(ground, q[0]), std.f32.max(ground_height(ground, q[0] - 0.7), ground_height(ground, q[0] + 0.7)))
+    }
+    q[1] += lift
+    w.forward(body, q[0..q.len()], still[0..q.len()])
+    for k in 0..count {
+        let foot = feet[k]
+        let shin = body[foot * LINK + L_PARENT].to_u64()
+        let thigh = body[shin * LINK + L_PARENT].to_u64()
+        let upper = std.f32.abs(body[shin * LINK + L_JZ])
+        let lower = std.f32.abs(body[foot * LINK + L_JZ])
+        let flat = clampf((FLAT_FROM - height[k]) / FLAT_SPAN, 0.0, 1.0)
+        let slope = ground_angle(ground, ankle_x[k])
+        let (s, c) = sin_cos(slope)
+        // The ankle stays over the sole along the normal of the ground while the foot carries the body.
+        let high = ankle_z[k]
+        let tx = ankle_x[k] - flat * high * s
+        let floor = lift + (ground_height(ground, ankle_x[k]) - lift) * flat
+        let tz = floor + high * (1.0 + flat * (c - 1.0))
+        let dx = tx - w.ox[thigh]
+        let dz = tz - w.oz[thigh]
+        let d = clampf(std.f32.sqrt(dx * dx + dz * dz), std.f32.abs(upper - lower) + 0.02, upper + lower - 0.0005)
+        let cosine = clampf((d * d - upper * upper - lower * lower) / (2.0 * upper * lower), -1.0, 1.0)
+        let sine = std.f32.sqrt(std.f32.max(1.0 - cosine * cosine, 0.0))
+        let bend = arc(sine, cosine)
+        // The thigh points at the ankle, turned forward by what the knee takes back.
+        let aim = arc(dx, 0.0 - dz) + arc(lower * sine, upper + lower * cosine)
+        let base = body[thigh * LINK + L_PARENT].to_u64()
+        q[thigh + 2] = clampf(aim - w.angle_of(base), body[thigh * LINK + L_LOWER], body[thigh * LINK + L_UPPER])
+        q[shin + 2] = clampf(0.0 - bend, body[shin * LINK + L_LOWER], body[shin * LINK + L_UPPER])
+        let foot_angle = turned[k] * (1.0 - flat) + slope * flat
+        q[foot + 2] = clampf(foot_angle - (w.angle_of(base) + q[thigh + 2] + q[shin + 2]), body[foot * LINK + L_LOWER], body[foot * LINK + L_UPPER])
+    }
+    lift
+}

@@ -1,0 +1,8 @@
+/// A bonfire in a clearing: wood combustion and water in Blood, the burning gas in shaders.
+Package {
+    name: "fire"
+    toolchain: "0.0.26"
+    entry: "fire.root"
+    caps: []
+    ffi: Ffi { symbols: ["fire_*"] }
+}

@@ -1,0 +1,525 @@
+/// The scene: the walkers and their wandering, the rope bridge, the loose rocks, the thrown balls and the camera.
+namespace walk
+
+pub const EVENT_STEP: u32 = 1
+pub const EVENT_HIT: u32 = 2
+pub const EVENT_FALL: u32 = 3
+pub const EVENT_ROCK: u32 = 4
+pub const EVENT_SPLASH: u32 = 5
+pub const EVENT_THROW: u32 = 6
+
+pub const WATER_LEVEL: f32 = -0.3
+const PLANKS: u64 = 14
+const BRIDGE_FROM: f32 = 3.2
+const BRIDGE_TO: f32 = 9.0
+const BRIDGE_Y: f32 = 0.82
+const BRIDGE_WIDTH: f32 = 0.72
+const CROWD: u64 = 16
+
+@derive(Copy)
+pub struct Event { kind: u32 = 0, strength: f32 = 0.0, material: u32 = 0, at: V3 = V3 {} }
+
+/// A loose rock or a thrown ball.
+@derive(Copy)
+pub struct Rock {
+    p: V3 = V3 {}
+    v: V3 = V3 {}
+    r: f32 = 0.2
+    spin: Quat = Quat {}
+    ball: bool = false
+    age: f32 = 0.0
+}
+
+/// What the player asks for in one frame.
+@derive(Copy)
+pub struct Controls {
+    dt: f32 = 0.016666667
+    move_x: f32 = 0.0
+    move_y: f32 = 0.0
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    zoom: f32 = 1.0
+    throw: bool = false
+    drop: bool = false
+    origin: V3 = V3 {}
+    dir: V3 = V3 {}
+    /// A species plus one.
+    choose: u32 = 0
+    leg: f32 = 1.0
+    pairs: u32 = 0
+    speed: f32 = 0.35
+    run: bool = false
+    crowd: bool = false
+    restart: bool = false
+}
+
+pub struct World {
+    ground: Ground
+    walkers: Vec<Walker> = []
+    rocks: Vec<Rock> = []
+    bridge: Vec<V3> = []
+    bridge_before: Vec<V3> = []
+    kind: u32 = 0
+    leg: f32 = 1.0
+    pairs: u32 = 1
+    crowd: bool = false
+    goals: Vec<V3> = []
+    patience: Vec<f32> = []
+    events: Vec<Event> = []
+    drops: Vec<Rock> = []
+    target: V3 = V3 {}
+    /// The camera stands at `orbit` from behind the walker: three quarters at first.
+    yaw: f32 = -0.6
+    behind: f32 = -1.5708
+    orbit: f32 = 0.95
+    pitch: f32 = 0.3
+    distance: f32 = 5.0
+    zoom: f32 = 1.0
+    pending: f32 = 0.0
+    time: f32 = 0.0
+    seed: u64 = 77
+}
+
+pub fn camp() -> V3 { v3(-15.5, 0.0, 0.5) }
+
+pub fn World.new(kind: u32) -> World {
+    let w = World { ground: Ground { terrain: canyon() }, kind }
+    w.pairs = species(kind).pairs
+    w.reset()
+    w
+}
+
+pub fn World.random(mut w: World) -> f32 {
+    w.seed += 1
+    chance(w.seed)
+}
+
+fn bridge_rest(n: u64) -> V3 {
+    let f = (n / 2).to_u32().to_f32() / PLANKS.to_u32().to_f32()
+    let side: f32 = if n % 2 == 0 { -BRIDGE_WIDTH } else { BRIDGE_WIDTH }
+    v3(mix(BRIDGE_FROM, BRIDGE_TO, f), BRIDGE_Y - 0.12 * 4.0 * f * (1.0 - f), side)
+}
+
+pub fn World.reset(mut w: World) {
+    w.walkers.clear()
+    w.goals.clear()
+    w.patience.clear()
+    w.rocks.clear()
+    w.bridge.clear()
+    w.bridge_before.clear()
+    w.ground.moving.clear()
+    for n in 0..(PLANKS + 1) * 2 {
+        w.bridge.push(bridge_rest(n))
+        w.bridge_before.push(bridge_rest(n))
+    }
+    for _ in 0..PLANKS { w.ground.moving.push(Collider { half: v3(0.19, 0.04, BRIDGE_WIDTH + 0.08) }) }
+    w.hang()
+    // Loose rocks on the way to the cave.
+    for i in 0..16 {
+        let s = i + 900
+        let at = v3(13.6 + chance(s) * 2.6, 0.6 + chance(s + 40) * 0.5, -2.4 + chance(s + 80) * 5.0)
+        w.add_rock(at, 0.12 + chance(s + 120) * 0.2, V3 {}, false)
+    }
+    let first = Walker.new(w.ground, w.kind, camp(), v3(1.0, 0.0, 0.0), w.pairs, w.leg)
+    w.walkers.push(first)
+    w.goals.push(camp())
+    w.patience.push(0.0)
+    if w.crowd { w.gather() }
+    w.target = w.walkers[0].p
+    w.drops.clear()
+    w.behind = -1.5708
+    w.yaw = w.behind + w.orbit
+}
+
+fn World.add_rock(mut w: World, at: V3, r: f32, v: V3, ball: bool) {
+    if w.rocks.len() >= 60 {
+        // The oldest ball makes room.
+        for i in 0..w.rocks.len() {
+            if w.rocks[i].ball {
+                for n in i + 1..w.rocks.len() {
+                    w.rocks[n - 1] = w.rocks[n]
+                    w.ground.moving[PLANKS + n - 1] = w.ground.moving[PLANKS + n]
+                }
+                w.rocks.truncate(w.rocks.len() - 1)
+                w.ground.moving.truncate(w.ground.moving.len() - 1)
+                break
+            }
+        }
+    }
+    w.rocks.push(Rock { p: at, v, r, ball })
+    w.ground.moving.push(Collider { round: true, p: at, half: v3(r, 0.0, 0.0) })
+}
+
+/// Many walk together.
+fn World.gather(mut w: World) {
+    for i in 1..CROWD {
+        let kind = (i % SPECIES.to_u64()).to_u32()
+        let at = v3(-18.0 + chance(i + 5) * 10.0, 0.0, -4.5 + chance(i + 25) * 9.0)
+        let heading = v3(1.0, 0.0, chance(i + 45) - 0.5)
+        let scale: f32 = 0.75 + chance(i + 65) * 0.3
+        w.walkers.push(Walker.new(w.ground, kind, at, heading, species(kind).pairs, scale))
+        w.goals.push(at)
+        w.patience.push(0.0)
+    }
+}
+
+pub fn World.set_crowd(mut w: World, crowd: bool) {
+    if crowd == w.crowd { return }
+    w.crowd = crowd
+    if crowd {
+        w.gather()
+    } else {
+        w.walkers.truncate(1)
+        w.goals.truncate(1)
+        w.patience.truncate(1)
+    }
+}
+
+/// The player's walker changes its body and stays where it is.
+pub fn World.remake(mut w: World, kind: u32, pairs: u32, leg: f32) {
+    let old = w.walkers[0]
+    let same: bool = kind == w.kind
+    w.kind = kind
+    w.pairs = pairs
+    w.leg = leg
+    let next = Walker.new(w.ground, kind, old.p, flat_of(old.heading), pairs, leg)
+    if same && old.up.y < 0.9 && old.spec.climber {
+        next.up = old.up
+        next.p = old.p
+        next.heading = old.heading
+    }
+    next.v = old.v
+    next.falls = old.falls
+    w.walkers[0] = next
+}
+
+fn flat_of(v: V3) -> V3 {
+    let f = v3(v.x, 0.0, v.z)
+    if f.length() > 0.05 { f.normal() } else { v3(1.0, 0.0, 0.0) }
+}
+
+/// Places the planks between the knots of the two ropes.
+fn World.hang(mut w: World) {
+    for i in 0..PLANKS {
+        let a = w.bridge[i * 2]
+        let b = w.bridge[i * 2 + 1]
+        let c = w.bridge[i * 2 + 2]
+        let d = w.bridge[i * 2 + 3]
+        let along = c.add(d).sub(a).sub(b).normal()
+        let across = b.add(d).sub(a).sub(c)
+        across = across.sub(along.scale(across.dot(along))).normal()
+        let up = across.cross(along).normal()
+        w.ground.moving[i].p = a.add(b).add(c).add(d).scale(0.25)
+        w.ground.moving[i].q = frame_quat(along, up, along.cross(up))
+    }
+}
+
+pub fn frame_quat(x: V3, y: V3, z: V3) -> Quat {
+    let trace = x.x + y.y + z.z
+    if trace > 0.0 {
+        let s = std.f32.sqrt(trace + 1.0) * 2.0
+        return Quat { x: (y.z - z.y) / s, y: (z.x - x.z) / s, z: (x.y - y.x) / s, w: 0.25 * s }
+    }
+    if x.x > y.y && x.x > z.z {
+        let s = std.f32.sqrt(1.0 + x.x - y.y - z.z) * 2.0
+        return Quat { x: 0.25 * s, y: (y.x + x.y) / s, z: (z.x + x.z) / s, w: (y.z - z.y) / s }
+    }
+    if y.y > z.z {
+        let s = std.f32.sqrt(1.0 + y.y - x.x - z.z) * 2.0
+        return Quat { x: (y.x + x.y) / s, y: 0.25 * s, z: (z.y + y.z) / s, w: (z.x - x.z) / s }
+    }
+    let s = std.f32.sqrt(1.0 + z.z - x.x - y.y) * 2.0
+    Quat { x: (z.x + x.z) / s, y: (z.y + y.z) / s, z: 0.25 * s, w: (x.y - y.x) / s }
+}
+
+/// The ropes sag with their weight and with the walkers on them.
+fn World.sway(mut w: World) {
+    let count = (PLANKS + 1) * 2
+    for n in 2..count - 2 {
+        let p = w.bridge[n]
+        let speed = p.sub(w.bridge_before[n]).scale(0.985)
+        w.bridge_before[n] = p
+        w.bridge[n] = p.add(speed).add(v3(0.0, -G * STEP * STEP * 0.5, 0.0))
+    }
+    for i in 0..w.walkers.len() {
+        let mass = w.walkers[i].spec.mass
+        let legs = w.walkers[i].legs.len()
+        for k in 0..legs {
+            let l = w.walkers[i].legs[k]
+            if !l.planted || l.hold.to_u64() >= PLANKS || w.walkers[i].mode != WALKING { continue }
+            let plank = l.hold.to_u64()
+            let push = v3(0.0, -mass / legs.to_u32().to_f32() * 0.000035, 0.0)
+            for n in plank * 2..plank * 2 + 4 {
+                if n >= 2 && n < count - 2 { w.bridge[n] = w.bridge[n].add(push) }
+            }
+        }
+    }
+    for _ in 0..12 {
+        for n in 0..count {
+            for other in [n + 1, n + 2] {
+                if other >= count || (other == n + 1 && n % 2 == 1) { continue }
+                let rest = bridge_rest(other).sub(bridge_rest(n)).length() * 1.002
+                let a = w.bridge[n]
+                let b = w.bridge[other]
+                let d = b.sub(a)
+                let now = d.length()
+                if now < 0.0001 { continue }
+                let fix = d.scale((now - rest) / now)
+                let fa: f32 = if n < 2 || n >= count - 2 { 0.0 } else { 1.0 }
+                let fb: f32 = if other < 2 || other >= count - 2 { 0.0 } else { 1.0 }
+                let total = fa + fb
+                if total == 0.0 { continue }
+                w.bridge[n] = a.add(fix.scale(fa / total))
+                w.bridge[other] = b.sub(fix.scale(fb / total))
+            }
+        }
+    }
+    w.hang()
+}
+
+fn World.emit(mut w: World, kind: u32, strength: f32, material: u32, at: V3) {
+    if w.events.len() < 24 { w.events.push(Event { kind, strength, material, at }) }
+}
+
+fn World.roll(mut w: World) {
+    for i in 0..w.rocks.len() {
+        let r = w.rocks[i]
+        r.age += STEP
+        r.v.y -= G * STEP
+        r.p = r.p.add(r.v.scale(STEP))
+        let d = w.ground.terrain.sample(r.p)
+        if d < r.r {
+            let n = w.ground.terrain.normal(r.p)
+            r.p = r.p.add(n.scale(r.r - d))
+            let into = r.v.dot(n)
+            if into < 0.0 {
+                if into < -1.5 { w.emit(EVENT_ROCK, clampf(-into * r.r * 0.5, 0.05, 1.0), GROUND_ROCK, r.p) }
+                r.v = r.v.sub(n.scale(into * (if r.ball { 1.5 } else { 1.25 })))
+            }
+            r.v = r.v.scale(if r.ball { 0.975 } else { 0.94 })
+            let axis = n.cross(r.v)
+            let speed = axis.length()
+            if speed > 0.001 { r.spin = quat_axis(axis.scale(1.0 / speed), speed / r.r * STEP).mul(r.spin).normal() }
+        }
+        // The planks of the bridge hold them too.
+        for k in 0..PLANKS {
+            let c = w.ground.moving[k]
+            let l = c.q.conj().rotate(r.p.sub(c.p))
+            if std.f32.abs(l.x) < c.half.x + r.r && std.f32.abs(l.z) < c.half.z && l.y > -0.1 && l.y < c.half.y + r.r {
+                let n = c.q.rotate(v3(0.0, 1.0, 0.0))
+                r.p = r.p.add(n.scale(c.half.y + r.r - l.y))
+                let into = r.v.dot(n)
+                if into < 0.0 { r.v = r.v.sub(n.scale(into * 1.2)) }
+            }
+        }
+        for k in 0..i {
+            let o = w.rocks[k]
+            let away = r.p.sub(o.p)
+            let gap = away.length() - r.r - o.r
+            if gap < 0.0 {
+                let n = away.normal()
+                let share = o.r / (o.r + r.r)
+                r.p = r.p.sub(n.scale(gap * share))
+                w.rocks[k].p = o.p.add(n.scale(gap * (1.0 - share)))
+                let closing = r.v.sub(o.v).dot(n)
+                if closing < 0.0 {
+                    r.v = r.v.sub(n.scale(closing * share * 1.2))
+                    w.rocks[k].v = o.v.add(n.scale(closing * (1.0 - share) * 1.2))
+                }
+            }
+        }
+        if r.p.y < -8.0 { r.p = v3(14.5, 2.5, 0.0) }
+        w.rocks[i] = r
+        w.ground.moving[PLANKS + i].p = r.p
+    }
+}
+
+/// Balls and rocks against the bodies.
+fn World.collide(mut w: World) {
+    for i in 0..w.walkers.len() {
+        let count = w.walkers[i].joints.len()
+        let girth = w.walkers[i].spec.girth * w.walkers[i].leg_scale
+        for k in 0..w.rocks.len() {
+            let r = w.rocks[k]
+            let center = w.walkers[i].p
+            if r.p.sub(center).length() > 3.5 { continue }
+            for j in 0..count {
+                let radius: f32 = if j.to_u32() < 5 { girth * 0.9 } else if j.to_u32() == 5 { girth * 0.6 } else if j >= J_LEG { w.walkers[i].spec.thick[1] * 1.3 } else { 0.06 }
+                let away = r.p.sub(w.walkers[i].joints[j])
+                let gap = away.length() - r.r - radius
+                if gap >= 0.0 { continue }
+                let n = away.normal()
+                let closing = r.v.sub(w.walkers[i].v).dot(n)
+                r.p = r.p.sub(n.scale(gap))
+                if closing < 0.0 {
+                    r.v = r.v.sub(n.scale(closing * 1.4))
+                    let mass: f32 = if r.ball { 9.0 } else { r.r * r.r * r.r * 900.0 }
+                    if closing < -2.0 {
+                        w.walkers[i].push(n.scale(closing * mass), r.p)
+                        w.emit(EVENT_HIT, clampf(-closing / 14.0, 0.1, 1.0), 0, r.p)
+                    } else {
+                        w.walkers[i].push(n.scale(closing * mass * 0.3), r.p)
+                    }
+                }
+                w.rocks[k] = r
+                break
+            }
+        }
+    }
+    // Bodies keep their distance.
+    for i in 0..w.walkers.len() {
+        for k in 0..i {
+            let a = w.walkers[i].p
+            let b = w.walkers[k].p
+            let away = a.sub(b)
+            let near = w.walkers[i].spec.girth + w.walkers[k].spec.girth + 0.25
+            let distance = away.length()
+            if distance >= near || distance < 0.001 { continue }
+            let push = away.scale((near - distance) / distance * 0.08)
+            w.walkers[i].v = w.walkers[i].v.add(push.scale(3.0))
+            w.walkers[k].v = w.walkers[k].v.sub(push.scale(3.0))
+        }
+    }
+}
+
+/// Where a walker without a player goes next.
+fn World.mind(mut w: World, i: u64) -> V3 {
+    let p = w.walkers[i].p
+    let away = w.goals[i].sub(p)
+    away.y = 0.0
+    w.patience[i] -= STEP
+    if w.patience[i] <= 0.0 || away.length() < 0.6 {
+        w.goals[i] = v3(-18.0 + w.random() * 16.0, 0.0, -4.5 + w.random() * 9.0)
+        w.patience[i] = 6.0 + w.random() * 8.0
+    }
+    away.normal().scale(w.walkers[i].spec.walk * 0.8)
+}
+
+fn World.splash(mut w: World, at: V3, size: f32) {
+    let count = 6 + (size * 14.0).to_u64()
+    for _ in 0..count {
+        if w.drops.len() >= 260 { return }
+        let turn = w.random() * 6.2831853
+        let out = 0.3 + w.random() * 1.1 * size
+        let v = v3(std.f32.cos(turn) * out, 1.2 + w.random() * 1.8 * size, std.f32.sin(turn) * out)
+        w.drops.push(Rock { p: at, v, r: 0.012 + w.random() * 0.02 })
+    }
+}
+
+fn World.tick(mut w: World, wish: V3) {
+    w.time += STEP
+    w.sway()
+    w.roll()
+    let keep: u64 = 0
+    for i in 0..w.drops.len() {
+        let d = w.drops[i]
+        d.v.y -= G * STEP
+        d.p = d.p.add(d.v.scale(STEP))
+        if d.p.y < WATER_LEVEL - 0.02 { continue }
+        w.drops[keep] = d
+        keep += 1
+    }
+    w.drops.truncate(keep)
+    for i in 0..w.walkers.len() {
+        let want: V3 = if i == 0 { wish } else { w.mind(i) }
+        let was = w.walkers[i].mode
+        w.walkers[i].step(w.ground, want)
+        if was != FALLEN && w.walkers[i].mode == FALLEN { w.emit(EVENT_FALL, 1.0, 0, w.walkers[i].p) }
+        for k in 0..w.walkers[i].landed.len() {
+            let at = w.walkers[i].landed[k]
+            let (_, material) = w.ground.terrain.exact(at)
+            let (_, on) = w.ground.nearest(at)
+            let weight = clampf(w.walkers[i].spec.mass / 90.0, 0.08, 1.0)
+            let wet = at.y < WATER_LEVEL
+            let sound: u32 = if on.to_u64() < PLANKS { GROUND_WOOD } else if on != NOTHING { GROUND_ROCK } else { material }
+            if i == 0 || at.sub(w.target).length() < 6.0 { w.emit(if wet { EVENT_SPLASH } else { EVENT_STEP }, weight * (0.5 + 0.5 * clampf(w.walkers[i].v.length() / 2.0, 0.0, 1.0)), sound, at) }
+            if wet { w.splash(v3(at.x, WATER_LEVEL, at.z), 0.25 + weight) }
+            // A step on a loose rock sets it rolling.
+            if on != NOTHING && on.to_u64() >= PLANKS {
+                let n = on.to_u64() - PLANKS
+                let r = w.rocks[n]
+                if !r.ball {
+                    let shove = r.p.sub(at).normal().scale(w.walkers[i].spec.mass * 0.00035 / (r.r * r.r + 0.02))
+                    w.rocks[n].v = r.v.add(v3(clampf(shove.x, -1.2, 1.2), 0.0, clampf(shove.z, -1.2, 1.2)))
+                }
+            }
+        }
+        // Out of the world: back to the camp.
+        let p = w.walkers[i].p
+        if p.y < -6.0 || std.f32.abs(p.x) > 21.0 || std.f32.abs(p.z) > 10.0 {
+            let kind = w.walkers[i].kind
+            let pairs = w.walkers[i].pairs
+            let leg = w.walkers[i].leg_scale
+            w.walkers[i] = Walker.new(w.ground, kind, camp(), v3(1.0, 0.0, 0.0), pairs, leg)
+        }
+    }
+    w.collide()
+}
+
+pub fn World.throw_ball(mut w: World, origin: V3, dir: V3) {
+    // The ball starts near the walkers' distance and flies along the ray.
+    let start = origin.add(dir.scale(std.f32.max(origin.sub(w.target).length() - 3.5, 0.5)))
+    let aim = dir.scale(13.0).add(v3(0.0, 1.2, 0.0))
+    w.add_rock(start, 0.17, aim, true)
+    w.emit(EVENT_THROW, 0.6, 0, start)
+}
+
+pub fn World.drop_rock(mut w: World, origin: V3, dir: V3) {
+    let (hit, p, _) = w.ground.cast(origin, dir, 60.0)
+    if !hit { return }
+    let r = 0.2 + w.random() * 0.22
+    w.add_rock(p.add(v3(0.0, r + 1.6, 0.0)), r, V3 {}, false)
+}
+
+/// One frame of the display.
+pub fn World.frame(mut w: World, c: Controls) {
+    if c.restart { w.reset() }
+    w.set_crowd(c.crowd)
+    if c.choose > 0 {
+        let kind = c.choose - 1
+        w.remake(kind, species(kind).pairs, c.leg)
+    }
+    let pairs: u32 = if c.pairs == 0 { w.pairs } else { c.pairs }
+    if pairs != w.pairs || std.f32.abs(c.leg - w.leg) > 0.01 { w.remake(w.kind, pairs, c.leg) }
+    w.orbit += c.yaw
+    w.pitch = clampf(w.pitch + c.pitch, -0.15, 1.25)
+    w.zoom = clampf(w.zoom * c.zoom, 0.35, 3.5)
+    if c.throw { w.throw_ball(c.origin, c.dir) }
+    if c.drop { w.drop_rock(c.origin, c.dir) }
+
+    // Forward and back go along the body, left and right turn it: the same on a floor, a wall or a ceiling.
+    let spec = w.walkers[0].spec
+    let top: f32 = if c.run { spec.top } else { mix(spec.walk * 0.4, spec.top, c.speed) }
+    let go = clampf(c.move_y, -0.6, 1.0)
+    w.walkers[0].manual = true
+    w.walkers[0].helm = -clampf(c.move_x, -1.0, 1.0)
+    let wish = V3 {}
+    if std.f32.abs(go) > 0.05 { wish = w.walkers[0].heading.scale(top * go * std.f32.sqrt(w.leg)) }
+    w.pending += std.f32.clamp(c.dt, 0.0, 0.05)
+    let steps: u32 = 0
+    while w.pending >= STEP && steps < 3 {
+        w.tick(wish)
+        w.pending -= STEP
+        steps += 1
+    }
+    if w.pending >= STEP { w.pending = 0.0 }
+
+    // A calm camera: it eases after the walker and never shakes.
+    let h = w.walkers[0].heading
+    if h.x * h.x + h.z * h.z > 0.35 {
+        let want = std.f32.atan2(-h.x, -h.z)
+        let turn = want - w.behind
+        turn -= std.f32.floor(turn / 6.2831853 + 0.5) * 6.2831853
+        w.behind += turn * clampf(c.dt * 1.3, 0.0, 1.0)
+    }
+    w.yaw = w.behind + w.orbit
+    let walker = w.walkers[0].p
+    w.target = w.target.lerp(walker.add(v3(0.0, 0.15, 0.0)), clampf(c.dt * 4.5, 0.0, 1.0))
+    let size = 2.4 + w.walkers[0].reach() * 1.9
+    let want = size * w.zoom
+    let back = v3(std.f32.sin(w.yaw) * std.f32.cos(w.pitch), std.f32.sin(w.pitch), std.f32.cos(w.yaw) * std.f32.cos(w.pitch))
+    let free = want
+    let (hit, at, _) = w.ground.cast(w.target.add(back.scale(0.6)), back, want)
+    if hit { free = std.f32.max(at.sub(w.target).length() - 0.3, 1.4) }
+    w.distance += (free - w.distance) * clampf(c.dt * (if free < w.distance { 7.0 } else { 1.6 }), 0.0, 1.0)
+}

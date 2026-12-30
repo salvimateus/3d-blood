@@ -15,7 +15,9 @@ function loadFx(bytes) {
     const handle = wasm.fx_new(level);
     const sizes = alloc(16, Uint32Array);
     wasm.fx_sizes(handle, ...sizes.args);
-    const [width, height, water, grains, goo, millimetresX, millimetresY, cell] = sizes.view;
+    const [width, height, water, grains, goo, millimetresX, millimetresY, cell, gas] = sizes.view;
+    const gasA = alloc(gas ? width * height * 4 : 1, Float32Array);
+    const gasB = alloc(gas ? width * height * 4 : 1, Float32Array);
     const input = alloc(32, Float32Array);
     const hud = alloc(48, Float32Array);
     const events = alloc(72, Float32Array);
@@ -23,8 +25,8 @@ function loadFx(bytes) {
     const waterOut = alloc(water * 2, Uint32Array);
     const grainOut = alloc(grains * 4, Float32Array);
     const gooOut = alloc(goo * 4, Float32Array);
-    const bodyOut = alloc(96 * 8, Float32Array);
-    const partOut = alloc(512 * 8, Float32Array);
+    const bodyOut = alloc((gas ? 1200 : 96) * 8, Float32Array);
+    const partOut = alloc((gas ? 1200 : 512) * 8, Float32Array);
     const sdf = alloc(width * height, Float32Array);
     const material = alloc(width * height, Uint32Array);
     let version = 0;
@@ -47,6 +49,11 @@ function loadFx(bytes) {
           hud: hud.view.slice(),
           events: events.view.slice(0, eventCount * 3),
         };
+        if (gas) {
+          wasm.fx_gas(handle, ...gasA.args, ...gasB.args);
+          state.gasA = gasA.view.slice();
+          state.gasB = gasB.view.slice();
+        }
         if (terrain !== version) {
           version = terrain;
           wasm.fx_terrain(handle, ...sdf.args, ...material.args);

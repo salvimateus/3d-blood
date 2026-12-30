@@ -1,0 +1,91 @@
+/// What a foot can touch: the baked terrain and the things that move on it.
+namespace walk
+
+/// A moving thing: a plank of the bridge (a box) or a loose rock (a ball, `half.x` is its radius).
+@derive(Copy)
+pub struct Collider {
+    round: bool = false
+    p: V3 = V3 {}
+    q: Quat = Quat {}
+    half: V3 = V3 {}
+}
+
+pub struct Ground {
+    terrain: Terrain
+    moving: Vec<Collider> = []
+}
+
+pub const NOTHING: u32 = 4294967295
+
+fn Collider.distance(c: Collider, p: V3) -> f32 {
+    if c.round { return p.sub(c.p).length() - c.half.x }
+    let l = c.q.conj().rotate(p.sub(c.p))
+    let q = v3(std.f32.abs(l.x) - c.half.x, std.f32.abs(l.y) - c.half.y, std.f32.abs(l.z) - c.half.z)
+    v3(std.f32.max(q.x, 0.0), std.f32.max(q.y, 0.0), std.f32.max(q.z, 0.0)).length() + std.f32.min(std.f32.max(q.x, std.f32.max(q.y, q.z)), 0.0)
+}
+
+/// Distance to the nearest surface, and which moving thing it belongs to.
+pub fn Ground.nearest(g: Ground, p: V3) -> (f32, u32) {
+    let best = g.terrain.sample(p)
+    let which = NOTHING
+    for i in 0..g.moving.len() {
+        let c = g.moving[i]
+        if p.sub(c.p).length() - c.half.length() > best { continue }
+        let d = c.distance(p)
+        if d < best {
+            best = d
+            which = i.to_u32()
+        }
+    }
+    (best, which)
+}
+
+pub fn Ground.distance(g: Ground, p: V3) -> f32 {
+    let (d, _) = g.nearest(p)
+    d
+}
+
+pub fn Ground.normal(g: Ground, p: V3) -> V3 {
+    let e: f32 = 0.05
+    v3(g.distance(p.add(v3(e, 0.0, 0.0))) - g.distance(p.sub(v3(e, 0.0, 0.0))),
+       g.distance(p.add(v3(0.0, e, 0.0))) - g.distance(p.sub(v3(0.0, e, 0.0))),
+       g.distance(p.add(v3(0.0, 0.0, e))) - g.distance(p.sub(v3(0.0, 0.0, e)))).normal()
+}
+
+/// Walks along a ray to the first surface. Returns whether it met one, where, and on what.
+pub fn Ground.cast(g: Ground, from: V3, dir: V3, far: f32) -> (bool, V3, u32) {
+    let t: f32 = 0.0
+    let before: f32 = 0.0
+    for _ in 0..56 {
+        let p = from.add(dir.scale(t))
+        let (d, which) = g.nearest(p)
+        if d < 0.004 {
+            // A step that went in comes back to the surface.
+            if d >= -0.002 { return (true, p, which) }
+            // A ray that starts inside the ground has no surface to report.
+            if t == 0.0 { break }
+            let near = before
+            let far_in = t
+            for _ in 0..10 {
+                let mid = (near + far_in) * 0.5
+                if g.distance(from.add(dir.scale(mid))) < -0.001 { far_in = mid } else { near = mid }
+            }
+            return (true, from.add(dir.scale(near)), which)
+        }
+        before = t
+        t += std.f32.clamp(d * 0.8, 0.012, 0.4)
+        if t > far { break }
+    }
+    (false, from, NOTHING)
+}
+
+/// Moves a point out of the ground until it keeps `radius` from it.
+pub fn Ground.push_out(g: Ground, p: V3, radius: f32) -> V3 {
+    let q = p
+    for _ in 0..10 {
+        let d = g.distance(q)
+        if d >= radius { break }
+        q = q.add(g.normal(q).scale(radius - d + 0.001))
+    }
+    q
+}

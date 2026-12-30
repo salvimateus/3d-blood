@@ -31,7 +31,7 @@ function start() {
       game.meta = data;
       data.gooSize = GAME.gooSize ?? 0.2;
       data.gooLevel = GAME.gooLevel ?? 0.75;
-      renderer.setup(data, GAME.theme);
+      renderer.setup(data, GAME.themes?.[GAME.level ?? 0] ?? GAME.theme);
       return;
     }
     game.before = game.now;
@@ -46,7 +46,7 @@ function start() {
   game.now = game.before = null;
   game.memory = {};
   $('banner').textContent = '';
-  worker.postMessage({ type: 'start', bytes, level: Number(query.get('level') ?? 0), warm: Number(query.get('warm') ?? 0) });
+  worker.postMessage({ type: 'start', bytes, level: GAME.level ?? Number(query.get('level') ?? 0), warm: Number(query.get('warm') ?? 0) });
   setPaused(false);
 }
 
@@ -60,7 +60,7 @@ function setTool(index) {
   const count = GAME.tools.length;
   if (!count) return;
   game.tool = ((index % count) + count) % count;
-  [...$('tools').children].forEach((b, i) => b.setAttribute('aria-pressed', i === game.tool));
+  [...$('tools').children].forEach((b, i) => b.setAttribute('aria-pressed', i === game.tool && !GAME.tools[i].action && !GAME.tools[i].run));
 }
 
 function setDevice(device) {
@@ -82,7 +82,12 @@ GAME.tools.forEach((tool, i) => {
   b.textContent = tool.name;
   b.addEventListener('click', () => {
     sound.start();
-    if (tool.action) pressed |= tool.action;
+    if (tool.run) {
+      // The other scene.
+      GAME.level = 1 - GAME.level;
+      b.textContent = GAME.level ? 'Casa' : 'Laboratório';
+      start();
+    } else if (tool.action) pressed |= tool.action;
     else setTool(i);
   });
   $('tools').append(b);

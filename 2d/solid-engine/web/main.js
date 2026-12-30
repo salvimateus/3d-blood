@@ -80,6 +80,7 @@ function tick(now) {
   if (dt > 0) perf.fps += (1 / dt - perf.fps) * 0.05;
   renderer.resize();
   const record = input.read(0, canvas.width / canvas.height);
+  THEME.input?.(record);
   if (input.state.hit & 64) { togglePause(); input.state.hit &= ~64; record[11] &= ~64; }
   if (paused) { input.consume(); pending = 0; } else {
     pending = Math.min(0.1, pending + dt);

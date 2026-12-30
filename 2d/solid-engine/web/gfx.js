@@ -139,8 +139,8 @@ const MESH_FS = `${COMMON}
 in vec2 vUv; in float vEdge; flat in float vColor; flat in float vMat; in vec2 vWorld;
 uniform float uShadow; out vec4 frag;
 void main() {
-  if (uShadow > 0.5) { frag = vec4(0.02, 0.01, 0.06, 1.0) * 0.22; return; }
   int m = int(vMat + 0.5);
+  if (uShadow > 0.5) { if (m >= 20) discard; frag = vec4(0.02, 0.01, 0.06, 1.0) * 0.22; return; }
   vec3 base = rgb(vColor);
   float alpha = 1.0;
   float e = vEdge;
@@ -154,6 +154,38 @@ void main() {
     color += bubble * 0.25;
     alpha = 0.78 + 0.2 * rim;
     frag = vec4(color, 1.0) * alpha; return;
+  }
+  if (m == 20 || m == 21) {
+    // e is the depth under the surface, in metres.
+    vec2 w = vUv;
+    float warp = fbm(w * 0.9) * 0.45;
+    float layer = floor((e + warp) * 2.3);
+    vec3 color = base * (0.86 + 0.28 * hash(vec2(layer, m))) * (0.88 + 0.24 * fbm(w * 7.0));
+    color *= 1.0 - 0.14 * smoothstep(0.82, 1.0, fract((e + warp) * 2.3));
+    vec2 cell = w * (m == 20 ? vec2(5.2, 7.0) : vec2(1.5, 2.4)) + vec2(warp, fbm(w * 2.0) * 0.5) + (m == 20 ? vec2(noise(w * 19.0), noise(w * 17.0 + 5.0)) * 0.42 : vec2(0.0));
+    vec2 i = floor(cell), f = fract(cell);
+    float d1 = 8.0, d2 = 8.0, id = 0.0; vec2 to = vec2(0.0);
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+      vec2 o = vec2(x, y); vec2 c = o + 0.15 + 0.7 * vec2(hash(i + o), hash(i + o + 7.3)) - f;
+      float l = length(c);
+      if (l < d1) { d2 = d1; d1 = l; id = hash(i + o + 3.1); to = c; } else if (l < d2) d2 = l;
+    }
+    if (m == 20) {
+      float stone = step(0.86, id) * smoothstep(0.2 + 0.2 * hash(vec2(id, 9.0)), 0.16 + 0.16 * hash(vec2(id, 9.0)), d1);
+      vec3 pebble = mix(vec3(0.55, 0.5, 0.48), vec3(0.72, 0.6, 0.46), hash(vec2(id, 2.0))) * (0.75 + 0.45 * clamp(to.y * 2.0 - to.x + 0.5, 0.0, 1.0));
+      color = mix(color, pebble, stone * smoothstep(0.08, 0.35, e));
+      float root = abs(fbm(vec2(w.x * 3.2 + fbm(w * 1.7) * 2.0, w.y * 0.9)) - 0.5);
+      color = mix(color, vec3(0.62, 0.45, 0.3), smoothstep(0.012, 0.002, root) * smoothstep(0.9, 0.2, e) * 0.55);
+      color *= 1.0 - 0.28 * smoothstep(0.16, 0.0, abs(e - 0.14));
+      color = mix(color, vec3(0.42, 0.52, 0.22) * (0.8 + 0.5 * noise(w * 40.0)), smoothstep(0.1, 0.03, e + noise(vec2(w.x * 22.0, 0.0)) * 0.05));
+    } else {
+      float edge = smoothstep(0.1, 0.02, d2 - d1);
+      color *= (0.9 + 0.3 * clamp(to.y * 1.4 - to.x * 0.7 + 0.4, 0.0, 1.0)) * (1.0 - edge * 0.4);
+      color += vec3(1.0, 0.75, 0.55) * smoothstep(0.07, 0.0, e) * 0.28;
+      color = mix(color, vec3(0.35, 0.45, 0.25), smoothstep(0.55, 0.75, fbm(w * 4.0)) * smoothstep(0.35, 0.0, e) * 0.6);
+    }
+    color *= mix(1.0, 0.45, smoothstep(0.3, 4.0, e));
+    frag = vec4(color, 1.0); return;
   }
   if (m == 16) { base = mix(base * vec3(0.93, 0.78, 0.76), base * (1.0 + 0.06 * fbm(vUv * 3.0)), smoothstep(0.0, 0.75, 1.0 - e)); frag = vec4(base, 1.0); return; }
   if (m == 11) { base *= 0.82 + 0.18 * step(0.5, fract(vUv.x * 9.0)) + 0.1 * noise(vUv * 30.0); base *= 0.75 + 0.45 * e; }
@@ -290,6 +322,31 @@ const PAINT_FS = `${COMMON}
 uniform sampler2D uImage; in vec2 vUv; out vec4 frag;
 void main() { frag = texture(uImage, vec2(vUv.x, 1.0 - vUv.y)); }`;
 
+// Painted parts laid from one point to another.
+const PART_VS = `${COMMON}
+layout(location=0) in vec4 aA; // part, ax, ay, bx
+layout(location=1) in vec4 aB; // by, side, light, alpha
+uniform vec4 uRect[32]; uniform vec4 uEnds[32]; uniform vec2 uAtlas;
+out vec2 vUv; flat out vec2 vLook;
+void main() {
+  int id = int(aA.x + 0.5);
+  vec4 rect = uRect[id], ends = uEnds[id];
+  vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+  vec2 px = rect.xy + q * rect.zw;
+  vec2 pa = rect.xy + ends.xy, pb = rect.xy + ends.zw;
+  vec2 pd = pb - pa; float pl = length(pd); vec2 pu = pd / pl, pn = vec2(-pu.y, pu.x);
+  vec2 wa = aA.yz, wb = vec2(aA.w, aB.x);
+  vec2 wd = wb - wa; float wl = length(wd); vec2 wu = wd / max(wl, 1e-5), wn = vec2(-wu.y, wu.x);
+  float along = dot(px - pa, pu) / pl * wl;
+  // Across: metres for each pixel; the image has y down and the world y up.
+  float across = -dot(px - pa, pn) * aB.y;
+  vUv = px / uAtlas; vLook = aB.zw;
+  gl_Position = view(wa + wu * along + wn * across);
+}`;
+const PART_FS = `${COMMON}
+uniform sampler2D uImage; in vec2 vUv; flat in vec2 vLook; out vec4 frag;
+void main() { vec4 c = texture(uImage, vUv) * vLook.y; c.rgb *= vLook.x; if (c.a < 0.01) discard; frag = c; }`;
+
 // eslint-disable-next-line no-unused-vars
 function createRenderer(canvas) {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
@@ -346,6 +403,23 @@ function createRenderer(canvas) {
     mesh: stream([2, 2, 1, 1, 1], 0), fx: stream([4, 4], 1),
   };
   const empty = gl.createVertexArray();
+  let parts = null;
+  const atlas = THEME.atlas?.();
+  if (atlas) {
+    const pr = program(PART_VS, PART_FS);
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas.canvas);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    parts = { pr, texture, stream: stream([4, 4], 1) };
+    gl.useProgram(pr.p);
+    gl.uniform4fv(gl.getUniformLocation(pr.p, 'uRect'), atlas.parts.flatMap((p) => p.rect));
+    gl.uniform4fv(gl.getUniformLocation(pr.p, 'uEnds'), atlas.parts.flatMap((p) => p.ends));
+    gl.uniform2f(gl.getUniformLocation(pr.p, 'uAtlas'), atlas.canvas.width, atlas.canvas.height);
+  }
   // Painted layers of a game (a character), and its strands.
   const scene = THEME.scene?.();
   let hair = null;
@@ -417,6 +491,7 @@ function createRenderer(canvas) {
     },
     render(frame, fresh) {
       if (fresh) for (const name of Object.keys(streams)) upload(streams[name], frame[name]);
+      if (fresh && parts) upload(parts.stream, frame.sprites);
       if (fresh && hair && frame.hair.length) {
         hair.strands = frame.hair.length / (HAIR_POINTS * 4);
         gl.bindTexture(gl.TEXTURE_2D, hair.texture);
@@ -448,6 +523,13 @@ function createRenderer(canvas) {
       draw(programs.shape, streams.shapes);
       draw(programs.mesh, streams.mesh);
       draw(programs.line, streams.lines);
+      if (parts && parts.stream.count) {
+        use(parts.pr);
+        gl.bindTexture(gl.TEXTURE_2D, parts.texture);
+        gl.bindVertexArray(parts.stream.vao);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, parts.stream.count);
+      }
+      // The lines of a walker that belong over its painted parts.
       draw(programs.shape, streams.front);
       draw(programs.fx, streams.fx);
       gl.bindVertexArray(null);

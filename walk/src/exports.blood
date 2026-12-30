@@ -1,0 +1,156 @@
+/// The boundary with the browser.
+namespace walk
+
+pub const INPUTS: u64 = 24
+
+pub struct Game {
+    world: World
+    scenery: Batch
+}
+
+@export("walk_new")
+pub fn walk_new(kind: u32) -> u64 {
+    let world = World.new(kind)
+    let still = Batch.new()
+    scenery(world.ground, mut still)
+    match std.hot.try_box_new(Game { world, scenery: still }) {
+        .Ok(handle) => handle,
+        .Err(_) => 0
+    }
+}
+
+/// All meshes in one pair of buffers. `ranges` gets the first index and the count of each mesh.
+@export("walk_meshes")
+pub fn walk_meshes(handle: u64, mut vertices: [f32], mut indices: [u32], mut ranges: [u32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0 }
+    let m = Mesh {}
+    for id in 0..MESHES.to_u32() {
+        let start = m.i.len()
+        if id == M_TUBE { tube(mut m, 1.0, 0.16) }
+        if id == M_BALL { ball(mut m, 0.0) }
+        if id == M_CUBE { cube(mut m) }
+        if id == M_ROCK { ball(mut m, 0.22) }
+        if id >= M_TORSO && id < M_HEAD {
+            let kind = id - M_TORSO
+            let spine = species(kind).spine
+            let path: Vec<V3> = []
+            for i in 0..5 { path.push(spine[i]) }
+            let cell: f32 = if kind == BEETLE { 0.012 } else if kind == SPIDER { 0.019 } else { 0.022 }
+            skin(torso_blobs(kind).view_of(), cell, path.view_of(), mut m)
+        }
+        if id >= M_HEAD && id < M_GROUND {
+            let kind = id - M_HEAD
+            let none: Vec<V3> = []
+            let cell: f32 = if kind == BEETLE { 0.006 } else { 0.011 }
+            skin(head_blobs(kind).view_of(), cell, none.view_of(), mut m)
+        }
+        if id == M_GROUND { ground_mesh(g.world.ground.terrain, mut m) }
+        if ranges.len() >= MESHES * 2 {
+            ranges[id.to_u64() * 2] = start.to_u32()
+            ranges[id.to_u64() * 2 + 1] = (m.i.len() - start).to_u32()
+        }
+    }
+    let total: u32 = 0
+    if m.v.len() <= vertices.len() && m.i.len() <= indices.len() {
+        for i in 0..m.v.len() { vertices[i] = m.v[i] }
+        for i in 0..m.i.len() { indices[i] = m.i[i] }
+        total = m.v.len().to_u32()
+    }
+    let _ = std.hot.try_box_put<Game>(handle, g)
+    total
+}
+
+fn controls(input: [f32]) -> Controls {
+    Controls {
+        dt: input[0], move_x: input[1], move_y: input[2], yaw: input[3], pitch: input[4], zoom: input[5],
+        throw: input[6] > 0.5, drop: input[7] > 0.5, origin: v3(input[8], input[9], input[10]), dir: v3(input[11], input[12], input[13]).normal(),
+        choose: input[14].to_u64().to_u32(), leg: clampf(input[15], 0.55, 1.6), pairs: std.num.min(input[16].to_u64().to_u32(), 6),
+        speed: clampf(input[17], 0.0, 1.0), run: input[18] > 0.5, crowd: input[20] > 0.5, restart: input[21] > 0.5
+    }
+}
+
+/// `counts`: instances of each mesh, then walkers and line vertices. `events`: kind, strength, material and pan.
+/// Returns the number of events.
+@export("walk_frame")
+pub fn walk_frame(handle: u64, input: [f32], mut out: [f32], mut trunks: [f32], mut lines: [f32], mut camera: [f32], mut counts: [u32], mut events: [f32], mut hud: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0 }
+    if input.len() < INPUTS || counts.len() < MESHES + 2 || hud.len() < 16 {
+        let _ = std.hot.try_box_put<Game>(handle, g)
+        return 0
+    }
+    g.world.frame(controls(input))
+    let moving = Batch.new()
+    let walkers = g.world.draw(mut moving, mut trunks)
+    let at: u64 = 0
+    for m in 0..MESHES {
+        let start = at
+        for i in 0..g.scenery.lists[m].len() {
+            if at >= out.len() { break }
+            out[at] = g.scenery.lists[m][i]
+            at += 1
+        }
+        for i in 0..moving.lists[m].len() {
+            if at >= out.len() { break }
+            out[at] = moving.lists[m][i]
+            at += 1
+        }
+        counts[m] = ((at - start) / 16).to_u32()
+    }
+    counts[MESHES] = walkers
+    counts[MESHES + 1] = if input[22] > 0.5 { g.world.inside(mut lines) } else { 0 }
+    g.world.view(input[19], mut camera)
+
+    let count: u64 = 0
+    let forward = v3(-std.f32.sin(g.world.yaw), 0.0, -std.f32.cos(g.world.yaw))
+    let right = forward.cross(v3(0.0, 1.0, 0.0))
+    for i in 0..g.world.events.len() {
+        if (count + 1) * 4 > events.len() { break }
+        let e = g.world.events[i]
+        events[count * 4] = e.kind.to_f32()
+        events[count * 4 + 1] = e.strength / (1.0 + e.at.sub(g.world.target).length() * 0.18)
+        events[count * 4 + 2] = e.material.to_f32()
+        events[count * 4 + 3] = clampf(e.at.sub(g.world.target).dot(right) / 5.0, -1.0, 1.0)
+        count += 1
+    }
+    g.world.events.clear()
+
+    let w = g.world.walkers[0]
+    hud[0] = g.world.kind.to_f32()
+    hud[1] = w.pairs.to_f32()
+    hud[2] = w.leg_scale
+    hud[3] = w.v.length()
+    hud[4] = w.mode.to_f32()
+    hud[5] = w.gait.to_f32()
+    hud[6] = w.falls.to_f32()
+    hud[7] = g.world.walkers.len().to_u32().to_f32()
+    hud[8] = (w.legs.len() - w.airborne()).to_u32().to_f32()
+    hud[9] = w.capture.length()
+    hud[10] = w.p.x
+    hud[11] = w.p.y
+    hud[12] = w.p.z
+    hud[13] = if std.f32.is_finite(w.p.x + w.p.y + w.p.z + w.v.x + w.up.x) { 1.0 } else { 0.0 }
+    hud[14] = w.up.y
+    hud[15] = std.f32.atan2(w.heading.z, w.heading.x)
+    let _ = std.hot.try_box_put<Game>(handle, g)
+    count.to_u32()
+}
+
+@export("walk_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let input: [f32; 24] = [0.0; 24]
+        let small: [f32; 64] = [0.0; 64]
+        let trunks: [f32; 64] = [0.0; 64]
+        let lines: [f32; 64] = [0.0; 64]
+        let camera: [f32; 48] = [0.0; 48]
+        let counts: [u32; 20] = [0; 20]
+        let events: [f32; 4] = [0.0; 4]
+        let hud: [f32; 16] = [0.0; 16]
+        let indices: [u32; 64] = [0; 64]
+        let ranges: [u32; 32] = [0; 32]
+        let handle = walk_new(connect)
+        let n = walk_meshes(handle, mut small, mut indices, mut ranges)
+        return n + walk_frame(handle, input, mut small, mut trunks, mut lines, mut camera, mut counts, mut events, mut hud)
+    }
+    0
+}

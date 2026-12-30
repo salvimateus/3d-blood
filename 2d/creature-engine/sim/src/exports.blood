@@ -1,0 +1,76 @@
+/// The functions that Python calls. Each call owns its buffers, so threads can step different environments.
+namespace creature
+
+/// State, observations, discriminator observations and actions of a body.
+@export("cr_sizes")
+pub fn cr_sizes(body: [f32], mut out: [u32]) {
+    if out.len() < 4 { return }
+    out[0] = STATE.to_u32()
+    out[1] = obs_size(body).to_u32()
+    out[2] = disc_size(body).to_u32()
+    out[3] = action_count(body).to_u32()
+}
+
+@export("cr_reset")
+pub fn cr_reset(body: [f32], clips: [f32], frames: [f32], mut state: [f32], mut rng: [u32], mask: [u32], options: u32,
+    mut obs: [f32], mut disc: [f32], mut demo: [f32]) {
+    let n = mask.len()
+    let o = obs_size(body)
+    let d = disc_size(body)
+    if state.len() < n * STATE || rng.len() < n || obs.len() < n * o || disc.len() < n * d || demo.len() < n * d { return }
+    let w = Work.new()
+    for i in 0..n {
+        if mask[i] == 0 { continue }
+        env_reset(mut w, body, clips, frames, mut state[i * STATE..(i + 1) * STATE], mut rng[i..i + 1], options,
+            mut obs[i * o..(i + 1) * o], mut disc[i * d..(i + 1) * d], mut demo[i * d..(i + 1) * d])
+    }
+}
+
+@export("cr_press")
+pub fn cr_press(body: [f32], clips: [f32], frames: [f32], mut state: [f32], mask: [u32], clip: u32, mut obs: [f32], mut disc: [f32],
+    mut demo: [f32]) {
+    let n = mask.len()
+    let o = obs_size(body)
+    let d = disc_size(body)
+    if state.len() < n * STATE || obs.len() < n * o || disc.len() < n * d || demo.len() < n * d { return }
+    let w = Work.new()
+    for i in 0..n {
+        if mask[i] == 0 { continue }
+        env_press(mut w, body, clips, frames, mut state[i * STATE..(i + 1) * STATE], clip.to_u64(),
+            mut obs[i * o..(i + 1) * o], mut disc[i * d..(i + 1) * d], mut demo[i * d..(i + 1) * d])
+    }
+}
+
+@export("cr_step")
+pub fn cr_step(body: [f32], clips: [f32], frames: [f32], mut state: [f32], mut rng: [u32], actions: [f32], push: f32, options: u32,
+    mut obs: [f32], mut disc: [f32], mut demo: [f32], mut done: [u32], mut task: [f32]) {
+    let n = done.len()
+    let o = obs_size(body)
+    let d = disc_size(body)
+    let a = action_count(body)
+    if state.len() < n * STATE || rng.len() < n || actions.len() < n * a { return }
+    if obs.len() < n * o || disc.len() < n * d || demo.len() < n * d || task.len() < n { return }
+    let w = Work.new()
+    for i in 0..n {
+        let (flag, reward) = env_step(mut w, body, clips, frames, mut state[i * STATE..(i + 1) * STATE], mut rng[i..i + 1],
+            actions[i * a..(i + 1) * a], push, options, mut obs[i * o..(i + 1) * o], mut disc[i * d..(i + 1) * d], mut demo[i * d..(i + 1) * d])
+        done[i] = flag
+        task[i] = reward
+    }
+}
+
+/// The ground line around a state, for the measures of the test.
+@export("cr_ground")
+pub fn cr_ground(state: [f32], mut out: [f32]) {
+    if state.len() < STATE || out.len() < TERRAIN_POINTS * 2 { return }
+    terrain_window(state[S_Q], state[S_SEED].to_u32(), state[S_LEVEL], state[S_GAP], mut out)
+}
+
+/// Physics alone on a flat floor, for the tests: `steps` substeps with fixed motor targets.
+@export("cr_physics")
+pub fn cr_physics(body: [f32], mut q: [f32], mut v: [f32], target: [f32], strength: f32, steps: u32) {
+    let w = Work.new()
+    let ground: [f32; 4] = [-100.0, 0.0, 100.0, 0.0]
+    let none: [f32; 3] = [0.0; 3]
+    for _ in 0..steps { w.substep(body, mut q, mut v, target, strength, ground, none[0..0]) }
+}

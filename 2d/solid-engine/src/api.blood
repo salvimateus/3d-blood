@@ -22,7 +22,7 @@ fn copy(from: [f32], mut to: [f32]) -> u32 {
 
 /// Runs one frame. `counts` receives the floats written to each stream.
 @export("solid_frame")
-pub fn solid_frame(handle: u64, input: [f32], mut back: [f32], mut back_lines: [f32], mut shapes: [f32], mut mesh: [f32], mut lines: [f32], mut front: [f32], mut fx: [f32], mut events: [f32], mut hud: [f32], mut camera: [f32], mut hair: [f32], mut counts: [u32]) -> u32 {
+pub fn solid_frame(handle: u64, input: [f32], mut back: [f32], mut back_lines: [f32], mut shapes: [f32], mut mesh: [f32], mut lines: [f32], mut front: [f32], mut fx: [f32], mut events: [f32], mut hud: [f32], mut camera: [f32], mut hair: [f32], mut sprites: [f32], mut counts: [u32]) -> u32 {
     let .Some(host) = std.hot.try_box_take<Host>(handle) else { return 0 }
     if input.len() < INPUTS || counts.len() < 12 {
         let _ = std.hot.try_box_put<Host>(handle, host)
@@ -41,6 +41,7 @@ pub fn solid_frame(handle: u64, input: [f32], mut back: [f32], mut back_lines: [
     counts[8] = copy(host.frame.hud, mut hud)
     counts[9] = copy(host.frame.camera, mut camera)
     counts[10] = copy(host.frame.hair, mut hair)
+    counts[11] = copy(host.frame.sprites, mut sprites)
     let _ = std.hot.try_box_put<Host>(handle, host)
     1
 }
@@ -60,9 +61,10 @@ pub fn root(connect: u32) -> u32 {
         let i: [f32; 64] = [0.0; 64]
         let j: [f32; 8] = [0.0; 8]
         let k: [f32; 64] = [0.0; 64]
+        let l: [f32; 64] = [0.0; 64]
         let counts: [u32; 12] = [0; 12]
         let handle = solid_new(connect)
-        return solid_frame(handle, input, mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, mut i, mut j, mut k, mut counts)
+        return solid_frame(handle, input, mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, mut i, mut j, mut k, mut l, mut counts)
     }
     0
 }

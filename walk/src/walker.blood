@@ -1,0 +1,632 @@
+/// The one engine of every body: the gait clock, the choice of footholds, the swing of the feet, the balance of
+/// the trunk, the legs solved to the planted feet, the fall and the way up.
+namespace walk
+
+pub const G: f32 = 9.81
+pub const STEP: f32 = 0.016666667
+
+pub const WALKING: u32 = 0
+pub const FALLEN: u32 = 1
+pub const RISING: u32 = 2
+
+// Places of the joints in the pose.
+pub const J_SPINE: u64 = 0
+pub const J_HEAD: u64 = 5
+pub const J_TAIL: u64 = 6
+pub const J_ARM: u64 = 11
+pub const J_LEG: u64 = 17
+pub const LEG_JOINTS: u64 = 5
+
+@derive(Copy)
+pub struct Leg {
+    pair: u32 = 0
+    side: f32 = 1.0
+    planted: bool = true
+    foot: V3 = V3 {}
+    normal: V3 = V3 {}
+    /// The moving thing under the foot, and the foot in its frame.
+    hold: u32 = 4294967295
+    local: V3 = V3 {}
+    from: V3 = V3 {}
+    from_normal: V3 = V3 {}
+    to: V3 = V3 {}
+    to_normal: V3 = V3 {}
+    to_hold: u32 = 4294967295
+    t: f32 = 0.0
+    time: f32 = 0.2
+    lift: f32 = 0.1
+    /// Whether it may still lift in this turn of the clock.
+    ready: bool = true
+    /// Where the leg bends at this moment, for the drawing of the plan.
+    goal: V3 = V3 {}
+}
+
+pub struct Walker {
+    kind: u32 = 0
+    spec: Species
+    pairs: u32 = 2
+    leg_scale: f32 = 1.0
+    stretch: f32 = 1.0
+    p: V3 = V3 {}
+    v: V3 = V3 {}
+    up: V3 = V3 {}
+    heading: V3 = V3 {}
+    /// Speed along `up`, and the sway that a push leaves.
+    rise: f32 = 0.0
+    lean: V3 = V3 {}
+    spin: V3 = V3 {}
+    wish: V3 = V3 {}
+    clock: f32 = 0.0
+    duty: f32 = 0.6
+    cadence: f32 = 0.0
+    gait: u32 = 0
+    offsets: Vec<f32> = []
+    legs: Vec<Leg> = []
+    joints: Vec<V3> = []
+    tail: Vec<V3> = []
+    tail_before: Vec<V3> = []
+    hands: Vec<V3> = []
+    hand_speed: Vec<V3> = []
+    mode: u32 = 0
+    timer: f32 = 0.0
+    air: f32 = 0.0
+    before: Vec<V3> = []
+    from_pose: Vec<V3> = []
+    to_pose: Vec<V3> = []
+    /// A walker that the player drives turns with `helm` and goes where it looks, forwards or back.
+    manual: bool = false
+    helm: f32 = 0.0
+    wet: bool = false
+    /// Seconds since it was made, for breathing and the idle look.
+    age: f32 = 0.0
+    capture: V3 = V3 {}
+    landed: Vec<V3> = []
+    falls: u32 = 0
+}
+
+fn frac(x: f32) -> f32 { x - std.f32.floor(x) }
+
+fn flat(v: V3, up: V3) -> V3 { v.sub(up.scale(v.dot(up))) }
+
+/// Turns `v` by the rotation that takes the unit vector `a` to `b`.
+fn carry(v: V3, a: V3, b: V3) -> V3 {
+    let axis = a.cross(b)
+    let s = axis.length()
+    if s < 0.000001 { return v }
+    let angle = std.f32.atan2(s, a.dot(b))
+    quat_axis(axis.scale(1.0 / s), angle).rotate(v)
+}
+
+fn scaled(kind: u32, pairs: u32, leg: f32) -> (Species, f32) {
+    let s = species(kind)
+    let stretch = clampf(1.0 + 0.24 * (pairs.to_f32() - s.pairs.to_f32()), 0.72, 2.0)
+    s.height *= leg
+    s.stub *= leg
+    s.upper *= leg
+    s.lower *= leg
+    s.end *= leg
+    s.lift *= leg
+    s.stance_side *= leg
+    s.stance_front *= leg
+    s.stance_rear *= leg
+    s.front *= stretch
+    s.rear *= stretch
+    if pairs > 1 && std.f32.abs(s.front - s.rear) < 0.1 {
+        // Two legs grown into more: the pairs need room along the body.
+        s.front = 0.3
+        s.rear = -0.34
+    }
+    for i in 0..5 { s.spine[i].x *= stretch }
+    (s, stretch)
+}
+
+/// Phase of a leg in the cycle. `gait` 0 is the slow one, 1 the middle one, 2 the fast one.
+pub fn phase_offset(pairs: u32, gait: u32, pair: u32, right: bool) -> f32 {
+    let side: f32 = if right { 0.5 } else { 0.0 }
+    if pairs == 1 { return side }
+    if pairs == 2 {
+        let front = pair == 0
+        if gait == 0 {
+            // Lateral sequence walk: left hind, left fore, right hind, right fore.
+            return side + (if front { 0.25 } else { 0.0 })
+        }
+        if gait == 1 { return frac(side + (if front { 0.5 } else { 0.0 })) }
+        // Gallop: the hind pair almost together, then the fore pair.
+        return (if front { 0.55 } else { 0.0 }) + (if right { 0.1 } else { 0.0 })
+    }
+    let back = (pairs - 1 - pair).to_f32()
+    // A wave from back to front on each side.
+    if gait == 0 { return frac(back / pairs.to_f32() + side) }
+    // Alternating sets: the tripod of six legs, the tetrapod of eight.
+    let turn = (pair + (if right { 1 } else { 0 })) % 2
+    let shared = turn.to_f32() * 0.5
+    if gait == 1 { return frac(shared + back * 0.08) }
+    frac(shared + back * 0.015)
+}
+
+pub fn Walker.new(ground: Ground, kind: u32, at: V3, heading: V3, pairs: u32, leg: f32) -> Walker {
+    let (spec, stretch) = scaled(kind, pairs, leg)
+    let height = spec.height
+    let first = spec.spine[0]
+    let w = Walker { kind, spec, pairs, leg_scale: leg, stretch, p: at, up: v3(0.0, 1.0, 0.0), heading: heading.normal() }
+    let (hit, on, _) = ground.cast(at.add(v3(0.0, 3.0, 0.0)), v3(0.0, -1.0, 0.0), 8.0)
+    if hit { w.p = v3(at.x, on.y + height, at.z) }
+    for i in 0..pairs * 2 {
+        let l = Leg { pair: i / 2, side: if i % 2 == 0 { -1.0 } else { 1.0 }, normal: w.up }
+        w.legs.push(l)
+        w.offsets.push(phase_offset(pairs, 0, l.pair, l.side > 0.0))
+    }
+    for i in 0..w.legs.len() {
+        let home = w.home(i)
+        let (found, p, n, hold) = w.footing(ground, i, home, V3 {})
+        let l = w.legs[i]
+        l.foot = if found { p } else { ground.push_out(home, 0.002) }
+        l.normal = n
+        l.to = l.foot
+        l.to_normal = n
+        attach(ground, mut l, hold)
+        l.goal = l.foot
+        w.legs[i] = l
+    }
+    for n in 0..5 {
+        let at_tail = w.world(first.add(v3(-0.12 * (n + 1).to_u32().to_f32(), 0.0, 0.0)))
+        w.tail.push(at_tail)
+        w.tail_before.push(at_tail)
+    }
+    for side in [-1.0f32, 1.0] {
+        w.hands.push(w.world(v3(0.0, -0.05, side * 0.3)))
+        w.hand_speed.push(V3 {})
+    }
+    w.pose(ground)
+    w
+}
+
+fn attach(ground: Ground, mut l: Leg, hold: u32) {
+    l.hold = hold
+    if hold != NOTHING {
+        let c = ground.moving[hold.to_u64()]
+        l.local = c.q.conj().rotate(l.foot.sub(c.p))
+    }
+}
+
+/// Right of the body.
+pub fn Walker.right(w: Walker) -> V3 { w.heading.cross(w.up).normal() }
+
+/// A point of the body in the world.
+pub fn Walker.world(w: Walker, local: V3) -> V3 {
+    let l = local
+    let sway = w.lean.length()
+    if sway > 0.0001 { l = quat_axis(w.lean.scale(1.0 / sway), sway).rotate(l) }
+    w.p.add(w.heading.scale(l.x)).add(w.up.scale(l.y)).add(w.right().scale(l.z))
+}
+
+fn Walker.share(w: Walker, pair: u32) -> f32 {
+    if w.pairs == 1 { 0.5 } else { pair.to_f32() / (w.pairs - 1).to_f32() }
+}
+
+pub fn Walker.hip(w: Walker, leg: u64) -> V3 {
+    let l = w.legs[leg]
+    let x = mix(w.spec.front, w.spec.rear, w.share(l.pair))
+    w.world(v3(x, -w.spec.hip_drop, l.side * w.spec.hip_side))
+}
+
+/// Where the foot of a leg rests under a body that stands still.
+pub fn Walker.home(w: Walker, leg: u64) -> V3 {
+    let l = w.legs[leg]
+    let f = w.share(l.pair)
+    let x = mix(w.spec.front, w.spec.rear, f) + mix(w.spec.stance_front, w.spec.stance_rear, f)
+    let z = l.side * (w.spec.hip_side + w.spec.stance_side)
+    w.p.add(w.heading.scale(x)).add(w.up.scale(-w.spec.height)).add(w.right().scale(z))
+}
+
+pub fn Walker.reach(w: Walker) -> f32 { w.spec.stub + w.spec.upper + w.spec.lower + w.spec.end }
+
+/// Chooses a foothold near a wished point: flat, far from edges, within reach and away from the other feet.
+fn Walker.footing(w: Walker, ground: Ground, leg: u64, wished: V3, ahead: V3) -> (bool, V3, V3, u32) {
+    let up = w.up
+    let h = w.spec.height
+    let hip = w.hip(leg).add(ahead)
+    let spread = clampf(h * 0.28, 0.05, 0.26)
+    let side = w.right()
+    let forth = up.cross(side).normal()
+    let best: f32 = 1.0e9
+    let at = wished
+    let normal = up
+    let hold = NOTHING
+    let found = false
+    let limit = w.reach() * 0.97
+    for n in 0..21 {
+        let c = wished
+        let from: V3 = V3 {}
+        let dir = up.neg()
+        let far = h * 2.2
+        if n >= 17 {
+            // A climber also looks ahead, for the wall that it walks into.
+            if !w.spec.climber { continue }
+            let tilt = (n - 17).to_f32() * 0.33
+            from = hip.add(up.scale(0.05))
+            dir = w.heading.scale(1.0 - tilt * 0.4).sub(up.scale(tilt)).normal()
+            far = w.reach() * 0.95
+        } else {
+            if n > 0 {
+                let ring: f32 = if n <= 8 { spread } else { spread * 2.0 }
+                let angle = n.to_f32() * 0.7853982 + (if n > 8 { 0.39 } else { 0.0 })
+                c = c.add(forth.scale(std.f32.cos(angle) * ring)).add(side.scale(std.f32.sin(angle) * ring))
+            }
+            from = c.add(up.scale(h * 0.9))
+            if ground.distance(from) < 0.02 { from = c.add(up.scale(h * 1.7)) }
+        }
+        let (hit, p, which) = ground.cast(from, dir, far)
+        if !hit || ground.distance(p) < -0.006 { continue }
+        let facing = ground.normal(p)
+        let rise = p.sub(wished).dot(up)
+        let score = flat(p.sub(wished), up).length() * 2.2 / h + (1.0 - facing.dot(up)) * (if w.spec.climber { 0.35 } else { 1.4 }) + std.f32.abs(rise) * 0.5 / h
+        if n >= 17 { score -= 0.45 }
+        if !w.spec.climber && facing.dot(up) < 0.55 { score += 3.0 }
+        // Near an edge the ground falls away on one side.
+        let t = facing.cross(side).normal()
+        let s = facing.cross(t)
+        for probe in [t, t.neg(), s, s.neg()] {
+            if ground.distance(p.add(probe.scale(0.07)).sub(facing.scale(0.03))) > 0.015 { score += 0.3 }
+        }
+        let away = p.sub(hip).length()
+        if away > limit { score += 4.0 + (away - limit) * 20.0 }
+        if away < h * 0.25 { score += 1.0 }
+        for other in 0..w.legs.len() {
+            if other == leg { continue }
+            let o = w.legs[other]
+            let spot: V3 = if o.planted { o.foot } else { o.to }
+            if p.sub(spot).length() < w.spec.thick[3] * 3.0 { score += 1.2 }
+        }
+        // A wall that no foot may cross.
+        if ground.distance(p.lerp(hip, 0.5)) < 0.0 { score += 2.0 }
+        if score < best {
+            best = score
+            at = p
+            normal = facing
+            hold = which
+            found = true
+        }
+    }
+    (found, at, normal, hold)
+}
+
+/// Height that the foot must rise on the way, so that it passes over what lies between.
+fn Walker.clearance(w: Walker, ground: Ground, a: V3, b: V3) -> f32 {
+    let lift = w.spec.lift
+    let up = w.up
+    for n in 1..6 {
+        let s = n.to_f32() / 6.0
+        let p = a.lerp(b, s)
+        let (hit, on, _) = ground.cast(p.add(up.scale(w.spec.height * 0.8)), up.neg(), w.spec.height * 1.6)
+        if !hit { continue }
+        let above = on.sub(p).dot(up)
+        let arc = 4.0 * s * (1.0 - s)
+        if above > 0.0 { lift = std.f32.max(lift, (above + 0.05) / arc) }
+    }
+    std.f32.min(lift, w.spec.height * 0.85)
+}
+
+fn Walker.speed(w: Walker) -> f32 { flat(w.v, w.up).length() }
+
+/// Chooses the gait and its rhythm from the speed.
+fn Walker.rhythm(mut w: Walker, dt: f32) {
+    let speed = w.speed()
+    let size = std.f32.sqrt(w.spec.height)
+    let gait: u32 = 0
+    if w.pairs == 1 {
+        gait = if speed > 2.2 * size { 2 } else { 0 }
+        w.duty = if gait == 2 { 0.4 } else { 0.62 }
+    } else if w.pairs == 2 {
+        gait = if speed > 3.4 * size { 2 } else if speed > 1.5 * size { 1 } else { 0 }
+        w.duty = if gait == 2 { 0.4 } else if gait == 1 { 0.52 } else { 0.72 }
+    } else {
+        gait = if speed > 0.62 * w.spec.top { 2 } else if speed > 0.3 * w.spec.top { 1 } else { 0 }
+        w.duty = if gait == 2 { 0.54 } else if gait == 1 { 0.64 } else { 0.8 }
+    }
+    w.gait = gait
+    let reach = w.reach()
+    let stride = clampf(reach * 0.34 + speed * 0.1, reach * 0.2, reach * 0.62)
+    let cadence = clampf(speed * w.duty / stride, 0.9, 5.0)
+    w.cadence = cadence
+    // The phases glide to those of the new gait, the short way round.
+    for i in 0..w.legs.len() {
+        let l = w.legs[i]
+        let goal = phase_offset(w.pairs, gait, l.pair, l.side > 0.0)
+        let d = goal - w.offsets[i]
+        d -= std.f32.floor(d + 0.5)
+        w.offsets[i] = frac(w.offsets[i] + d * clampf(dt * 3.0, 0.0, 1.0))
+    }
+}
+
+fn Walker.airborne(w: Walker) -> u64 {
+    let n: u64 = 0
+    for i in 0..w.legs.len() { if !w.legs[i].planted { n += 1 } }
+    n
+}
+
+fn Walker.lift_leg(mut w: Walker, ground: Ground, leg: u64, quick: bool) {
+    let l = w.legs[leg]
+    let time = (1.0 - w.duty) / w.cadence
+    if quick { time = std.f32.min(time, 0.2) }
+    time = clampf(time, 0.08, 0.55)
+    let speed = flat(w.v, w.up)
+    let stance = w.duty / w.cadence
+    // The capture point of an inverted pendulum: a body that runs away must step farther.
+    let capture = speed.sub(w.wish).scale(std.f32.sqrt(w.spec.height / G) * 0.6)
+    let ahead = speed.scale(time)
+    let wished = w.home(leg).add(ahead).add(speed.scale(stance * 0.5)).add(capture)
+    let (found, p, n, hold) = w.footing(ground, leg, wished, ahead)
+    l.planted = false
+    l.ready = false
+    l.from = l.foot
+    l.from_normal = l.normal
+    l.to = if found { p } else { ground.push_out(w.home(leg).add(ahead), 0.002) }
+    l.to_normal = n
+    l.to_hold = hold
+    l.t = 0.0
+    l.time = time
+    l.lift = w.clearance(ground, l.from, l.to)
+    // In water a step is slow and high.
+    if w.wet {
+        l.lift = std.f32.min(l.lift + w.spec.height * 0.3, w.spec.height)
+        l.time = std.f32.min(time * 1.4, 0.6)
+    }
+    l.goal = wished
+    w.legs[leg] = l
+}
+
+fn Walker.swing(mut w: Walker, ground: Ground, dt: f32) {
+    let moving = w.speed() > 0.08 || w.wish.length() > 0.05
+    let off_home: f32 = 0.0
+    for i in 0..w.legs.len() {
+        let l = w.legs[i]
+        if l.planted { off_home = std.f32.max(off_home, flat(l.foot.sub(w.home(i)), w.up).length()) }
+    }
+    let settle = off_home > w.spec.height * 0.16 + 0.02
+    if moving || settle || w.airborne() > 0 {
+        w.clock = frac(w.clock + w.cadence * dt)
+    }
+    let count = w.legs.len()
+    // Keeps enough feet on the ground for the gait.
+    let lowest = std.f32.max(std.f32.floor(count.to_u32().to_f32() * w.duty - 0.6), if w.gait == 2 && w.pairs < 3 { 0.0 } else { 1.0 }).to_u64()
+    for i in 0..count {
+        let l = w.legs[i]
+        let p = frac(w.clock - w.offsets[i])
+        let window = p < (1.0 - w.duty) * 0.6
+        if !window { w.legs[i].ready = true }
+        if l.planted {
+            let strain = w.strain(i)
+            let lost = flat(l.foot.sub(w.home(i)), w.up).length() > w.reach() * 0.55
+            let may = count - w.airborne() > lowest
+            if (strain > 0.965 || lost) && may {
+                w.lift_leg(ground, i, true)
+            } else if window && l.ready && may && (moving || flat(l.foot.sub(w.home(i)), w.up).length() > w.spec.height * 0.1) {
+                w.lift_leg(ground, i, false)
+            }
+        }
+        l = w.legs[i]
+        if l.planted { continue }
+        l.t += dt / l.time
+        if l.t >= 1.0 {
+            l.planted = true
+            l.foot = l.to
+            l.normal = l.to_normal
+            attach(ground, mut l, l.to_hold)
+            w.landed.push(l.foot)
+        } else {
+            let s = l.t * l.t * (3.0 - 2.0 * l.t)
+            let arc = 4.0 * s * (1.0 - s) * l.lift
+            // It leaves along the normal of the old ground and arrives along that of the new one.
+            let along = l.from_normal.lerp(l.to_normal, s).normal().lerp(w.up, 0.5).normal()
+            let p3 = l.from.lerp(l.to, s).add(along.scale(arc))
+            l.foot = ground.push_out(p3, 0.004)
+            l.normal = l.from_normal.lerp(l.to_normal, s).normal()
+        }
+        w.legs[i] = l
+    }
+}
+
+/// How far the two solving bones are stretched, 1 being straight.
+fn Walker.strain(w: Walker, leg: u64) -> f32 {
+    let (root, ankle, _, _) = w.chain(leg, w.legs[leg].foot, w.legs[leg].normal)
+    ankle.sub(root).length() / (w.spec.upper + w.spec.lower)
+}
+
+/// The ends of the two bones that solve: the root after the stub and the ankle before the end bone.
+fn Walker.chain(w: Walker, leg: u64, foot: V3, normal: V3) -> (V3, V3, V3, V3) {
+    let l = w.legs[leg]
+    let s = w.spec
+    let hip = w.hip(leg)
+    let out = w.right().scale(l.side)
+    let f = w.share(l.pair)
+    let dir = s.end_front.lerp(s.end_rear, f)
+    // The end bone follows the slope under the foot.
+    let base = normal.lerp(w.up, 0.6).normal()
+    let toward = flat(foot.sub(hip), w.up)
+    let aside: V3 = if s.stub > 0.0 && toward.length() > 0.01 { toward.normal() } else { out }
+    let ankle = foot
+    if s.end > 0.0 {
+        ankle = foot.add(w.heading.scale(dir.x).add(base.scale(dir.y)).add(aside.scale(dir.z)).normal().scale(s.end))
+    }
+    let root = hip
+    if s.stub > 0.0 {
+        root = hip.add(aside.add(w.up.scale(0.18)).normal().scale(s.stub))
+    }
+    let k = s.knee_front.lerp(s.knee_rear, f)
+    let pole = w.heading.scale(k.x).add(w.up.scale(k.y)).add(out.scale(k.z))
+    (root, ankle, pole, hip)
+}
+
+/// The knee of two bones from `a` to `c`, bent towards the pole. Also returns where the second one really ends.
+pub fn two_bone(a: V3, c: V3, first: f32, second: f32, pole: V3) -> (V3, V3) {
+    let d = c.sub(a)
+    let length = d.length()
+    let dir = d.normal()
+    let span = clampf(length, std.f32.abs(first - second) + 0.001, first + second - 0.0001)
+    let x = (first * first - second * second + span * span) / (2.0 * span)
+    let h = std.f32.sqrt(std.f32.max(first * first - x * x, 0.0))
+    let side = flat(pole, dir).normal()
+    (a.add(dir.scale(x)).add(side.scale(h)), a.add(dir.scale(span)))
+}
+
+/// Velocity, heading, tilt and height of the trunk, held by the planted feet.
+fn Walker.balance(mut w: Walker, ground: Ground, dt: f32) {
+    let s = w.spec
+    let count: f32 = 0.0
+    let normal = V3 {}
+    let level: f32 = 0.0
+    let front: f32 = 0.0
+    let front_n: f32 = 0.0
+    let rear: f32 = 0.0
+    let rear_n: f32 = 0.0
+    let left: f32 = 0.0
+    let right: f32 = 0.0
+    for i in 0..w.legs.len() {
+        let l = w.legs[i]
+        // A foot in the air counts a little, so that the body already leans to where it goes.
+        let weight: f32 = if l.planted { 1.0 } else { 0.25 }
+        let spot: V3 = if l.planted { l.foot } else { l.to }
+        let n: V3 = if l.planted { l.normal } else { l.to_normal }
+        let height = spot.dot(w.up)
+        count += weight
+        normal = normal.add(n.scale(weight))
+        level += height * weight
+        if w.share(l.pair) < 0.45 {
+            front += height
+            front_n += 1.0
+        } else if w.share(l.pair) > 0.55 {
+            rear += height
+            rear_n += 1.0
+        }
+        if l.side > 0.0 { right += height * 2.0 / w.legs.len().to_u32().to_f32() } else { left += height * 2.0 / w.legs.len().to_u32().to_f32() }
+    }
+    level /= count
+    normal = normal.normal()
+    let want: V3 = normal
+    if !s.climber {
+        let world = v3(0.0, 1.0, 0.0)
+        want = world.lerp(normal, 0.25)
+        if front_n > 0.0 && rear_n > 0.0 {
+            let slope = (front / front_n - rear / rear_n) / std.f32.max(std.f32.abs(s.front - s.rear) + std.f32.abs(s.stance_front - s.stance_rear), 0.2)
+            want = want.sub(w.heading.scale(clampf(slope, -0.6, 0.6) * 0.8))
+        }
+        let across = (right - left) / std.f32.max((s.hip_side + s.stance_side) * 2.0, 0.2)
+        want = want.sub(w.right().scale(clampf(across, -0.5, 0.5) * 0.3))
+        // A biped stays upright and leans into its speed.
+        if w.pairs == 1 { want = world.add(flat(w.v, world).scale(0.05)) }
+        want = want.normal()
+    }
+    let old = w.up
+    w.up = old.lerp(want, clampf(dt * (if s.climber { 9.0 } else { 6.0 }), 0.0, 1.0)).normal()
+    w.heading = flat(carry(w.heading, old, w.up), w.up).normal()
+    if s.climber { w.v = carry(w.v, old, w.up) }
+
+    // Turns towards where it wants to go, then speeds up or slows down.
+    let wish = flat(w.wish, w.up)
+    let along = flat(w.v, w.up)
+    if w.manual {
+        w.heading = quat_axis(w.up, w.helm * s.turn * dt).rotate(w.heading).normal()
+    } else if wish.length() > 0.05 {
+        let aim = wish.normal()
+        let angle = std.f32.atan2(w.heading.cross(aim).dot(w.up), w.heading.dot(aim))
+        let step = clampf(angle, -s.turn * dt, s.turn * dt)
+        w.heading = quat_axis(w.up, step).rotate(w.heading).normal()
+        // It walks forwards: the speed waits for the turn.
+        wish = wish.scale(clampf(w.heading.dot(aim) * 1.3, 0.15, 1.0))
+    }
+    let grip = (w.legs.len() - w.airborne()).to_u32().to_f32() / w.legs.len().to_u32().to_f32()
+    let change = wish.sub(along)
+    let limit = (1.5 + 4.0 * grip) * dt
+    let amount = change.length()
+    if amount > limit { change = change.scale(limit / amount) }
+    w.v = w.v.add(change)
+
+    // Height: a spring holds the body above the mean of its feet, with the bob of the gait.
+    let bob = std.f32.sin(w.clock * 12.5663706) * s.height * 0.025 * clampf(w.speed(), 0.0, 1.0)
+    let breathe = std.f32.sin(w.age * 2.1) * s.height * 0.006
+    let error = level + s.height + bob + breathe - w.p.dot(w.up)
+    w.rise += (error * 130.0 - w.rise * 17.0) * dt
+    w.p = w.p.add(w.v.scale(dt))
+    w.p = w.p.add(w.up.scale(w.rise * dt))
+
+    // The trunk goes over what is in its way.
+    let d = ground.distance(w.p)
+    if d < s.girth * w.leg_scale {
+        let n = ground.normal(w.p)
+        w.p = w.p.add(n.scale((s.girth * w.leg_scale - d) * 0.6))
+        let into = w.v.dot(n)
+        if into < 0.0 { w.v = w.v.sub(n.scale(into * 0.8)) }
+    }
+    w.spin = w.spin.sub(w.lean.scale(55.0 * dt)).sub(w.spin.scale(6.5 * dt))
+    w.lean = w.lean.add(w.spin.scale(dt))
+    w.capture = flat(w.v, w.up).sub(wish).scale(std.f32.sqrt(s.height / G))
+    w.hold_reach(ground)
+}
+
+/// A planted foot never slides: the body stays where its legs can reach it, and a leg that two others pull away
+/// from lets go.
+fn Walker.hold_reach(mut w: Walker, ground: Ground) {
+    let most = (w.spec.upper + w.spec.lower) * 0.992
+    for _ in 0..6 {
+        for i in 0..w.legs.len() {
+            let l = w.legs[i]
+            if !l.planted { continue }
+            let (root, ankle, _, _) = w.chain(i, l.foot, l.normal)
+            let span = ankle.sub(root)
+            let over = span.length() - most
+            if over > 0.0 { w.p = w.p.add(span.normal().scale(over)) }
+        }
+    }
+    for i in 0..w.legs.len() {
+        let l = w.legs[i]
+        if !l.planted { continue }
+        let (root, ankle, _, _) = w.chain(i, l.foot, l.normal)
+        let length = ankle.sub(root).length()
+        if length > most + 0.0035 || length < std.f32.abs(w.spec.upper - w.spec.lower) { w.lift_leg(ground, i, true) }
+    }
+}
+
+/// A blow: momentum that changes the velocity and sways the trunk.
+pub fn Walker.push(mut w: Walker, momentum: V3, at: V3) {
+    let dv = momentum.scale(1.0 / (w.spec.mass * w.leg_scale))
+    let size = dv.length()
+    if size > 7.0 { dv = dv.scale(7.0 / size) }
+    if w.mode == FALLEN {
+        for i in 0..w.joints.len() { w.before[i] = w.before[i].sub(dv.scale(STEP * 0.6)) }
+        return
+    }
+    if w.mode == RISING { return }
+    w.v = w.v.add(dv)
+    let arm = at.sub(w.p)
+    let turn = arm.cross(dv).add(w.up.cross(dv).scale(0.6))
+    let local = v3(turn.dot(w.heading), turn.dot(w.up), turn.dot(w.right()))
+    w.spin = w.spin.add(local.scale(2.4))
+    // Past this the capture point lies beyond the longest step.
+    let capture = flat(w.v.sub(w.wish), w.up).length() * std.f32.sqrt(w.spec.height / G)
+    let longest = w.reach() * 0.45 * (1.0 + 0.3 * (w.pairs.to_f32() - 1.0))
+    if capture > longest { w.fall() }
+}
+
+pub fn Walker.fall(mut w: Walker) {
+    w.mode = FALLEN
+    w.timer = 0.0
+    w.falls += 1
+    w.before.clear()
+    for i in 0..w.joints.len() {
+        let spin = w.up.cross(w.v).normal().scale(w.spin.length() * 0.01)
+        w.before.push(w.joints[i].sub(w.v.scale(STEP)).sub(spin))
+    }
+}
+
+pub fn Walker.radius(w: Walker, joint: u64) -> f32 {
+    let s = w.spec
+    if joint <= 4 { return s.girth * w.leg_scale * (if joint == 0 || joint == 4 { 0.6 } else { 0.85 }) }
+    // The head is wider than a joint.
+    if joint == J_HEAD { return s.girth * w.leg_scale * 0.5 }
+    if joint >= J_LEG {
+        let n = (joint - J_LEG) % LEG_JOINTS
+        return if n >= 4 { s.thick[3] } else { s.thick[2] }
+    }
+    0.05
+}

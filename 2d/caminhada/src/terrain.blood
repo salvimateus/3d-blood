@@ -1,0 +1,164 @@
+/// The ground that the walkers stand on: fixed polygons, loose things, a bridge, jelly, and rays against all of it.
+namespace solid
+
+/// What a ray met. `body` is the body under the point, or NO; `link` is a skin edge of a soft body, or NO.
+@derive(Copy)
+pub struct RayHit {
+    ok: bool = false
+    t: f32 = 0.0
+    p: V2 = V2 {}
+    n: V2 = V2 {}
+    body: u32 = 4294967295
+    link: u32 = 4294967295
+}
+
+/// Fixed rock from four corners, counterclockwise.
+pub fn World.slab(mut w: World, a: V2, b: V2, c: V2, d: V2, material: u32, color: f32) -> u32 {
+    let pts: [V2; 4] = [a, b, c, d]
+    let body = poly_body(pts, material)
+    body.freeze()
+    body.color = color
+    body.kind = 1
+    w.add(move body)
+}
+
+/// Ground between two heights, filled down to `deep`.
+pub fn World.ground_run(mut w: World, x0: f32, y0: f32, x1: f32, y1: f32, color: f32) {
+    let _ = w.slab(v2(x0, -9.0), v2(x1, -9.0), v2(x1, y1), v2(x0, y0), MAT_GROUND, color)
+}
+
+/// A rough loose stone with six corners.
+pub fn World.stone(mut w: World, x: f32, y: f32, r: f32, mut rng: Rng) -> u32 {
+    let pts: [V2; 6] = [V2 {}; 6]
+    for i in 0..6u64 {
+        let a = i.to_u32().to_f32() * 1.0471976 + rng.range(-0.25, 0.25)
+        let k = r * rng.range(0.75, 1.1)
+        pts[i] = v2(x + std.f32.cos(a) * k, y + std.f32.sin(a) * k * 0.72)
+    }
+    let body = poly_body(pts, MAT_STONE)
+    body.color = shade(rgb(0x8d8377), rng.range(0.85, 1.15))
+    body.kind = 2
+    w.add(move body)
+}
+
+pub fn World.crate(mut w: World, x: f32, y: f32, half: f32, v: V2) -> u32 {
+    let body = box_body(x, y, half, half, MAT_WOOD)
+    body.color = rgb(0xb07a45)
+    body.kind = 3
+    body.v = v
+    w.add(move body)
+}
+
+/// Planks pinned end to end between two posts, with a little slack.
+pub fn World.bridge(mut w: World, x0: f32, x1: f32, y: f32) {
+    let n = std.f32.floor((x1 - x0) / 0.42).to_u64()
+    let step = (x1 - x0) / n.to_u32().to_f32()
+    let last: u32 = NO
+    for i in 0..n {
+        let cx = x0 + step * (i.to_u32().to_f32() + 0.5)
+        let plank = box_body(cx, y - 0.05, step * 0.5 - 0.012, 0.05, MAT_WOOD)
+        plank.color = rgb(0x8a5a32)
+        plank.kind = 4
+        plank.group = 3
+        plank.scale_mass(6.0)
+        let id = BODY + w.add(move plank)
+        let at = v2(x0 + step * i.to_u32().to_f32(), y - 0.05)
+        let j = w.pin(last, id, at)
+        w.joints[j].strength = 0.0
+        last = id
+    }
+    let _ = w.pin(last, NO, v2(x1, y - 0.05))
+}
+
+/// Distance to a convex polygon or circle along a ray from outside; negative when it is not met.
+fn ray_body(b: Body, o: V2, d: V2, most: f32) -> (f32, V2) {
+    if b.n == 0 {
+        let q = o.sub(b.p)
+        let k = q.dot(d)
+        let c = q.dot(q) - b.radius * b.radius
+        let disc = k * k - c
+        if disc < 0.0 || c < 0.0 { return (-1.0, V2 {}) }
+        let t = -k - std.f32.sqrt(disc)
+        if t < 0.0 || t > most { return (-1.0, V2 {}) }
+        return (t, q.add(d.scale(t)).normal())
+    }
+    let c = std.f32.cos(b.a)
+    let s = std.f32.sin(b.a)
+    let lo = o.sub(b.p).turn(c, -s)
+    let ld = d.turn(c, -s)
+    let enter: f32 = -1.0e9
+    let exit: f32 = most
+    let face = V2 {}
+    for i in 0..b.n.to_u64() {
+        let n = b.normals[i]
+        let den = n.dot(ld)
+        let dist = n.dot(b.verts[i].sub(lo))
+        if std.f32.abs(den) < 1.0e-7 {
+            if dist < 0.0 { return (-1.0, V2 {}) }
+            continue
+        }
+        let t = dist / den
+        if den < 0.0 {
+            if t > enter {
+                enter = t
+                face = n
+            }
+        } else {
+            exit = std.f32.min(exit, t)
+        }
+        if enter > exit { return (-1.0, V2 {}) }
+    }
+    if enter < 0.0 { return (-1.0, V2 {}) }
+    (enter, face.turn(c, s))
+}
+
+/// The nearest solid thing along a ray.
+pub fn World.ray(w: World, o: V2, d: V2, most: f32) -> RayHit {
+    let best = RayHit { t: most }
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if !b.active || b.ghost { continue }
+        // Far from the ray: the circle around the body says so at once.
+        let q = b.p.sub(o)
+        let along = clampf(q.dot(d), 0.0, best.t)
+        let off = q.sub(d.scale(along))
+        if off.dot(off) > b.radius * b.radius { continue }
+        let (t, n) = ray_body(b, o, d, best.t)
+        if t < 0.0 || t >= best.t { continue }
+        best = RayHit { ok: true, t, p: o.add(d.scale(t)), n, body: i.to_u32() }
+    }
+    for i in 0..w.links.len() {
+        let l = w.links[i]
+        if !l.solid || l.broken { continue }
+        let a = w.parts[l.a.to_u64()].p
+        let e = w.parts[l.b.to_u64()].p.sub(a)
+        let den = d.cross(e)
+        if std.f32.abs(den) < 1.0e-7 { continue }
+        let r = a.sub(o)
+        let t = r.cross(e) / den
+        let u = r.cross(d) / den
+        if t < 0.0 || t >= best.t || u < 0.0 || u > 1.0 { continue }
+        let n = e.perp().normal()
+        if n.dot(d) > 0.0 { n = n.neg() }
+        best = RayHit { ok: true, t, p: o.add(d.scale(t)), n, link: i.to_u32() }
+    }
+    best
+}
+
+/// Is the point inside a fixed or loose body?
+pub fn World.inside(w: World, p: V2) -> bool {
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if !b.active || b.ghost { continue }
+        let q = p.sub(b.p)
+        if q.dot(q) > b.radius * b.radius { continue }
+        if b.n == 0 { return true }
+        let l = q.rotate(-b.a)
+        let out = false
+        for k in 0..b.n.to_u64() {
+            if b.normals[k].dot(l.sub(b.verts[k])) > 0.0 { out = true }
+        }
+        if !out { return true }
+    }
+    false
+}

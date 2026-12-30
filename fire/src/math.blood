@@ -1,0 +1,37 @@
+namespace fire
+
+pub fn lo(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+pub fn hi(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+pub fn clampf(x: f32, a: f32, b: f32) -> f32 { lo(hi(x, a), b) }
+pub fn absf(x: f32) -> f32 { std.f32.abs(x) }
+pub fn mixf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = clampf((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+@overflow(wrap)
+pub fn hashu(a: u32, b: u32, c: u32) -> u32 {
+    let h: u32 = a * 374761393 + b * 668265263 + c * 2246822519
+    h = (h ^ (h >> 13)) * 1274126177
+    h ^ (h >> 16)
+}
+
+/// Uniform in [0, 1).
+pub fn hashf(a: u32, b: u32, c: u32) -> f32 { (hashu(a, b, c) >> 8).to_f32() / 16777216.0 }
+
+@derive(Copy)
+pub struct V3 {
+    x: f32
+    y: f32
+    z: f32
+}
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+pub fn V3.add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn V3.sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn V3.mul(a: V3, s: f32) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn V3.cross(a: V3, b: V3) -> V3 { V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+pub fn V3.length(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+pub fn V3.unit(a: V3) -> V3 { a.mul(1.0 / hi(a.length(), 0.000001)) }

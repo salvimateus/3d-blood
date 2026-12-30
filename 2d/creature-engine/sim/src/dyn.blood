@@ -1,0 +1,387 @@
+/// Planar rigid bodies in reduced coordinates. x is forward and z is up; angles turn from x to z.
+///
+/// The body is a table: LINK numbers for each link, the root first and each parent before its children.
+/// q = root x, root z, root angle, then one angle for each other link. v holds their rates.
+namespace creature
+
+pub const LINK: u64 = 20
+pub const L_PARENT: u64 = 0
+/// Place of the joint in the frame of the parent.
+pub const L_JX: u64 = 1
+pub const L_JZ: u64 = 2
+/// Centre of mass in the frame of the link.
+pub const L_CX: u64 = 3
+pub const L_CZ: u64 = 4
+pub const L_MASS: u64 = 5
+pub const L_INERTIA: u64 = 6
+pub const L_LOWER: u64 = 7
+pub const L_UPPER: u64 = 8
+pub const L_KP: u64 = 9
+pub const L_KD: u64 = 10
+pub const L_TORQUE: u64 = 11
+/// The capsule of the link: two points in its frame and a radius.
+pub const L_AX: u64 = 12
+pub const L_AZ: u64 = 13
+pub const L_BX: u64 = 14
+pub const L_BZ: u64 = 15
+pub const L_RADIUS: u64 = 16
+/// 1 when the link may touch the ground in a normal gait.
+pub const L_GROUND_OK: u64 = 17
+/// 1 when the point B of the link is a key point of the observations.
+pub const L_KEY: u64 = 18
+pub const L_REST: u64 = 19
+
+pub const MAX_LINKS: u64 = 24
+pub const MAX_DOF: u64 = MAX_LINKS + 2
+pub const DT: f32 = 0.00416666666667
+pub const GRAVITY: f32 = 9.81
+/// Friction of the ground, share of the depth removed each substep, depth that stays, and sweeps of the solver.
+pub const FRICTION: f32 = 1.0
+pub const BETA: f32 = 0.15
+pub const SLOP: f32 = 0.004
+pub const PUSH_SPEED: f32 = 1.5
+pub const SWEEPS: u64 = 12
+const MAX_ROWS: u64 = 96
+const MAX_PUSHES: u64 = 40
+
+pub fn link_count(body: [f32]) -> u64 { body.len() / LINK }
+
+/// Buffers of one body. Nothing in them lasts from one substep to the next.
+pub struct Work {
+    /// World angle, joint place, centre of mass, angular rate and bias acceleration of each link.
+    angle: Vec<f32>
+    pub ox: Vec<f32>
+    pub oz: Vec<f32>
+    cx: Vec<f32>
+    cz: Vec<f32>
+    rate: Vec<f32>
+    ax: Vec<f32>
+    az: Vec<f32>
+    mass: Vec<f32>
+    force: Vec<f32>
+    jx: Vec<f32>
+    jz: Vec<f32>
+    jw: Vec<f32>
+    /// Constraint rows: the Jacobian, its image through the inverse mass, and the data of the solver.
+    rows: Vec<f32>
+    images: Vec<f32>
+    bias: Vec<f32>
+    scale: Vec<f32>
+    impulse: Vec<f32>
+    /// -1 for a free row; else the row of the normal that bounds this friction row.
+    limit: Vec<i32>
+    /// Whether each link touched the ground in the last substep.
+    pub touch: Vec<u32>
+    count: u64
+    /// Outside forces of this substep: link, point x and z, force x and z.
+    pushes: Vec<f32>
+    pushed: u64
+    /// Changes of the ground and of the body that training draws at random.
+    pub friction: f32
+    pub heavy: f32
+}
+
+pub fn Work.new() -> Work {
+    Work {
+        angle: Vec.filled(MAX_LINKS, 0.0), ox: Vec.filled(MAX_LINKS, 0.0), oz: Vec.filled(MAX_LINKS, 0.0),
+        cx: Vec.filled(MAX_LINKS, 0.0), cz: Vec.filled(MAX_LINKS, 0.0), rate: Vec.filled(MAX_LINKS, 0.0),
+        ax: Vec.filled(MAX_LINKS, 0.0), az: Vec.filled(MAX_LINKS, 0.0),
+        mass: Vec.filled(MAX_DOF * MAX_DOF, 0.0), force: Vec.filled(MAX_DOF, 0.0),
+        jx: Vec.filled(MAX_DOF, 0.0), jz: Vec.filled(MAX_DOF, 0.0), jw: Vec.filled(MAX_DOF, 0.0),
+        rows: Vec.filled(MAX_ROWS * MAX_DOF, 0.0), images: Vec.filled(MAX_ROWS * MAX_DOF, 0.0),
+        bias: Vec.filled(MAX_ROWS, 0.0), scale: Vec.filled(MAX_ROWS, 0.0), impulse: Vec.filled(MAX_ROWS, 0.0),
+        limit: Vec.filled(MAX_ROWS, -1), touch: Vec.filled(MAX_LINKS, 0), count: 0, pushes: Vec.filled(MAX_PUSHES * 5, 0.0), pushed: 0, friction: FRICTION, heavy: 1.0
+    }
+}
+
+/// A point given in the frame of link `i`, in the world.
+@inline pub fn Work.point(w: Work, i: u64, x: f32, z: f32) -> (f32, f32) {
+    let (s, c) = sin_cos(w.angle[i])
+    (w.ox[i] + c * x - s * z, w.oz[i] + s * x + c * z)
+}
+
+pub fn Work.angle_of(w: Work, i: u64) -> f32 { w.angle[i] }
+
+pub fn Work.clear_pushes(mut w: Work) { w.pushed = 0 }
+
+/// A force at a world point of link `i`, for the next substep.
+pub fn Work.push(mut w: Work, i: u64, x: f32, z: f32, fx: f32, fz: f32) {
+    if w.pushed >= MAX_PUSHES { return }
+    let at = w.pushed * 5
+    w.pushes[at] = i.to_f32()
+    w.pushes[at + 1] = x
+    w.pushes[at + 2] = z
+    w.pushes[at + 3] = fx
+    w.pushes[at + 4] = fz
+    w.pushed += 1
+}
+
+/// Places, and with `v` the rates and the accelerations that the joints do not cause.
+pub fn Work.forward(mut w: Work, body: [f32], q: [f32], v: [f32]) {
+    let n = link_count(body)
+    w.angle[0] = q[2]
+    w.ox[0] = q[0]
+    w.oz[0] = q[1]
+    w.rate[0] = v[2]
+    w.ax[0] = 0.0
+    w.az[0] = 0.0
+    for i in 1..n {
+        let at = i * LINK
+        let p = body[at + L_PARENT].to_u64()
+        let (x, z) = w.point(p, body[at + L_JX], body[at + L_JZ])
+        w.ox[i] = x
+        w.oz[i] = z
+        w.angle[i] = w.angle[p] + q[i + 2]
+        w.rate[i] = w.rate[p] + v[i + 2]
+        let spin = w.rate[p] * w.rate[p]
+        w.ax[i] = w.ax[p] - spin * (x - w.ox[p])
+        w.az[i] = w.az[p] - spin * (z - w.oz[p])
+    }
+    for i in 0..n {
+        let at = i * LINK
+        let (x, z) = w.point(i, body[at + L_CX], body[at + L_CZ])
+        w.cx[i] = x
+        w.cz[i] = z
+    }
+}
+
+/// The Jacobian of the world point (x, z) of link `i`, and of the angle of that link.
+fn Work.jacobian(mut w: Work, body: [f32], i: u64, x: f32, z: f32, nv: u64) {
+    for k in 0..nv {
+        w.jx[k] = 0.0
+        w.jz[k] = 0.0
+        w.jw[k] = 0.0
+    }
+    w.jx[0] = 1.0
+    w.jz[1] = 1.0
+    let k = i
+    loop {
+        w.jw[k + 2] = 1.0
+        w.jx[k + 2] = w.oz[k] - z
+        w.jz[k + 2] = x - w.ox[k]
+        if k == 0 { break }
+        k = body[k * LINK + L_PARENT].to_u64()
+    }
+}
+
+/// The mass matrix and the forces of gravity and of the rates.
+fn Work.dynamics(mut w: Work, body: [f32], nv: u64) {
+    let n = link_count(body)
+    for k in 0..nv * nv { w.mass[k] = 0.0 }
+    for k in 0..nv { w.force[k] = 0.0 }
+    for i in 0..n {
+        let at = i * LINK
+        let m = body[at + L_MASS] * w.heavy
+        let inertia = body[at + L_INERTIA] * w.heavy
+        w.jacobian(body, i, w.cx[i], w.cz[i], nv)
+        let spin = w.rate[i] * w.rate[i]
+        let ax = w.ax[i] - spin * (w.cx[i] - w.ox[i])
+        let az = w.az[i] - spin * (w.cz[i] - w.oz[i]) + GRAVITY
+        for a in 0..nv {
+            let jx = w.jx[a]
+            let jz = w.jz[a]
+            let jw = w.jw[a]
+            if jx == 0.0 && jz == 0.0 && jw == 0.0 { continue }
+            w.force[a] -= m * (jx * ax + jz * az)
+            for b in 0..a + 1 { w.mass[a * nv + b] += m * (jx * w.jx[b] + jz * w.jz[b]) + inertia * jw * w.jw[b] }
+        }
+    }
+}
+
+/// Cholesky factor in the lower half.
+fn factor(mut a: [f32], n: u64) {
+    for i in 0..n {
+        for j in 0..i + 1 {
+            let sum = a[i * n + j]
+            for k in 0..j { sum -= a[i * n + k] * a[j * n + k] }
+            a[i * n + j] = if i == j { std.f32.sqrt(std.f32.max(sum, 0.000001)) } else { sum / a[j * n + j] }
+        }
+    }
+}
+
+fn solve(a: [f32], mut x: [f32], n: u64) {
+    for i in 0..n {
+        let sum = x[i]
+        for k in 0..i { sum -= a[i * n + k] * x[k] }
+        x[i] = sum / a[i * n + i]
+    }
+    for back in 0..n {
+        let i = n - 1 - back
+        let sum = x[i]
+        for k in i + 1..n { sum -= a[k * n + i] * x[k] }
+        x[i] = sum / a[i * n + i]
+    }
+}
+
+/// Adds a constraint row from the Jacobian in jw, which the caller filled.
+fn Work.add_row(mut w: Work, nv: u64, bias: f32, normal: i32) {
+    if w.count >= MAX_ROWS { return }
+    let r = w.count
+    let at = r * MAX_DOF
+    for k in 0..nv {
+        w.rows[at + k] = w.jw[k]
+        w.images[at + k] = w.jw[k]
+    }
+    solve(w.mass, mut w.images[at..at + nv], nv)
+    let diagonal: f32 = 0.0
+    for k in 0..nv { diagonal += w.rows[at + k] * w.images[at + k] }
+    w.scale[r] = 1.0 / (diagonal + 0.000001)
+    w.bias[r] = bias
+    w.impulse[r] = 0.0
+    w.limit[r] = normal
+    w.count += 1
+}
+
+/// The height of the ground line under x, its closest point to (x, z), and the outward normal there.
+/// `ground` holds points (x, z) with x that does not decrease.
+pub fn ground_height(ground: [f32], x: f32) -> f32 {
+    let n = ground.len() / 2
+    if n == 0 { return 0.0 }
+    if x <= ground[0] { return ground[1] }
+    for i in 1..n {
+        let x1 = ground[i * 2]
+        if x <= x1 {
+            let x0 = ground[i * 2 - 2]
+            let t = if x1 > x0 { (x - x0) / (x1 - x0) } else { 1.0 }
+            return ground[i * 2 - 1] + (ground[i * 2 + 1] - ground[i * 2 - 1]) * t
+        }
+    }
+    ground[n * 2 - 1]
+}
+
+/// Signed distance from (x, z) to the ground line, negative below it, and the normal that leads out.
+pub fn ground_contact(ground: [f32], x: f32, z: f32, reach: f32) -> (f32, f32, f32) {
+    let n = ground.len() / 2
+    let best: f32 = 1000000.0
+    let dx: f32 = 0.0
+    let dz: f32 = 1.0
+    for i in 1..n {
+        let x0 = ground[i * 2 - 2]
+        let x1 = ground[i * 2]
+        if x1 < x - reach - 0.5 || x0 > x + reach + 0.5 { continue }
+        let z0 = ground[i * 2 - 1]
+        let z1 = ground[i * 2 + 1]
+        let ex = x1 - x0
+        let ez = z1 - z0
+        let long = ex * ex + ez * ez
+        let t = if long > 0.0000001 { clampf(((x - x0) * ex + (z - z0) * ez) / long, 0.0, 1.0) } else { 0.0 }
+        let px = x - (x0 + ex * t)
+        let pz = z - (z0 + ez * t)
+        let d = px * px + pz * pz
+        if d < best {
+            best = d
+            dx = px
+            dz = pz
+        }
+    }
+    let below = z < ground_height(ground, x)
+    let d = std.f32.sqrt(best)
+    if d < 0.00001 { return (0.0, 0.0, 1.0) }
+    if below { (0.0 - d, (0.0 - dx) / d, (0.0 - dz) / d) } else { (d, dx / d, dz / d) }
+}
+
+/// One substep. `target` holds an angle for each link but the root; `strength` 0 lets the body go limp.
+/// `ceiling` holds boxes (x0, x1, z) whose undersides stop a body from below.
+pub fn Work.substep(mut w: Work, body: [f32], mut q: [f32], mut v: [f32], target: [f32], strength: f32, ground: [f32],
+    ceiling: [f32]) {
+    let n = link_count(body)
+    let nv = n + 2
+    w.forward(body, q, v)
+    w.dynamics(body, nv)
+    for p in 0..w.pushed {
+        let at = p * 5
+        w.jacobian(body, w.pushes[at].to_u64(), w.pushes[at + 1], w.pushes[at + 2], nv)
+        for k in 0..nv { w.force[k] += w.jx[k] * w.pushes[at + 3] + w.jz[k] * w.pushes[at + 4] }
+    }
+    // Motors, implicit unless their torque limit holds them.
+    for i in 1..n {
+        let at = i * LINK
+        let k = i + 2
+        let kp = body[at + L_KP] * strength
+        let kd = body[at + L_KD] * std.f32.max(strength, 0.1)
+        let torque = kp * (target[i - 1] - q[k] - DT * v[k]) - kd * v[k]
+        let most = body[at + L_TORQUE]
+        if std.f32.abs(torque) < most {
+            w.force[k] += torque
+            w.mass[k * nv + k] += DT * kd + DT * DT * kp
+        } else {
+            w.force[k] += clampf(torque, 0.0 - most, most)
+        }
+    }
+    factor(mut w.mass, nv)
+    solve(w.mass, mut w.force[0..nv], nv)
+    for k in 0..nv { v[k] += DT * w.force[k] }
+
+    w.count = 0
+    for i in 0..n { w.touch[i] = 0 }
+    // Joint limits.
+    for i in 1..n {
+        let at = i * LINK
+        let k = i + 2
+        let low = body[at + L_LOWER] - q[k]
+        let high = q[k] - body[at + L_UPPER]
+        if low > 0.0 || high > 0.0 {
+            for m in 0..nv { w.jw[m] = 0.0 }
+            w.jw[k] = if low > 0.0 { 1.0 } else { -1.0 }
+            let depth = std.f32.max(low, high)
+            w.add_row(nv, std.f32.min(BETA / DT * depth, 8.0), -1)
+        }
+    }
+    // Ground and ceiling, at the two ends of each capsule.
+    for i in 0..n {
+        let at = i * LINK
+        let radius = body[at + L_RADIUS]
+        if radius <= 0.0 { continue }
+        for end in 0..2u64 {
+            let off = at + L_AX + end * 2
+            let (x, z) = w.point(i, body[off], body[off + 1])
+            let (distance, nx, nz) = ground_contact(ground, x, z, radius)
+            let depth = radius - distance
+            if depth > 0.0 {
+                w.touch[i] = 1
+                w.contact(body, i, x - nx * radius, z - nz * radius, nx, nz, depth, nv)
+            }
+            for c in 0..ceiling.len() / 3 {
+                if x > ceiling[c * 3] && x < ceiling[c * 3 + 1] {
+                    let into = z + radius - ceiling[c * 3 + 2]
+                    if into > 0.0 && into < 0.3 {
+                        w.touch[i] = w.touch[i] | 2
+                        w.contact(body, i, x, z + radius, 0.0, -1.0, into, nv)
+                    }
+                }
+            }
+        }
+    }
+    // Sequential impulses.
+    for _ in 0..SWEEPS {
+        for r in 0..w.count {
+            let at = r * MAX_DOF
+            let speed: f32 = 0.0
+            for k in 0..nv { speed += w.rows[at + k] * v[k] }
+            let add = (w.bias[r] - speed) * w.scale[r]
+            let old = w.impulse[r]
+            let normal = w.limit[r]
+            let total = if normal < 0 {
+                std.f32.max(old + add, 0.0)
+            } else {
+                let most = w.friction * w.impulse[normal.to_u64()]
+                clampf(old + add, 0.0 - most, most)
+            }
+            w.impulse[r] = total
+            let change = total - old
+            for k in 0..nv { v[k] += w.images[at + k] * change }
+        }
+    }
+    for k in 0..nv { q[k] += DT * v[k] }
+}
+
+/// The normal row and the friction row of one contact point.
+fn Work.contact(mut w: Work, body: [f32], i: u64, x: f32, z: f32, nx: f32, nz: f32, depth: f32, nv: u64) {
+    if w.count + 2 > MAX_ROWS { return }
+    w.jacobian(body, i, x, z, nv)
+    for k in 0..nv { w.jw[k] = w.jx[k] * nx + w.jz[k] * nz }
+    let normal = w.count.to_u32().to_i32()
+    w.add_row(nv, std.f32.min(BETA / DT * std.f32.max(depth - SLOP, 0.0), PUSH_SPEED), -1)
+    for k in 0..nv { w.jw[k] = w.jx[k] * nz - w.jz[k] * nx }
+    w.add_row(nv, 0.0, normal)
+}

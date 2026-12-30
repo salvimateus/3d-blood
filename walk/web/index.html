@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Passos sem gravação: personagens que andam de verdade</title>
+<meta name="description" content="Humanoide, quadrúpede, aranha e besouro que andam sobre terreno irregular só com procedimento, sem animação gravada.">
+<link rel="icon" href="data:,">
+<style>
+  @layer base, hud;
+  @layer base {
+    :root { color-scheme: dark; --panel: oklch(21% 0.035 45 / 0.84); --ink: oklch(97% 0.015 80); --accent: oklch(83% 0.14 75); }
+    :where(*, *::before, *::after) { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; overflow: hidden; background: oklch(28% 0.05 45); }
+    body { font: 600 0.9rem/1.35 ui-rounded, "Nunito", system-ui, sans-serif; color: var(--ink); user-select: none; }
+    button { font: inherit; color: inherit; background: var(--panel); border: 1px solid oklch(100% 0 0 / 0.2); border-radius: 0.6rem; padding: 0.4rem 0.7rem; cursor: pointer; transition: transform 120ms, background-color 80ms; }
+    button:hover { background: oklch(33% 0.06 45 / 0.92); }
+    button:active { transform: translateY(1px) scale(0.98); }
+    button:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+    button[aria-pressed="true"] { background: var(--accent); color: oklch(18% 0.04 45); }
+    [hidden] { display: none !important; }
+  }
+  @layer hud {
+    canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+    canvas:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
+    .chip { background: var(--panel); border-radius: 0.6rem; padding: 0.4rem 0.75rem; }
+    header { position: fixed; top: 0.6rem; left: 0.6rem; display: flex; gap: 0.5rem; flex-wrap: wrap; max-width: max(12rem, calc(100% - 33rem)); }
+    h1 { font-size: 0.9rem; }
+    #panel { position: fixed; top: 3.4rem; right: 0.6rem; width: 15rem; max-height: calc(100dvh - 8rem); overflow: auto; background: var(--panel); border-radius: 0.9rem; padding: 0.7rem; display: flex; flex-direction: column; gap: 0.55rem; }
+    #panel.closed { display: none; }
+    nav { position: fixed; top: 0.6rem; right: 0.6rem; display: flex; gap: 0.4rem; align-items: stretch; flex-wrap: wrap; justify-content: flex-end; max-width: calc(100% - 1.2rem); }
+    #characters { display: flex; gap: 0.3rem; }
+    #characters button { padding: 0.25rem 0.4rem; display: grid; place-items: center; }
+    #characters svg { width: 1.6rem; height: 1.6rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+    #legend { position: fixed; left: 0.6rem; top: 6.4rem; display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.78rem; font-weight: 500; }
+    #legend i { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 50%; margin-right: 0.45rem; background: var(--c); box-shadow: 0 0 0.5rem var(--c); }
+    .group { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+    label { display: grid; grid-template-columns: 1fr auto; gap: 0.15rem; }
+    label input { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+    output { color: var(--accent); font-variant-numeric: tabular-nums; }
+    footer { position: fixed; left: 50%; bottom: 0.6rem; translate: -50% 0; width: max-content; max-width: calc(100% - 1.2rem); display: flex; flex-direction: column; align-items: center; gap: 0.35rem; text-align: center; pointer-events: none; }
+    #hint { font-weight: 500; font-size: 0.76rem; }
+    #toast { position: fixed; top: 4rem; left: 50%; translate: -50% 0; }
+    #loading { position: fixed; inset: 0; margin: auto; width: max-content; max-width: 90vw; height: max-content; }
+    #stick { position: fixed; left: 1rem; bottom: 4.5rem; width: 8rem; height: 8rem; border-radius: 50%; background: oklch(20% 0.02 45 / 0.45); border: 2px solid oklch(100% 0 0 / 0.3); touch-action: none; display: none; }
+    #stick span { position: absolute; inset: 30%; border-radius: 50%; background: oklch(90% 0.04 75 / 0.75); }
+    body[data-device="touch"] #stick { display: block; }
+    @media (max-width: 45rem) {
+      body { font-size: 0.78rem; }
+      h1 { display: none; }
+      #hint { display: none; }
+      #panel { width: 13rem; top: 6rem; }
+      header { top: auto; bottom: 0.6rem; }
+      #legend { top: 6rem; }
+      #characters svg { width: 1.3rem; height: 1.3rem; }
+      button, .chip { padding: 0.3rem 0.5rem; }
+    }
+    @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+  }
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="Cânion com um personagem que anda sobre pedras. Arraste para girar a câmera, clique para jogar uma bola."></canvas>
+<main>
+  <header>
+    <h1 class="chip">Passos sem gravação</h1>
+    <span class="chip" id="status" role="status">Carregando</span>
+  </header>
+  <nav>
+    <div id="characters" role="group" aria-label="Personagem"></div>
+    <button id="inside">Ver por dentro</button>
+    <button id="open" aria-expanded="false" aria-controls="panel">Opções</button>
+  </nav>
+  <section id="panel" class="closed" aria-label="Opções">
+    <label>Comprimento das pernas <output id="leg-value"></output><input id="leg" type="range" min="0.6" max="1.5" step="0.05"></label>
+    <label>Número de pernas <output id="pairs-value"></output><input id="pairs" type="range" min="1" max="6" step="1"></label>
+    <label>Velocidade <output id="speed-value"></output><input id="speed" type="range" min="0" max="1" step="0.05"></label>
+    <div class="group" role="group" aria-label="Ao clicar na cena">
+      <button id="ball">Jogar bola</button>
+      <button id="rock">Largar pedra</button>
+    </div>
+    <div class="group">
+      <button id="crowd">Muitos juntos</button>
+      <button id="mute">Som ligado</button>
+      <button id="restart">Reiniciar</button>
+    </div>
+  </section>
+  <aside class="chip" id="legend" aria-label="Legenda" hidden>
+    <span><i style="--c: #ffd34d"></i>Ossos e juntas</span>
+    <span><i style="--c: #4dff8a"></i>Pé apoiado</span>
+    <span><i style="--c: #3fd0ff"></i>Passo planejado e arco do pé</span>
+    <span><i style="--c: #e8f0ff"></i>Polígono de apoio</span>
+    <span><i style="--c: #ff4dd8"></i>Ponto de captura (equilíbrio)</span>
+  </aside>
+  <div id="stick" aria-label="Direcional"><span></span></div>
+  <footer><span class="chip" id="hint"></span></footer>
+  <p class="chip" id="toast" role="status" hidden></p>
+  <p class="chip" id="loading" role="status">Esculpindo o cânion e os corpos...</p>
+</main>
+<!--SCRIPT-->
+</body>
+</html>

@@ -1,0 +1,942 @@
+/// One controller for every body: a gait clock, a footstep planner on the real ground, planted feet that
+/// ride what they stand on, a balance rule of the inverted pendulum, jumps planned from the terrain and,
+/// for the ones that cling, the same walk turned to any surface.
+namespace solid
+
+pub const GROUNDED: u32 = 0
+pub const AIR: u32 = 1
+pub const FALLEN: u32 = 2
+pub const RISING: u32 = 3
+pub const SILK: u32 = 4
+const G: f32 = 10.0
+const RAG: u64 = 19
+
+/// What the player asks for in one step.
+@derive(Copy)
+pub struct Command {
+    way: V2 = V2 {}
+    run: bool = false
+    jump: bool = false
+    silk: bool = false
+}
+
+pub struct Creature {
+    s: Species = Species {}
+    legs: [Limb; 8] = [Limb {}; 8]
+    n: u64 = 2
+    p: V2 = V2 {}
+    v: V2 = V2 {}
+    up: V2 = V2 {}
+    face: f32 = 1.0
+    lean: f32 = 0.0
+    lean_v: f32 = 0.0
+    phase: f32 = 0.0
+    mode: u32 = 0
+    t: f32 = 0.0
+    crouch: f32 = 0.0
+    /// A jump that is gathering: its speed and the time left.
+    spring: V2 = V2 {}
+    coil: f32 = -1.0
+    landing: f32 = 0.0
+    silk_at: V2 = V2 {}
+    silk_len: f32 = 1.0
+    /// Which way the surface at the top of the thread faces.
+    silk_n: V2 = V2 {}
+    first_part: u32 = 0
+    first_link: u32 = 0
+    links: u32 = 0
+    rise_from: V2 = V2 {}
+    rise_lean: f32 = 0.0
+    /// Time without a foot on anything.
+    loose: f32 = 0.0
+    /// Blows taken lately; they fade in a moment.
+    shock: f32 = 0.0
+    blocked: f32 = 0.0
+    /// Measured in the last step: how far a leg missed its planted foot, and the sole against the ground.
+    slide: f32 = 0.0
+    tilt: f32 = 0.0
+    falls: u32 = 0
+    steps: u32 = 0
+    /// Smoothed side for drawing.
+    turn: f32 = 1.0
+}
+
+pub fn Creature.tangent(c: Creature) -> V2 { v2(c.up.y, -c.up.x) }
+
+/// A point of the body frame in the world.
+pub fn Creature.frame(c: Creature, local: V2) -> V2 {
+    let l = v2(local.x * c.face, local.y).rotate(-c.lean * c.face)
+    c.p.add(c.tangent().scale(l.x)).add(c.up.scale(l.y))
+}
+
+pub fn Creature.hip(c: Creature, i: u64) -> V2 { c.frame(c.legs[i].hip) }
+
+/// The joint above the sole that the two segments reach for.
+pub fn Creature.ankle(c: Creature, i: u64) -> V2 {
+    let l = c.legs[i]
+    let n = l.normal
+    let along = v2(n.y, -n.x).scale(c.face)
+    l.foot.add(along.scale(l.ankle.x)).add(n.scale(l.ankle.y))
+}
+
+/// Two segments from `hip` to `goal`, with the knee on the side of `pref`.
+pub fn knee_of(hip: V2, goal: V2, a: f32, b: f32, pref: V2) -> V2 {
+    let d = goal.sub(hip)
+    let l = clampf(d.length(), std.f32.abs(a - b) + 0.001, a + b - 0.0001)
+    let dir = d.normal()
+    let cos = clampf((a * a + l * l - b * b) / (2.0 * a * l), -1.0, 1.0)
+    let sin = std.f32.sqrt(1.0 - cos * cos)
+    let one = hip.add(dir.turn(cos, sin).scale(a))
+    let two = hip.add(dir.turn(cos, -sin).scale(a))
+    if one.sub(two).dot(pref) > 0.0 { one } else { two }
+}
+
+pub fn Creature.knee(c: Creature, i: u64) -> V2 {
+    let l = c.legs[i]
+    let pref = c.tangent().scale(l.bend.x * c.face).add(c.up.scale(l.bend.y))
+    knee_of(c.hip(i), c.ankle(i), l.upper, l.lower, pref)
+}
+
+/// The legs and their ragdoll, built again after the editor changed the body.
+pub fn Creature.build(mut c: Creature, mut w: World, s: Species) {
+    for k in 0..c.links { w.links[(c.first_link + k).to_u64()].broken = true }
+    if c.links > 0 {
+        for k in 0..RAG { w.parts[(c.first_part.to_u64()) + k].active = false }
+    }
+    c.s = s
+    c.n = std.num.min(s.pairs.to_u64() * 2, LEGS)
+    for i in 0..c.n { c.legs[i] = limb_of(s, i) }
+    c.first_part = w.parts.len().to_u32()
+    for k in 0..RAG {
+        let id = w.particle(V2 {}, (if k < 3 { 0.2f32 } else { 0.06 }) * s.mass, (if k < 3 { 0.11f32 } else { 0.04 }) * s.size, 9)
+        w.parts[id.to_u64()].active = false
+        w.parts[id.to_u64()].friction = 0.8
+    }
+    c.first_link = w.links.len().to_u32()
+    let a = c.first_part
+    rag_link(mut w, a, a + 1, 0.0, true)
+    rag_link(mut w, a + 1, a + 2, 0.0, true)
+    rag_link(mut w, a, a + 2, 30.0, false)
+    for i in 0..c.n {
+        let knee = a + 3 + (i * 2).to_u32()
+        let root = if c.legs[i].pair * 2 >= s.pairs && s.pairs > 1 { a + 1 } else { a }
+        rag_link(mut w, root, knee, 0.0, true)
+        rag_link(mut w, knee, knee + 1, 0.0, true)
+        rag_link(mut w, root, knee + 1, 12.0, false)
+    }
+    c.links = w.links.len().to_u32() - c.first_link
+    for k in 0..c.links { w.links[(c.first_link + k).to_u64()].broken = true }
+    w.elements_dirty = true
+}
+
+fn rag_link(mut w: World, a: u32, b: u32, stiffness: f32, hard: bool) {
+    w.links.push(Link { a, b, rest: 0.1, stiffness, k: std.f32.min(stiffness, 200.0), hard, group: 9 })
+}
+
+/// Sets the body down on the ground under `at`.
+pub fn Creature.spawn(mut c: Creature, mut w: World, at: V2) {
+    c.up = v2(0.0, 1.0)
+    c.v = V2 {}
+    c.mode = GROUNDED
+    c.lean = 0.0
+    c.coil = -1.0
+    let h = w.ray(v2(at.x, at.y), v2(0.0, -1.0), 30.0)
+    let floor = if h.ok { h.p.y } else { at.y - c.s.height }
+    c.p = v2(at.x, floor + c.s.height)
+    for i in 0..c.n {
+        let hip = c.hip(i)
+        let goal = w.ray(v2(hip.x + c.legs[i].rest, c.p.y + 0.1), v2(0.0, -1.0), c.s.height + 1.0)
+        c.legs[i].planted = false
+        c.legs[i].t = 1.0
+        c.legs[i].foot = v2(hip.x + c.legs[i].rest, floor)
+        c.legs[i].normal = v2(0.0, 1.0)
+        if goal.ok { c.plant(w, i, goal) }
+    }
+}
+
+/// Puts foot `i` on a surface and remembers it in the frame of what it stands on.
+fn Creature.plant(mut c: Creature, w: World, i: u64, h: RayHit) {
+    c.legs[i].planted = true
+    c.legs[i].foot = h.p
+    c.legs[i].normal = h.n
+    c.legs[i].body = h.body
+    c.legs[i].link = h.link
+    if h.body != NO {
+        let b = w.bodies[h.body.to_u64()]
+        c.legs[i].local = b.local(h.p)
+        c.legs[i].local_n = h.n.rotate(-b.a)
+    } else if h.link != NO {
+        let l = w.links[h.link.to_u64()]
+        let a = w.parts[l.a.to_u64()].p
+        let e = w.parts[l.b.to_u64()].p.sub(a)
+        c.legs[i].share = clampf(h.p.sub(a).dot(e) / std.f32.max(e.dot(e), 1.0e-9), 0.0, 1.0)
+    }
+}
+
+/// Planted feet go where what carries them went.
+fn Creature.ride(mut c: Creature, w: World) {
+    for i in 0..c.n {
+        let l = c.legs[i]
+        if !l.planted { continue }
+        if l.body != NO {
+            let b = w.bodies[l.body.to_u64()]
+            if !b.active {
+                c.legs[i].planted = false
+                continue
+            }
+            c.legs[i].foot = b.world(l.local)
+            c.legs[i].normal = l.local_n.rotate(b.a)
+        } else if l.link != NO {
+            let k = w.links[l.link.to_u64()]
+            let a = w.parts[k.a.to_u64()].p
+            let e = w.parts[k.b.to_u64()].p.sub(a)
+            c.legs[i].foot = a.add(e.scale(l.share))
+            let n = e.perp().normal()
+            c.legs[i].normal = if n.dot(l.normal) < 0.0 { n.neg() } else { n }
+        }
+        // A surface that rolled away from under the body cannot carry it.
+        if !c.s.clings && c.legs[i].normal.y < 0.45 { c.legs[i].planted = false }
+    }
+}
+
+/// The weight of the body, on the things that the planted feet stand on.
+fn Creature.weigh(c: Creature, mut w: World, dt: f32) {
+    let support: u32 = 0
+    for i in 0..c.n { if c.legs[i].planted { support += 1 } }
+    if support == 0 { return }
+    let push = c.up.scale(-c.s.mass * G * dt / support.to_f32())
+    for i in 0..c.n {
+        let l = c.legs[i]
+        if !l.planted { continue }
+        if l.body != NO {
+            let k = l.body.to_u64()
+            let b = w.bodies[k]
+            if b.mass <= 0.0 { continue }
+            w.wake(k)
+            let dv = push.scale(1.0 / std.f32.max(b.mass, c.s.mass * 0.4))
+            w.bodies[k].v = w.bodies[k].v.add(dv)
+            w.bodies[k].w += l.foot.sub(b.p).cross(push) / std.f32.max(b.inertia, 0.02) * 0.5
+        } else if l.link != NO {
+            let k = w.links[l.link.to_u64()]
+            let a = k.a.to_u64()
+            let e = k.b.to_u64()
+            w.parts[a].v = w.parts[a].v.add(push.scale((1.0 - l.share) * 2.0 / c.s.mass))
+            w.parts[e].v = w.parts[e].v.add(push.scale(l.share * 2.0 / c.s.mass))
+        }
+    }
+}
+
+/// How good a place to step is; large when it is no place at all.
+fn Creature.rate(c: Creature, w: World, i: u64, h: RayHit, hip: V2, ideal: V2) -> f32 {
+    if !h.ok { return 1.0e9 }
+    let l = c.legs[i]
+    let reach = l.upper + l.lower
+    let n = h.n
+    if !c.s.clings && n.y < 0.62 { return 1.0e9 }
+    let along = v2(n.y, -n.x)
+    let ankle = h.p.add(along.scale(l.ankle.x * c.face)).add(n.scale(l.ankle.y))
+    let d = ankle.sub(hip).length()
+    if d > reach * 0.97 || d < reach * 0.22 { return 1.0e9 }
+    let score = h.p.sub(ideal).length() / reach + (1.0 - n.dot(c.up)) * 0.2
+    // The whole sole has to find the same face.
+    for side in [-1.0f32, 1.0] {
+        let q = h.p.add(along.scale(l.sole * side))
+        let under = w.ray(q.add(n.scale(0.06)), n.neg(), 0.14)
+        if !under.ok || std.f32.abs(under.p.sub(h.p).dot(n)) > 0.012 || under.n.dot(n) < 0.996 { score += 0.45 }
+    }
+    score
+}
+
+/// The footstep planner: the best place for foot `i` to be after `time` seconds.
+fn Creature.plan(c: Creature, w: World, i: u64, time: f32, want: f32) -> (RayHit, f32) {
+    let l = c.legs[i]
+    let reach = l.upper + l.lower
+    let t = c.tangent()
+    let speed = c.v.dot(t)
+    let hip = c.hip(i)
+    let future = hip.add(t.scale(speed * time))
+    // Half a stance ahead, and further when the body goes faster than asked: the capture step.
+    let stance = time * duty_of(c.s, std.f32.abs(speed)) / std.f32.max(1.0 - duty_of(c.s, std.f32.abs(speed)), 0.2)
+    let capture = std.f32.sqrt(std.f32.max(c.s.height, 0.2) / G) * (speed - want)
+    let ahead = clampf(l.rest * c.face + speed * stance * 0.5 + capture * 0.8, -reach * 0.72, reach * 0.72)
+    let drop = if c.s.clings { c.s.height } else { c.s.height + l.hip.y }
+    let ideal = future.add(t.scale(ahead)).sub(c.up.scale(drop))
+    let best = RayHit {}
+    let score: f32 = 1.0e8
+    let down = c.up.neg()
+    for k in 0..11u64 {
+        let step = ((k + 1) / 2).to_u32().to_f32() * (if k % 2 == 0 { 1.0f32 } else { -1.0 })
+        let along = ahead + step * reach * 0.12
+        let above = future.add(t.scale(along)).add(c.up.scale(reach * 0.3))
+        // Nothing solid may stand between the hip and the start of the ray.
+        let h = w.ray(above, down, drop + reach)
+        let r = c.rate(w, i, h, future, ideal)
+        if r < score {
+            best = h
+            score = r
+        }
+        if !c.s.clings { continue }
+        // A wall ahead, and the far side of an edge.
+        let side = if along >= 0.0 { 1.0f32 } else { -1.0 }
+        let wall = w.ray(hip, t.scale(side).add(down.scale(step * 0.12)).normal(), std.f32.abs(along) + reach * 0.35)
+        let facing = if wall.ok { -wall.n.dot(t.scale(side)) } else { 0.0 }
+        let rw = c.rate(w, i, wall, future, ideal) - (if facing > 0.7 { 0.75f32 } else { 0.12 })
+        if rw < score {
+            best = wall
+            score = rw
+        }
+        let under = future.add(t.scale(along)).add(down.scale(drop + reach * 0.25))
+        let back = w.ray(under, t.scale(-side), reach)
+        let rb = c.rate(w, i, back, future, ideal) + 0.05
+        if rb < score {
+            best = back
+            score = rb
+        }
+    }
+    (best, score)
+}
+
+/// Lifts foot `i` toward a planned place; false when there is nowhere to go.
+fn Creature.lift_off(mut c: Creature, w: World, i: u64, time: f32, want: f32) -> bool {
+    let (goal, score) = c.plan(w, i, time, want)
+    if !goal.ok || score > 1.0e7 {
+        c.blocked = 0.25
+        return false
+    }
+    let l = c.legs[i]
+    c.legs[i].from = l.foot
+    c.legs[i].from_n = l.normal
+    c.legs[i].planted = false
+    c.legs[i].t = 0.0
+    c.legs[i].time = time
+    c.legs[i].planned_speed = c.v.dot(c.tangent())
+    c.aim(w, i, goal)
+    true
+}
+
+/// Records the goal of a swing and how high the foot must pass over what is in the way.
+fn Creature.aim(mut c: Creature, w: World, i: u64, goal: RayHit) {
+    c.legs[i].goal = goal
+    if goal.body != NO {
+        let b = w.bodies[goal.body.to_u64()]
+        c.legs[i].goal_local = b.local(goal.p)
+        c.legs[i].goal_n = goal.n.rotate(-b.a)
+    }
+    let l = c.legs[i]
+    let reach = l.upper + l.lower
+    let lift = reach * (if c.s.clings { 0.14f32 } else { 0.08 })
+    let up = l.from_n.add(goal.n).normal()
+    for k in 1..6u32 {
+        let s = k.to_f32() / 6.0
+        let on = l.from.lerp(goal.p, s)
+        let top = w.ray(on.add(up.scale(reach * 0.6)), up.neg(), reach * 0.6 - 0.02)
+        if top.ok {
+            let need = (top.p.sub(on).dot(up) + reach * 0.07) / std.f32.max(4.0 * s * (1.0 - s), 0.4)
+            lift = std.f32.max(lift, need)
+        }
+    }
+    c.legs[i].lift = std.f32.min(lift, reach * 0.55)
+}
+
+fn Creature.swing(mut c: Creature, w: World, i: u64, dt: f32, want: f32) {
+    let l = c.legs[i]
+    l.t += dt / l.time
+    // The goal rides its body; a push makes the step plan again.
+    let goal = l.goal
+    if goal.body != NO {
+        let b = w.bodies[goal.body.to_u64()]
+        goal.p = b.world(l.goal_local)
+        goal.n = l.goal_n.rotate(b.a)
+    }
+    c.legs[i].t = l.t
+    let speed = c.v.dot(c.tangent())
+    if l.t < 0.6 && std.f32.abs(speed - l.planned_speed) > 0.5 {
+        let (again, score) = c.plan(w, i, l.time * (1.0 - l.t), want)
+        if again.ok && score < 1.0e7 {
+            c.legs[i].planned_speed = speed
+            c.aim(w, i, again)
+            return
+        }
+    }
+    let k = clampf(l.t, 0.0, 1.0)
+    let ease = k * k * (3.0 - 2.0 * k)
+    let up = l.from_n.add(goal.n).normal()
+    c.legs[i].foot = l.from.lerp(goal.p, ease).add(up.scale(l.lift * 4.0 * k * (1.0 - k)))
+    c.legs[i].normal = l.from_n.lerp(goal.n, ease).normal()
+    if l.t < 1.0 { return }
+    // Touchdown: on what is there now.
+    let h = w.ray(goal.p.add(goal.n.scale(0.12)), goal.n.neg(), 0.25)
+    if h.ok {
+        c.plant(w, i, h)
+        c.steps += 1
+    } else {
+        c.plant(w, i, goal)
+    }
+}
+
+/// Distance from a point to a body, negative inside, and the way out.
+fn gap(b: Body, p: V2) -> (f32, V2) {
+    if b.n == 0 {
+        let d = p.sub(b.p)
+        return (d.length() - b.radius, d.normal())
+    }
+    let l = p.sub(b.p).rotate(-b.a)
+    let inside: f32 = -1.0e9
+    let face = V2 {}
+    let best: f32 = 1.0e9
+    let near = V2 {}
+    for i in 0..b.n.to_u64() {
+        let a = b.verts[i]
+        let e = b.verts[(i + 1) % b.n.to_u64()].sub(a)
+        let d = b.normals[i].dot(l.sub(a))
+        if d > inside {
+            inside = d
+            face = b.normals[i]
+        }
+        let k = clampf(l.sub(a).dot(e) / std.f32.max(e.dot(e), 1.0e-9), 0.0, 1.0)
+        let q = l.sub(a.add(e.scale(k)))
+        if q.length() < best {
+            best = q.length()
+            near = q
+        }
+    }
+    if inside <= 0.0 { return (inside, face.rotate(b.a)) }
+    (best, near.normal().rotate(b.a))
+}
+
+/// The trunk as circles that solid things push out; fast things hand it their momentum.
+fn Creature.bump(mut c: Creature, mut w: World) {
+    let size = c.s.size
+    let tall = c.s.kind == TRAVELER
+    let spots: [V2; 3] = [
+        c.frame(v2(if tall { 0.0 } else { -c.s.half }, 0.0)),
+        c.frame(if tall { v2(0.04 * size, 0.34 * size) } else { v2(c.s.half, 0.0) }),
+        c.frame(if tall { v2(0.08 * size, 0.64 * size) } else { v2(c.s.half + 0.2 * size, 0.08 * size) })
+    ]
+    let radius = (if tall { 0.15f32 } else if c.s.kind == BEETLE { 0.17 } else { 0.16 }) * size
+    for spot in spots {
+        for i in 0..w.bodies.len() {
+            let b = w.bodies[i]
+            if !b.active || b.ghost { continue }
+            let q = spot.sub(b.p)
+            if q.length() > b.radius + radius { continue }
+            let (d, out) = gap(b, spot)
+            if d >= radius { continue }
+            let deep = radius - d
+            if b.mass <= 0.0 {
+                // A low edge lifts the trunk over it; it does not stop the walk.
+                if std.f32.abs(out.x) > 0.5 && b.p.y + b.half.y < spot.y + radius * 0.6 && c.mode == GROUNDED {
+                    c.p.y += std.f32.min(deep, 0.02)
+                    continue
+                }
+                c.p = c.p.add(out.scale(deep * 0.8))
+                let into = c.v.dot(out)
+                if into < 0.0 { c.v = c.v.sub(out.scale(into)) }
+                continue
+            }
+            let share = b.mass / (b.mass + c.s.mass)
+            c.p = c.p.add(out.scale(deep * share * 0.6))
+            let closing = b.velocity_at(spot).sub(c.v).dot(out)
+            if closing <= 0.0 { continue }
+            let j = closing * 1.3 * b.mass * c.s.mass / (b.mass + c.s.mass)
+            w.wake(i)
+            w.bodies[i].v = w.bodies[i].v.sub(out.scale(j / b.mass))
+            c.kick(out.scale(j / c.s.mass))
+        }
+    }
+}
+
+/// A change of speed from outside: the balance takes it, or the body falls.
+pub fn Creature.kick(mut c: Creature, dv: V2) {
+    c.v = c.v.add(dv)
+    c.lean_v += clampf(dv.x * c.face * 0.9, -5.0, 5.0)
+    if c.mode == SILK { return }
+    c.shock += dv.length()
+    if c.shock > c.s.topple * 0.8 && c.mode != FALLEN { c.mode = 99 }
+}
+
+/// Hands the body to the solver as a chain of particles.
+pub fn Creature.fall(mut c: Creature, mut w: World) {
+    let a = c.first_part.to_u64()
+    let tall = c.s.kind == TRAVELER
+    let pos: [V2; 19] = [V2 {}; 19]
+    pos[0] = c.frame(v2(if tall { 0.0 } else { -c.s.half }, 0.0))
+    pos[1] = c.frame(if tall { v2(0.03, 0.42 * c.s.size) } else { v2(c.s.half, 0.0) })
+    pos[2] = c.frame(if tall { v2(0.06, 0.68 * c.s.size) } else { v2(c.s.half + 0.25 * c.s.size, 0.1 * c.s.size) })
+    for i in 0..c.n {
+        pos[3 + i * 2] = c.knee(i)
+        pos[4 + i * 2] = c.ankle(i)
+    }
+    for k in 0..RAG {
+        let used = k < 3 + c.n * 2
+        let q = a + k
+        w.parts[q].active = used
+        w.parts[q].p = pos[k]
+        w.parts[q].p0 = pos[k]
+        w.parts[q].y = pos[k]
+        // The upper part keeps going when the feet are stopped.
+        let high = pos[k].y - pos[0].y
+        w.parts[q].v = c.v.add(v2(c.v.x * clampf(high, -0.4, 0.8), 0.0))
+        w.parts[q].pv = w.parts[q].v
+    }
+    for k in 0..c.links {
+        let id = (c.first_link + k).to_u64()
+        let l = w.links[id]
+        let used = w.parts[l.a.to_u64()].active && w.parts[l.b.to_u64()].active
+        w.links[id].broken = !used
+        w.links[id].rest = w.parts[l.a.to_u64()].p.sub(w.parts[l.b.to_u64()].p).length()
+        w.links[id].lambda = 0.0
+        w.links[id].k = 20.0
+    }
+    w.elements_dirty = true
+    c.mode = FALLEN
+    c.t = 0.0
+    c.coil = -1.0
+    c.falls += 1
+    c.shock = 0.0
+    for i in 0..c.n { c.legs[i].planted = false }
+}
+
+fn Creature.lie(mut c: Creature, mut w: World, dt: f32) {
+    c.t += dt
+    let a = c.first_part.to_u64()
+    let p0 = w.parts[a].p
+    let p1 = w.parts[a + 1].p
+    let speed = w.parts[a].v.length() + w.parts[a + 1].v.length()
+    c.p = if c.s.kind == TRAVELER { p0 } else { p0.lerp(p1, 0.5) }
+    c.v = w.parts[a].v
+    if !(c.t > 1.1 && speed < 0.9) && c.t < 4.0 { return }
+    // Get up: gather the limbs under the body where it lies.
+    let spine = p1.sub(p0)
+    c.rise_from = c.p
+    c.rise_lean = if c.s.kind == TRAVELER {
+        clampf(std.f32.atan2(spine.x * c.face, spine.y), -1.7, 1.7)
+    } else {
+        clampf(std.f32.atan2(-spine.y * c.face, std.f32.abs(spine.x)), -1.0, 1.0)
+    }
+    for k in 0..c.links { w.links[(c.first_link + k).to_u64()].broken = true }
+    for k in 0..RAG { w.parts[a + k].active = false }
+    w.elements_dirty = true
+    c.up = v2(0.0, 1.0)
+    c.lean = c.rise_lean
+    c.lean_v = 0.0
+    c.v = V2 {}
+    let floor = w.ray(v2(c.p.x, c.p.y + 0.4), v2(0.0, -1.0), 30.0)
+    let y = if floor.ok { floor.p.y } else { c.p.y - c.s.height }
+    for i in 0..c.n {
+        let hip = c.hip(i)
+        let h = w.ray(v2(hip.x + c.legs[i].rest * c.face, y + c.s.height), v2(0.0, -1.0), c.s.height * 2.0 + 0.5)
+        if h.ok { c.plant(w, i, h) } else {
+            c.legs[i].foot = v2(hip.x, y)
+            c.legs[i].normal = v2(0.0, 1.0)
+        }
+    }
+    c.mode = RISING
+    c.t = 0.0
+}
+
+fn Creature.rise(mut c: Creature, w: World, dt: f32) {
+    c.t += dt
+    let k = clampf(c.t / 0.9, 0.0, 1.0)
+    let ease = k * k * (3.0 - 2.0 * k)
+    let sum: f32 = 0.0
+    let count: f32 = 0.0
+    for i in 0..c.n {
+        if c.legs[i].planted {
+            sum += c.legs[i].foot.y
+            count += 1.0
+        }
+    }
+    let y = if count > 0.0 { sum / count + c.s.height } else { c.rise_from.y }
+    c.p = v2(c.rise_from.x, c.rise_from.y + (y - c.rise_from.y) * ease)
+    c.lean = c.rise_lean * (1.0 - ease)
+    c.crouch = 1.0 - ease
+    if k >= 1.0 {
+        c.mode = GROUNDED
+        c.crouch = 0.0
+    }
+}
+
+/// Chooses where a jump lands and the speed that takes the body there over what is between.
+fn Creature.plan_jump(mut c: Creature, w: World, want: f32) {
+    if c.s.clings {
+        c.spring = c.up.scale(std.f32.sqrt(2.0 * G * 0.75)).add(c.tangent().scale(c.v.dot(c.tangent()) + want * 0.5))
+        c.coil = 0.1
+        return
+    }
+    let floor = c.p.y - c.s.height
+    let dir = if std.f32.abs(want) > 0.1 || std.f32.abs(c.v.x) > 0.4 { c.face } else { 0.0 }
+    let range = 0.5 + std.f32.abs(c.v.x) * 0.55 + std.f32.abs(want) * 0.3
+    let lx = c.p.x
+    let ly = floor
+    if dir != 0.0 {
+        for k in 0..14u32 {
+            let x = c.p.x + dir * (range * (1.0 - k.to_f32() * 0.06))
+            let h = w.ray(v2(x, c.p.y + 1.6), v2(0.0, -1.0), 6.0)
+            if h.ok && h.n.y > 0.75 && h.p.y - floor < 1.25 && h.p.y - floor > -2.5 {
+                lx = x
+                ly = h.p.y
+                break
+            }
+        }
+    }
+    let high = std.f32.max(floor, ly)
+    for k in 1..8u32 {
+        let x = c.p.x + (lx - c.p.x) * k.to_f32() / 8.0
+        let h = w.ray(v2(x, c.p.y + 1.6), v2(0.0, -1.0), 4.0)
+        if h.ok && h.p.y < floor + 1.3 { high = std.f32.max(high, h.p.y) }
+    }
+    let apex = high + c.s.height + 0.28
+    let up = std.f32.sqrt(2.0 * G * std.f32.max(apex - c.p.y, 0.2))
+    let fall = std.f32.sqrt(2.0 * std.f32.max(apex - (ly + c.s.height), 0.05) / G)
+    let forward = (lx - c.p.x) / (up / G + fall)
+    c.spring = v2(if dir != 0.0 { dir * std.f32.max(std.f32.abs(forward), 1.3) } else { 0.0 }, up)
+    c.coil = 0.14
+}
+
+/// Feet in flight: folded on the way up, reaching for the ground on the way down.
+fn Creature.fly(mut c: Creature, w: World, dt: f32) {
+    let t = c.tangent()
+    for i in 0..c.n {
+        let l = c.legs[i]
+        let reach = l.upper + l.lower
+        let hip = c.hip(i)
+        let fold = if c.v.y > 0.0 { 0.52f32 } else { 0.86 }
+        let goal = hip.add(t.scale(l.rest * c.face * 0.8 + c.v.x * 0.03)).sub(c.up.scale(reach * fold - l.ankle.y))
+        if c.v.y < 0.0 {
+            let h = w.ray(hip, goal.sub(hip).normal(), reach)
+            if h.ok { goal = h.p }
+        }
+        c.legs[i].foot = l.foot.lerp(goal, 1.0 - std.f32.exp(-18.0 * dt))
+        c.legs[i].normal = l.normal.lerp(c.up, 0.15).normal()
+        c.legs[i].planted = false
+    }
+}
+
+fn Creature.land(mut c: Creature, w: World) -> bool {
+    let landed: u32 = 0
+    for i in 0..c.n {
+        let l = c.legs[i]
+        let hip = c.hip(i)
+        let reach = l.upper + l.lower
+        let goal = if c.s.clings {
+            w.ray(hip, l.foot.sub(hip).normal(), reach)
+        } else {
+            w.ray(v2(hip.x + l.rest * c.face * 0.8 + c.v.x * 0.04, hip.y), v2(0.0, -1.0), c.s.height + l.ankle.y * 0.5)
+        }
+        if goal.ok && (c.s.clings || goal.n.y > 0.62) {
+            c.plant(w, i, goal)
+            landed += 1
+        }
+    }
+    landed > 0
+}
+
+fn Creature.thread(mut c: Creature, dt: f32, way: V2) {
+    c.v.y -= G * dt
+    c.v.x += way.x * 3.0 * dt
+    c.silk_len = clampf(c.silk_len - way.y * 1.6 * dt, 0.5, 14.0)
+    c.v = c.v.scale(1.0 - 0.15 * dt)
+    c.p = c.p.add(c.v.scale(dt))
+    let d = c.p.sub(c.silk_at)
+    if d.length() > c.silk_len {
+        let out = d.normal()
+        c.p = c.silk_at.add(out.scale(c.silk_len))
+        let away = c.v.dot(out)
+        if away > 0.0 { c.v = c.v.sub(out.scale(away)) }
+    }
+    c.up = c.up.lerp(c.silk_at.sub(c.p).normal(), 0.08).normal()
+    for i in 0..c.n {
+        let l = c.legs[i]
+        let hip = c.hip(i)
+        let reach = l.upper + l.lower
+        let goal = hip.add(c.tangent().scale(l.rest * c.face * 0.45)).sub(c.up.scale(reach * 0.45))
+        c.legs[i].foot = l.foot.lerp(goal, 0.12)
+        c.legs[i].normal = c.up
+        c.legs[i].planted = false
+        c.legs[i].t = 1.0
+    }
+}
+
+/// The slope of the line from the rear feet to the front feet, against the up of the body.
+fn Creature.pitch(c: Creature) -> f32 {
+    if c.mode != GROUNDED { return 0.0 }
+    let front: f32 = 0.0
+    let rear: f32 = 0.0
+    let fx: f32 = 0.0
+    let rx: f32 = 0.0
+    let nf: f32 = 0.0
+    let nr: f32 = 0.0
+    for i in 0..c.n {
+        let l = c.legs[i]
+        let on = if l.planted { l.foot } else if l.t < 1.0 { l.goal.p } else { continue }
+        let at = l.hip.x + l.rest
+        if at > 0.02 {
+            front += on.sub(c.p).dot(c.up)
+            fx += at
+            nf += 1.0
+        } else {
+            rear += on.sub(c.p).dot(c.up)
+            rx += at
+            nr += 1.0
+        }
+    }
+    if nf == 0.0 || nr == 0.0 { return 0.0 }
+    let span = std.f32.max(fx / nf - rx / nr, 0.3)
+    clampf(std.f32.atan2(front / nf - rear / nr, span), -0.75, 0.75)
+}
+
+fn Creature.grab_top(mut c: Creature, w: World) {
+    c.up = c.silk_n
+    c.p = c.silk_at.add(c.silk_n.scale(c.s.height))
+    c.v = V2 {}
+    let held: u32 = 0
+    for i in 0..c.n {
+        let l = c.legs[i]
+        let above = c.hip(i).add(c.tangent().scale(l.rest * c.face * 0.8))
+        let h = w.ray(above, c.up.neg(), l.upper + l.lower)
+        if h.ok {
+            c.plant(w, i, h)
+            held += 1
+        }
+    }
+    c.mode = if held > 1 { GROUNDED } else { AIR }
+    c.loose = 0.0
+}
+
+/// One step of the whole creature.
+pub fn Creature.step(mut c: Creature, mut w: World, cmd: Command, dt: f32) {
+    c.slide = 0.0
+    c.tilt = 0.0
+    c.blocked = std.f32.max(c.blocked - dt, 0.0)
+    c.shock = std.f32.max(c.shock - dt * 6.0, 0.0)
+    if c.mode == 99 { c.fall(mut w) }
+    if c.mode == FALLEN {
+        c.lie(mut w, dt)
+        return
+    }
+    if c.mode == RISING {
+        c.ride(w)
+        c.rise(w, dt)
+        return
+    }
+    if cmd.silk && c.s.kind == SPIDER {
+        if c.mode == SILK {
+            c.mode = AIR
+        } else {
+            let h = w.ray(c.p.add(v2(0.0, 0.35)), v2(0.0, 1.0), 12.0)
+            if h.ok {
+                c.mode = SILK
+                c.silk_at = h.p
+                c.silk_n = h.n
+                c.silk_len = h.p.sub(c.p).length()
+                c.coil = -1.0
+            }
+        }
+    }
+    if c.mode == SILK {
+        c.thread(dt, cmd.way)
+        if cmd.jump { c.mode = AIR }
+        // At the top of the thread it takes hold of the ceiling.
+        if cmd.way.y > 0.3 && c.silk_len < 0.56 { c.grab_top(w) }
+        c.bump(mut w)
+        return
+    }
+    c.ride(w)
+    let t = c.tangent()
+    // What the player asks for, along the surface that the body is on.
+    let input = if c.s.clings { clampf(cmd.way.dot(t), -1.0, 1.0) } else { cmd.way.x }
+    let want = input * (if cmd.run { c.s.run } else { c.s.walk })
+    if c.blocked > 0.0 && c.mode == GROUNDED && want * c.face > 0.0 { want *= 0.15 }
+    if std.f32.abs(input) > 0.15 { c.face = if input > 0.0 { 1.0 } else { -1.0 } }
+    c.turn += (c.face - c.turn) * (1.0 - std.f32.exp(-14.0 * dt))
+    let speed = c.v.dot(t)
+    let moving = std.f32.abs(want) > 0.05 || std.f32.abs(speed) > 0.2
+    let support: u32 = 0
+    let swinging: u32 = 0
+    for i in 0..c.n {
+        if c.legs[i].planted { support += 1 } else if c.legs[i].t < 1.0 { swinging += 1 }
+    }
+
+    if c.mode == GROUNDED {
+        let fast = std.f32.max(std.f32.abs(speed), std.f32.abs(want))
+        let duty = duty_of(c.s, fast)
+        let reach = c.legs[0].upper + c.legs[0].lower
+        let cycle = clampf(reach * (if c.s.clings { 0.7f32 } else { 0.95 }) / (duty * std.f32.max(fast, c.s.walk * 0.5)), 0.3, 1.1)
+        if moving { c.phase += dt / cycle }
+        let most = std.num.max(std.f32.floor(c.n.to_u32().to_f32() * (1.0 - duty) + 0.6).to_u64().to_u32(), 1u32)
+        for i in 0..c.n {
+            let off = offset_of(c.s, i, fast)
+            let u = (c.phase - off) - std.f32.floor(c.phase - off)
+            let window = u < 1.0 - duty
+            if !window { c.legs[i].cycled = false }
+            if !c.legs[i].planted { continue }
+            let l = c.legs[i]
+            let hip = c.hip(i)
+            let span = l.upper + l.lower
+            // How far the foot is from where it wants to rest, along the surface.
+            let stray = l.foot.sub(hip).dot(t) - l.rest * c.face
+            let stretched = c.ankle(i).sub(hip).length() > span * 0.985
+            let time = clampf((1.0 - duty) * cycle, 0.13, 0.5)
+            let turn = window && !l.cycled && moving
+            // Out of turn: a leg that cannot reach, or that the body left far behind.
+            let late = (stretched || std.f32.abs(stray) > span * 0.62) && swinging < most
+            let idle = !moving && std.f32.abs(stray) > span * 0.2 && swinging == 0
+            let shoved = std.f32.abs(speed - want) > 1.0 && swinging == 0 && stray * (speed - want) < 0.0
+            if turn || late || idle || shoved {
+                let dur = if shoved { 0.16f32 } else if idle { 0.24 } else { time }
+                if c.lift_off(w, i, dur, want) {
+                    c.legs[i].cycled = true
+                    swinging += 1
+                    support -= 1
+                } else if stretched {
+                    c.legs[i].planted = false
+                    c.legs[i].t = 1.0
+                    support -= 1
+                }
+            }
+        }
+    }
+
+    if c.coil >= 0.0 {
+        c.coil -= dt
+        c.crouch = std.f32.min(c.crouch + dt * 6.0, 0.85)
+        if c.coil < 0.0 {
+            c.v = c.spring
+            c.mode = AIR
+            c.t = 0.0
+            for i in 0..c.n {
+                c.legs[i].planted = false
+                c.legs[i].t = 1.0
+            }
+        }
+    } else if cmd.jump && c.mode == GROUNDED && support > 0 {
+        c.plan_jump(w, want)
+    }
+
+    // The trunk.
+    let count: f32 = 0.0
+    let centre = V2 {}
+    let normal = V2 {}
+    let low: f32 = 1.0e9
+    for i in 0..c.n {
+        let l = c.legs[i]
+        let on = if l.planted { l.foot } else if l.t < 1.0 && c.mode == GROUNDED { l.from.lerp(l.goal.p, l.t) } else { continue }
+        centre = centre.add(on)
+        normal = normal.add(l.normal)
+        count += 1.0
+        low = std.f32.min(low, on.y)
+    }
+    let held = c.mode == GROUNDED && support > (if c.s.clings { 1u32 } else { 0u32 })
+    if !c.s.clings && count > 0.0 {
+        centre = centre.scale(1.0 / count)
+        // Between the mean of the feet and the lowest one, so that a step up does not stretch the back leg.
+        let base = centre.y * 0.5 + std.f32.min(low, centre.y) * 0.5
+        if held || (c.mode == GROUNDED && swinging > 0) {
+            let bob = std.f32.sin(c.phase * 12.566371) * 0.012 * std.f32.min(std.f32.abs(speed), 2.0)
+            let goal = base + c.s.height * (1.0 - c.crouch * 0.34) + bob
+            let ay = clampf(110.0 * (goal - c.p.y) - 19.0 * c.v.y, -G, 32.0)
+            c.v.y += ay * dt
+            c.v.x += clampf((want - c.v.x) * 8.0, -c.s.accel, c.s.accel) * (if support > 0 { 1.0f32 } else { 0.3 }) * dt
+        } else {
+            c.v.y -= G * dt
+        }
+    } else if c.s.clings && held {
+        centre = centre.scale(1.0 / count)
+        let n = normal.normal()
+        c.up = c.up.lerp(n, 1.0 - std.f32.exp(-9.0 * dt)).normal()
+        let t2 = c.tangent()
+        let d = c.p.sub(centre).dot(c.up)
+        let an = clampf(120.0 * (c.s.height * (1.0 - c.crouch * 0.34) - d) - 20.0 * c.v.dot(c.up), -35.0, 35.0)
+        let at = clampf((want - c.v.dot(t2)) * 9.0, -c.s.accel, c.s.accel)
+        c.v = c.v.add(c.up.scale(an * dt)).add(t2.scale(at * dt))
+    } else {
+        c.v.y -= G * dt
+        if c.s.clings { c.up = c.up.lerp(v2(0.0, 1.0), 1.0 - std.f32.exp(-4.0 * dt)).normal() }
+    }
+    c.v = c.v.limit(16.0)
+    c.p = c.p.add(c.v.scale(dt))
+    if c.coil < 0.0 { c.crouch = std.f32.max(c.crouch - dt * 2.4, 0.0) }
+    // The back bends with pushes and speed, and comes home.
+    let tall = c.s.kind == TRAVELER
+    let home = if tall { clampf(c.v.x * c.face * 0.055, -0.1, 0.24) + c.crouch * 0.4 } else { -c.pitch() }
+    c.lean_v += ((home - c.lean) * 60.0 - c.lean_v * 9.0) * dt
+    c.lean = clampf(c.lean + c.lean_v * dt, -1.4, 1.4)
+
+    for i in 0..c.n {
+        if !c.legs[i].planted && c.mode == GROUNDED && c.legs[i].t < 1.0 { c.swing(w, i, dt, want) }
+    }
+    // No leg may be longer than it is: the body comes back to where the planted feet allow.
+    for _ in 0..4u32 {
+        for i in 0..c.n {
+            if !c.legs[i].planted { continue }
+            let span = (c.legs[i].upper + c.legs[i].lower) * 0.999
+            let d = c.ankle(i).sub(c.hip(i))
+            let l = d.length()
+            if l > span && c.mode == GROUNDED { c.p = c.p.add(d.scale(1.0 - span / l)) }
+        }
+    }
+    c.bump(mut w)
+
+    for i in 0..c.n {
+        if !c.legs[i].planted { continue }
+        let span = c.legs[i].upper + c.legs[i].lower
+        let reach = c.ankle(i).sub(c.hip(i)).length()
+        // Longer than the leg, or folded past what two segments can do.
+        let miss = std.f32.max(reach - span, std.f32.abs(c.legs[i].upper - c.legs[i].lower) + 0.001 - reach)
+        if miss > 0.002 {
+            // It cannot stay: it lets go instead of sliding.
+            c.legs[i].planted = false
+            c.legs[i].t = 1.0
+        } else {
+            c.slide = std.f32.max(c.slide, miss)
+            let n = c.legs[i].normal
+            let under = w.ray(c.legs[i].foot.add(n.scale(0.04)), n.neg(), 0.09)
+            if under.ok { c.tilt = std.f32.max(c.tilt, std.f32.abs(std.f32.atan2(n.cross(under.n), n.dot(under.n)))) }
+        }
+    }
+    // Legs that have nowhere to stand hang under the hip until they find a place.
+    for i in 0..c.n {
+        if c.legs[i].planted || c.mode != GROUNDED || c.legs[i].t < 1.0 { continue }
+        let l = c.legs[i]
+        if !c.lift_off(w, i, 0.18, want) {
+            let goal = c.hip(i).sub(c.up.scale((l.upper + l.lower) * 0.8))
+            c.legs[i].foot = l.foot.lerp(goal, 0.2)
+        }
+    }
+    c.weigh(mut w, dt)
+
+    let grounded: u32 = 0
+    for i in 0..c.n { if c.legs[i].planted || c.legs[i].t < 1.0 { grounded += 1 } }
+    if c.mode == GROUNDED {
+        c.loose = if grounded == 0 || (c.s.clings && support < 2) { c.loose + dt } else { 0.0 }
+        if c.loose > 0.12 {
+            c.mode = AIR
+            c.t = 0.0
+            for i in 0..c.n {
+                c.legs[i].planted = false
+                c.legs[i].t = 1.0
+            }
+        }
+    } else {
+        c.t += dt
+        if !c.s.clings && std.f32.abs(c.spring.x) > 0.2 && c.v.y > -3.0 && c.v.x * c.spring.x >= 0.0 && std.f32.abs(c.v.x) < std.f32.abs(c.spring.x) {
+            c.v.x += clampf(c.spring.x - c.v.x, -7.0 * dt, 7.0 * dt)
+        }
+        c.fly(w, dt)
+        let impact = -c.v.dot(c.up)
+        if c.t > 0.12 && impact > -0.5 && c.land(w) {
+            c.mode = GROUNDED
+            c.loose = 0.0
+            // Too hard or too fast to stay on the feet.
+            if impact > (if c.s.clings { 11.0f32 } else { 8.5 }) {
+                c.fall(mut w)
+            } else {
+                c.crouch = clampf(impact * 0.11, 0.0, 1.0)
+                c.v = v2(c.v.x * 0.8, c.v.y * 0.3)
+            }
+        }
+    }
+    // The balance point ran away from the feet, or the back bent too far.
+    if c.mode == GROUNDED && !c.s.clings && std.f32.abs(c.lean) > 1.15 { c.fall(mut w) }
+}

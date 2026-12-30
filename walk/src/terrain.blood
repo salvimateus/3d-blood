@@ -1,0 +1,303 @@
+/// The ground as one signed distance field: a canyon floor, boulders, steps, logs, walls and a cave roof. It is
+/// sampled into a grid once, so that the walkers and the mesh of the screen see the same surface.
+namespace walk
+
+pub const P_BOX: u32 = 1
+pub const P_STONE: u32 = 2
+pub const P_LOG: u32 = 3
+
+pub const GROUND_SAND: u32 = 0
+pub const GROUND_ROCK: u32 = 1
+pub const GROUND_WOOD: u32 = 2
+pub const GROUND_STONE: u32 = 3
+pub const GROUND_CLIFF: u32 = 4
+
+@derive(Copy)
+pub struct Prim {
+    kind: u32 = 1
+    p: V3 = V3 {}
+    half: V3 = V3 {}
+    q: Quat = Quat {}
+    round: f32 = 0.1
+    /// Height of the bumps of the surface.
+    rough: f32 = 0.0
+    material: u32 = 1
+}
+
+pub struct Terrain {
+    low: V3 = V3 {}
+    cell: f32 = 0.2
+    nx: u64 = 1
+    ny: u64 = 1
+    nz: u64 = 1
+    values: Vec<f32> = []
+    prims: Vec<Prim> = []
+    /// Seed of the floor. The canyon of the game has a gorge; a random ground has none.
+    seed: u32 = 0
+    canyon: bool = true
+}
+
+/// A number from 0 to 1 that is always the same for the same seed.
+@overflow(wrap)
+pub fn chance(seed: u64) -> f32 {
+    let x = seed * 6364136223846793005 + 1442695040888963407
+    let y = (x ^ (x >> 29)) * 2654435761
+    ((y >> 24) & 16777215).to_u32().to_f32() / 16777216.0
+}
+
+@overflow(wrap)
+fn lattice_value(i: i64, j: i64, k: i64) -> f32 {
+    chance(i.to_u64() * 73856093 + j.to_u64() * 19349663 + k.to_u64() * 83492791)
+}
+
+fn fade(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+
+/// Value noise from -1 to 1.
+pub fn noise(p: V3) -> f32 {
+    let ix = std.f32.floor(p.x)
+    let iy = std.f32.floor(p.y)
+    let iz = std.f32.floor(p.z)
+    let i = ix.to_i64()
+    let j = iy.to_i64()
+    let k = iz.to_i64()
+    let u = fade(p.x - ix)
+    let v = fade(p.y - iy)
+    let w = fade(p.z - iz)
+    let a = mix(mix(lattice_value(i, j, k), lattice_value(i + 1, j, k), u), mix(lattice_value(i, j + 1, k), lattice_value(i + 1, j + 1, k), u), v)
+    let b = mix(mix(lattice_value(i, j, k + 1), lattice_value(i + 1, j, k + 1), u), mix(lattice_value(i, j + 1, k + 1), lattice_value(i + 1, j + 1, k + 1), u), v)
+    mix(a, b, w) * 2.0 - 1.0
+}
+
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+pub fn smooth(a: f32, b: f32, x: f32) -> f32 { fade(clampf((x - a) / (b - a), 0.0, 1.0)) }
+
+/// Height of the floor under the props.
+pub fn Terrain.floor(t: Terrain, x: f32, z: f32) -> f32 {
+    let base = noise(v3(x * 0.33 + t.seed.to_f32() * 17.0, 0.0, z * 0.33)) * 0.22 + noise(v3(x * 1.3, 3.0, z * 1.3)) * 0.04
+    if !t.canyon { return base }
+    // The gorge under the bridge, and the bed of the stream after it.
+    let gorge = smooth(3.0, 4.0, x) * smooth(9.0, 8.0, x) * 2.2
+    let bed = smooth(9.0, 9.8, x) * smooth(13.4, 12.6, x) * 0.5
+    base * (1.0 - smooth(-15.0, -17.0, x) * 0.7) - gorge - bed
+}
+
+fn Prim.distance(s: Prim, p: V3) -> f32 {
+    let d = p.sub(s.p)
+    let l = s.q.conj().rotate(d)
+    let value: f32 = 0.0
+    if s.kind == P_BOX {
+        let q = v3(std.f32.abs(l.x) - s.half.x + s.round, std.f32.abs(l.y) - s.half.y + s.round, std.f32.abs(l.z) - s.half.z + s.round)
+        let out = v3(std.f32.max(q.x, 0.0), std.f32.max(q.y, 0.0), std.f32.max(q.z, 0.0)).length()
+        value = out + std.f32.min(std.f32.max(q.x, std.f32.max(q.y, q.z)), 0.0) - s.round
+    } else if s.kind == P_STONE {
+        value = rock(v3(l.x / s.half.x, l.y / s.half.y, l.z / s.half.z), (s.p.x * 137.0 + s.p.z * 311.0 + s.p.y * 71.0 + 5000.0).to_u64()) * std.f32.min(s.half.x, std.f32.min(s.half.y, s.half.z))
+        // Layers that stand out a little, one over the other.
+        let band = p.y * 8.0 + p.x * 0.7
+        value += (band - std.f32.floor(band) - 0.5) * 0.016
+    } else {
+        let along = clampf(l.x, -s.half.x, s.half.x)
+        value = l.sub(v3(along, 0.0, 0.0)).length() - s.half.y
+    }
+    if s.rough > 0.0 && value < s.rough * 3.0 {
+        value += noise(p.scale(2.3)) * s.rough + noise(p.scale(6.1)) * s.rough * 0.35
+    }
+    value
+}
+
+fn Prim.reach(s: Prim) -> f32 {
+    if s.kind == P_LOG { s.half.x + s.half.y } else if s.kind == P_STONE { s.half.length() * 1.25 } else { s.half.length() }
+}
+
+/// A broken stone of size one: the space inside a handful of flat faces.
+fn rock(p: V3, seed: u64) -> f32 {
+    let faces: [f32; 36] = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.1, 0.0, -1.0, 0.1, 0.0, 0.0, 0.1, 1.0, 0.0, 0.1, -1.0, 0.7, 0.6, 0.7, -0.7, 0.6, 0.7, 0.7, 0.6, -0.7, -0.7, 0.6, -0.7, 0.8, -0.2, 0.6, -0.6, -0.2, -0.8]
+    let worst: f32 = -10.0
+    for i in 0..12 {
+        let n = v3(faces[i * 3] + (chance(seed + i * 3) - 0.5) * 0.55, faces[i * 3 + 1] + (chance(seed + i * 3 + 1) - 0.5) * 0.4, faces[i * 3 + 2] + (chance(seed + i * 3 + 2) - 0.5) * 0.55).normal()
+        let d = p.dot(n) - (0.76 + chance(seed + i + 90) * 0.3)
+        worst = std.f32.max(worst, d)
+    }
+    worst
+}
+
+/// The exact field, and the material of the surface that is nearest.
+pub fn Terrain.exact(t: Terrain, p: V3) -> (f32, u32) {
+    let best = p.y - t.floor(p.x, p.z)
+    // A steep floor needs a shorter distance.
+    if t.canyon && p.x > 2.6 && p.x < 13.8 { best *= 0.45 }
+    let material: u32 = if t.canyon && p.x > 9.0 && p.x < 13.4 { GROUND_STONE } else { GROUND_SAND }
+    for i in 0..t.prims.len() {
+        let s = t.prims[i]
+        if p.sub(s.p).length() - s.reach() - s.rough * 2.0 > best { continue }
+        let d = s.distance(p)
+        if d < best {
+            best = d
+            material = s.material
+        }
+    }
+    (best, material)
+}
+
+/// Samples the field into the grid.
+pub fn Terrain.bake(mut t: Terrain, low: V3, high: V3, cell: f32) {
+    t.low = low
+    t.cell = cell
+    t.nx = ((high.x - low.x) / cell).to_u64() + 1
+    t.ny = ((high.y - low.y) / cell).to_u64() + 1
+    t.nz = ((high.z - low.z) / cell).to_u64() + 1
+    let total = t.nx * t.ny * t.nz
+    t.values = Vec.filled<f32>(total, 4.0)
+    // Floor first, then each prim only around itself.
+    let far: f32 = 1.2
+    for k in 0..t.nz {
+        for i in 0..t.nx {
+            let x = low.x + i.to_u32().to_f32() * cell
+            let z = low.z + k.to_u32().to_f32() * cell
+            let h = t.floor(x, z)
+            let steep: f32 = if t.canyon && x > 2.6 && x < 13.8 { 0.45 } else { 1.0 }
+            for j in 0..t.ny {
+                let y = low.y + j.to_u32().to_f32() * cell
+                t.values[i + t.nx * (j + t.ny * k)] = std.f32.min((y - h) * steep, far)
+            }
+        }
+    }
+    for n in 0..t.prims.len() {
+        let s = t.prims[n]
+        let r = s.reach() + s.rough * 2.0 + 0.7
+        let i0 = t.index_of(s.p.x - r - low.x, t.nx)
+        let i1 = t.index_of(s.p.x + r - low.x, t.nx)
+        let j0 = t.index_of(s.p.y - r - low.y, t.ny)
+        let j1 = t.index_of(s.p.y + r - low.y, t.ny)
+        let k0 = t.index_of(s.p.z - r - low.z, t.nz)
+        let k1 = t.index_of(s.p.z + r - low.z, t.nz)
+        for k in k0..k1 + 1 {
+            for j in j0..j1 + 1 {
+                for i in i0..i1 + 1 {
+                    let p = v3(low.x + i.to_u32().to_f32() * cell, low.y + j.to_u32().to_f32() * cell, low.z + k.to_u32().to_f32() * cell)
+                    let at = i + t.nx * (j + t.ny * k)
+                    let d = s.distance(p)
+                    if d < t.values[at] { t.values[at] = d }
+                }
+            }
+        }
+    }
+}
+
+fn Terrain.index_of(t: Terrain, offset: f32, limit: u64) -> u64 {
+    if offset <= 0.0 { return 0 }
+    std.num.min((offset / t.cell).to_u64(), limit - 1)
+}
+
+/// Distance to the static ground, from the grid.
+pub fn Terrain.sample(t: Terrain, p: V3) -> f32 {
+    let s = 1.0 / t.cell
+    let fx = clampf((p.x - t.low.x) * s, 0.0, (t.nx - 2).to_u32().to_f32() + 0.999)
+    let fy = clampf((p.y - t.low.y) * s, 0.0, (t.ny - 2).to_u32().to_f32() + 0.999)
+    let fz = clampf((p.z - t.low.z) * s, 0.0, (t.nz - 2).to_u32().to_f32() + 0.999)
+    let i = fx.to_u64()
+    let j = fy.to_u64()
+    let k = fz.to_u64()
+    let u = fx - i.to_u32().to_f32()
+    let v = fy - j.to_u32().to_f32()
+    let w = fz - k.to_u32().to_f32()
+    let base = i + t.nx * (j + t.ny * k)
+    let up = t.nx
+    let back = t.nx * t.ny
+    let a = mix(mix(t.values[base], t.values[base + 1], u), mix(t.values[base + up], t.values[base + up + 1], u), v)
+    let b = mix(mix(t.values[base + back], t.values[base + back + 1], u), mix(t.values[base + back + up], t.values[base + back + up + 1], u), v)
+    // Above the grid the ground only gets farther.
+    mix(a, b, w) + std.f32.max(p.y - (t.low.y + (t.ny - 1).to_u32().to_f32() * t.cell), 0.0)
+}
+
+pub fn Terrain.normal(t: Terrain, p: V3) -> V3 {
+    let e = t.cell * 0.6
+    v3(t.sample(p.add(v3(e, 0.0, 0.0))) - t.sample(p.sub(v3(e, 0.0, 0.0))),
+       t.sample(p.add(v3(0.0, e, 0.0))) - t.sample(p.sub(v3(0.0, e, 0.0))),
+       t.sample(p.add(v3(0.0, 0.0, e))) - t.sample(p.sub(v3(0.0, 0.0, e)))).normal()
+}
+
+fn stone(p: V3, half: V3, turn: f32, material: u32) -> Prim {
+    Prim { kind: P_STONE, p, half, q: quat_axis(v3(0.0, 1.0, 0.0), turn), rough: 0.05, material }
+}
+
+fn slab(p: V3, half: V3, round: f32, rough: f32, material: u32) -> Prim {
+    Prim { kind: P_BOX, p, half, round, rough, material }
+}
+
+fn log_prim(p: V3, length: f32, radius: f32, turn: f32, tilt: f32) -> Prim {
+    Prim { kind: P_LOG, p, half: v3(length * 0.5, radius, radius), q: quat_axis(v3(0.0, 1.0, 0.0), turn).mul(quat_axis(v3(0.0, 0.0, 1.0), tilt)), material: GROUND_WOOD }
+}
+
+/// The canyon of the game, from the camp at negative x to the cave at positive x.
+pub fn canyon() -> Terrain {
+    let t = Terrain {}
+    // The cliffs: tall behind, low in front so that the camera sees inside.
+    for i in 0..14 {
+        let x = -19.5 + i.to_u32().to_f32() * 3.0
+        let h = 2.6 + chance(i + 11) * 1.4
+        t.prims.push(Prim { kind: P_BOX, p: v3(x, h - 1.0, -8.4 - chance(i + 31) * 0.5), half: v3(1.8, h, 1.3), round: 0.45, rough: 0.14, material: GROUND_CLIFF })
+        t.prims.push(stone(v3(x + 1.2, -0.3, 8.3 + chance(i + 57) * 0.6), v3(1.5, 0.9 + chance(i + 71) * 0.5, 0.9), chance(i) * 3.0, GROUND_CLIFF))
+    }
+    // Boulders after the camp.
+    for i in 0..26 {
+        let a = chance(i + 101)
+        let b = chance(i + 202)
+        let c = chance(i + 303)
+        let x = -12.4 + (i % 9).to_u32().to_f32() * 0.72 + a * 0.5
+        let z = -5.0 + (i / 9).to_u32().to_f32() * 3.6 + b * 2.4
+        let r = 0.2 + c * c * 0.65
+        t.prims.push(stone(v3(x, r * 0.42, z), v3(r, r * (0.65 + a * 0.35), r * (0.8 + b * 0.4)), c * 6.0, GROUND_ROCK))
+    }
+    // Steps up to a terrace.
+    for i in 0..5 {
+        let n = i.to_u32().to_f32()
+        t.prims.push(slab(v3(-5.6 + n * 0.62, -0.2 + n * 0.14, 0.0), v3(0.34, 0.4 + n * 0.14, 4.6 - n * 0.1), 0.06, 0.012, GROUND_STONE))
+    }
+    t.prims.push(slab(v3(-1.2, 0.1, 0.0), v3(2.0, 0.78, 4.4), 0.12, 0.02, GROUND_ROCK))
+    // Fallen logs on the terrace.
+    t.prims.push(log_prim(v3(-1.8, 1.05, -0.6), 4.2, 0.24, 1.35, 0.02))
+    t.prims.push(log_prim(v3(-0.4, 1.1, 1.2), 3.4, 0.2, 1.9, 0.08))
+    t.prims.push(log_prim(v3(-1.0, 1.0, -3.0), 3.0, 0.17, 0.4, -0.04))
+    // The banks of the gorge, level with the ends of the bridge.
+    t.prims.push(slab(v3(1.9, 0.0, 0.0), v3(1.4, 0.85, 4.4), 0.18, 0.03, GROUND_ROCK))
+    t.prims.push(slab(v3(9.7, 0.0, 0.0), v3(0.8, 0.85, 2.0), 0.2, 0.03, GROUND_ROCK))
+    // Stepping stones in the stream and a way down to them.
+    for i in 0..5 {
+        let n = i.to_u32().to_f32()
+        t.prims.push(stone(v3(10.7 + n * 0.62, -0.28 + (if i == 0 { 0.34 } else { 0.0 }), -0.5 + chance(i + 400) * 1.0), v3(0.34, 0.3, 0.4), chance(i + 410) * 6.0, GROUND_STONE))
+    }
+    for i in 0..12 {
+        let r = 0.18 + chance(i + 500) * 0.25
+        t.prims.push(stone(v3(9.4 + chance(i + 520) * 4.0, -0.5, -5.5 + chance(i + 540) * 11.0), v3(r, r * 0.8, r), chance(i) * 6.0, GROUND_STONE))
+    }
+    // The cave at the end: a wall, a back wall and a roof for the climbers.
+    t.prims.push(slab(v3(19.9, 1.8, -0.6), v3(0.8, 3.4, 7.0), 0.35, 0.09, GROUND_CLIFF))
+    t.prims.push(slab(v3(17.6, 4.6, -4.4), v3(3.0, 0.45, 3.4), 0.3, 0.09, GROUND_CLIFF))
+    t.prims.push(slab(v3(17.6, 1.6, -7.4), v3(3.0, 3.0, 0.8), 0.3, 0.1, GROUND_CLIFF))
+    t.bake(v3(-21.0, -3.2, -10.2), v3(21.4, 7.4, 10.0), 0.145)
+    t
+}
+
+/// A rough field for the crossing test: boulders, steps and logs between x = 1 and x = 9.
+pub fn random_ground(seed: u32) -> Terrain {
+    let t = Terrain { seed, canyon: false }
+    let s = seed.to_u64() * 1009
+    for i in 0..22 {
+        let a = chance(s + i * 7 + 1)
+        let b = chance(s + i * 7 + 2)
+        let c = chance(s + i * 7 + 3)
+        let kind = chance(s + i * 7 + 4)
+        let at = v3(1.2 + a * 7.4, 0.0, -2.4 + b * 4.8)
+        if kind < 0.68 {
+            let r = 0.15 + c * c * 0.45
+            t.prims.push(stone(v3(at.x, r * 0.1, at.z), v3(r, r * 0.65, r), c * 6.0, GROUND_ROCK))
+        } else if kind < 0.86 {
+            t.prims.push(slab(v3(at.x, 0.0, at.z), v3(0.25 + c * 0.4, 0.1 + c * 0.16, 0.25 + a * 0.4), 0.04, 0.01, GROUND_STONE))
+        } else {
+            t.prims.push(log_prim(v3(at.x, 0.12, at.z), 1.4 + c * 1.6, 0.1 + c * 0.1, b * 3.0, 0.0))
+        }
+    }
+    t.bake(v3(-2.0, -1.2, -4.2), v3(12.0, 3.4, 4.2), 0.14)
+    t
+}

@@ -51,6 +51,34 @@ void main(){
     float crane=min(max(abs(p.x-13.6)-.07,p.y-7.4),max(abs(p.y-7.4)-.07,abs(p.x-12.6)-1.7));
     crane=min(crane,max(abs(p.x-11.2)-.02,abs(p.y-6.6)-.8));
     c=mix(c,vec3(.45,.29,.25),smoothstep(.02,0.,crane)*.8);
+  }else if(theme==4){
+    c=mix(vec3(.13,.16,.30),vec3(.015,.025,.07),uv.y);
+    c+=step(.9965,hash(floor(p*38.)))*vec3(.8,.85,1.)*smoothstep(.3,.7,uv.y);
+    float moon=length(p-vec2(15.0,8.0));c=mix(c,vec3(.93,.93,.84)*(.85+.2*fbm(p*9.)),smoothstep(.34,.31,moon));c+=vec3(.5,.6,.85)*exp(-moon*2.2)*.3;
+    float hill=1.1+fbm(vec2(p.x*.5,3.))*1.1;c=mix(c,vec3(.03,.05,.09),smoothstep(.03,-.03,p.y-hill));
+    float roof=p.x<6.?6.85+(p.x-2.15)*.338:p.x<9.9?8.15-(p.x-6.)*.244:p.x<12.3?7.2:7.2-(p.x-12.3)*.23;
+    float inside=step(2.3,p.x)*step(p.x,13.7)*step(.45,p.y)*step(p.y,roof);
+    if(inside>0.){
+      vec3 wall;float level=p.y<3.15?0.:p.y<5.7?1.:2.;
+      if(level==0.&&p.x<7.75){vec2 t=fract(p*3.2);wall=vec3(.42,.52,.50)*(.9+.12*step(.06,min(t.x,t.y)));}
+      else if(level==0.){wall=vec3(.55,.33,.24)*(.88+.16*step(.5,fract(p.x*3.4)));}
+      else if(level==1.&&p.x<8.6){wall=vec3(.34,.36,.55)+.10*step(length(fract(p*2.6)-.5),.14);}
+      else if(level==1.){wall=vec3(.30,.44,.31)*(.9+.12*step(.5,fract(p.x*5.)));}
+      else wall=vec3(.30,.22,.16)*(.75+.4*noise(vec2(p.x*9.,p.y*.7)));
+      wall*=.85+.25*fbm(p*2.);
+      float floorY=level==0.?.45:level==1.?3.15:5.7;
+      wall=mix(wall,wall*.6,smoothstep(.22,.17,p.y-floorY));
+      wall*=.72+.28*smoothstep(0.,.5,p.y-floorY);
+      vec2 frame=abs(p-vec2(9.6,2.15))-vec2(.42,.3);float picture=max(frame.x,frame.y);
+      wall=mix(wall,vec3(.62,.45,.2),smoothstep(.02,0.,abs(picture)-.035));
+      if(picture<0.)wall=mix(vec3(.3,.5,.62),vec3(.2,.34,.18),smoothstep(.05,-.05,p.y-2.1-.12*sin(p.x*7.)));
+      float clock=length(p-vec2(3.5,4.75));wall=mix(wall,vec3(.86,.83,.72),smoothstep(.26,.24,clock));wall=mix(wall,vec3(.2),smoothstep(.02,0.,max(abs(p.x-3.5)-.008,abs(p.y-4.83)-.08))*step(clock,.24));
+      c=wall*.85;
+    }
+    float chimney=max(abs(p.x-13.2)-.25,max(.45-p.y,p.y-7.9));c=mix(c,vec3(.24,.14,.12)*(.8+.3*step(.1,fract(p.y*6.))),smoothstep(.01,-.01,chimney));
+  }else if(theme==5){
+    c=mix(vec3(.20,.23,.26),vec3(.11,.13,.17),uv.y);
+    vec2 g=p*vec2(1.5,3.);g.x+=mod(floor(g.y),2.)*.5;vec2 b=fract(g);c*=.82+.24*hash(floor(g));c*=.7+.3*smoothstep(.02,.08,min(min(b.x,1.-b.x),min(b.y,1.-b.y)*.6));
   }else{
     c=vec3(.085,.115,.10);
     vec2 g=p*vec2(1.6,3.2);g.x+=mod(floor(g.y),2.)*.5;vec2 b=fract(g);float id=hash(floor(g));
@@ -193,23 +221,26 @@ void main(){
 const WATER_VS = `#version 300 es
 layout(location=0) in vec2 pos;layout(location=1) in vec4 info;
 uniform vec2 world;uniform float size,back,dt;uniform int mode;
-flat out vec3 value;
+flat out vec3 value;flat out float liquid;
 void main(){
   vec2 v=(info.xy*255.-128.)/8.;
   vec2 p=pos*world-v*back*dt;
   gl_Position=vec4(p/world*2.-1.,0,1);
   float dense=info.w*255./40.;
-  value=vec3(info.z,length(v),dense);
+  float code=info.z*255.;
+  value=code>197.?vec3(0,length(v),dense):vec3(info.z*1.3,length(v),dense);
+  liquid=code>197.?floor((code-200.)/7.+.5):0.;
   gl_PointSize=mode==0?size:size*(.32+.12*fract(float(gl_VertexID)*.618));
   if(mode==1&&dense>=1.3)gl_Position=vec4(2,2,2,1);
 }`;
 
 const WATER_FS = `#version 300 es
-precision highp float;precision highp int;flat in vec3 value;out vec4 color;uniform int mode;
+precision highp float;precision highp int;flat in vec3 value;flat in float liquid;out vec4 color;uniform int mode;
 void main(){
   vec2 q=gl_PointCoord*2.-1.;float r=dot(q,q);if(r>1.)discard;
-  if(mode==0){float w=(1.-r)*(1.-r);color=vec4(w,w*value.x,w*value.y,w);return;}
-  float a=smoothstep(1.,.4,r)*.85;color=vec4(mix(vec3(.55,.8,.95),vec3(1),value.x+smoothstep(.3,0.,length(q+vec2(.25,.3))))*a,a);
+  if(mode==0){float w=(1.-r)*(1.-r);color=vec4(w,w*value.x,w*value.y,w*liquid);return;}
+  float a=smoothstep(1.,.4,r)*.85;vec3 tone=liquid<.5?vec3(.55,.8,.95):liquid<1.5?vec3(.9,.6,.15):liquid<2.5?vec3(.7,.85,1.):liquid<3.5?vec3(.95,.88,.6):liquid<4.5?vec3(.97):liquid<5.5?vec3(.25,.55,.4):liquid<6.5?vec3(.8,.62,.35):vec3(.65,.5,.08);
+  color=vec4(mix(tone,vec3(1),(liquid<.5?value.x:0.)+.6*smoothstep(.3,0.,length(q+vec2(.25,.3))))*a,a);
 }`;
 
 // How much water lies above each pixel, at low resolution so that it stays smooth.
@@ -260,6 +291,11 @@ void main(){
   float foam=s.g/max(s.r,1e-3);
   float bubbles=noise(p*24.+wob*3.)*.6+noise(p*51.)*.4;
   col=mix(col,vec3(.93,.97,1.),smoothstep(.3,.95,foam*(.4+1.3*bubbles))*.85);
+  // Other liquids by their mean code: fuel, spirit, wax, foam, plastic, sand, oil.
+  float kind=s.a/max(s.r,1e-3);
+  if(kind>.4){vec4 look=kind<1.5?vec4(.86,.55,.10,.8):kind<2.5?vec4(.62,.78,.95,.55):kind<3.5?vec4(.93,.86,.62,.97):kind<4.5?vec4(.95,.96,.93,1):kind<5.5?vec4(.20,.45,.30,.97):kind<6.5?vec4(.76,.58,.32,1):vec4(.55,.40,.05,.92);
+    vec3 own=look.rgb*(.75+.35*(1.-depth)+.15*noise(p*31.));
+    col=mix(col,mix(behind,own,look.a),smoothstep(.4,.9,kind));}
   color=vec4(mix(base.rgb,col,water),1);
 }`;
 
@@ -348,6 +384,14 @@ function createRenderer(canvas, overlay) {
     water: compile(WATER_VS, WATER_FS), waterFull: compile(FULL, WATER_COMPOSITE), depth: compile(FULL, DEPTH),
     goo: compile(GOO_VS, GOO_FS), gooFull: compile(FULL, GOO_COMPOSITE),
   };
+  // A page with fire.js has pieces that burn and a gas to draw.
+  const burning = typeof FLAME_FS !== 'undefined';
+  if (burning) {
+    Object.assign(programs, {
+      piece: compile(CAPSULE_VS, PIECE_FS), emit: compile(FULL, EMIT_FS), blur: compile(FULL, BLUR_FS),
+      light: compile(FULL, LIGHT_FS), flame: compile(FULL, FLAME_FS), art: compile(ART_VS, ART_FS),
+    });
+  }
 
   const texture = (filter) => {
     const t = gl.createTexture();
@@ -404,6 +448,13 @@ function createRenderer(canvas, overlay) {
     return { vao, now, old };
   };
   const water = buffer([[0, 2, gl.UNSIGNED_SHORT, true, 8, 0], [1, 4, gl.UNSIGNED_BYTE, true, 8, 4]]);
+  const gasA = texture(gl.LINEAR);
+  const gasB = texture(gl.LINEAR);
+  const lit = target();
+  const glowA = target();
+  const glowB = target();
+  const glowC = target();
+  const glowD = target();
   const capsules = buffer([[0, 4, gl.FLOAT, false, 32, 0], [1, 4, gl.FLOAT, false, 32, 16]], true);
   const grains = pair(16);
   const goo = pair(16);
@@ -413,6 +464,88 @@ function createRenderer(canvas, overlay) {
   let meta = null;
   let theme = 0;
   let stale = true;
+  // Illustration of the parts that were there at the start: see art.js.
+  let painted = null;
+  const art = texture(gl.LINEAR);
+  const owner = texture(gl.NEAREST);
+  const figures = buffer([[0, 4, gl.FLOAT, false, 48, 0], [1, 4, gl.FLOAT, false, 48, 16], [2, 4, gl.FLOAT, false, 48, 32]], true);
+
+  function paint(parts, count) {
+    const scale = 120;
+    const sheet = document.createElement('canvas');
+    sheet.width = meta.width * scale;
+    sheet.height = meta.height * scale;
+    const g = sheet.getContext('2d');
+    g.setTransform(scale, 0, 0, -scale, 0, sheet.height);
+    paintHouse(g);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.bindTexture(gl.TEXTURE_2D, art);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sheet);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    // Each pixel goes to the nearest part.
+    const pixels = g.getImageData(0, 0, sheet.width, sheet.height).data;
+    const w = sheet.width / 2;
+    const h = sheet.height / 2;
+    const ids = new Uint8Array(w * h * 4);
+    const boxes = new Array(count);
+    const buckets = new Map();
+    for (let i = 0; i < count; i++) {
+      const [ax, ay, bx, by, r] = parts.subarray(i * 8, i * 8 + 5);
+      if (r <= 0) continue;
+      for (let cx = Math.floor((Math.min(ax, bx) - 0.45) * 2); cx <= Math.floor((Math.max(ax, bx) + 0.45) * 2); cx++) {
+        for (let cy = Math.floor((Math.min(ay, by) - 0.45) * 2); cy <= Math.floor((Math.max(ay, by) + 0.45) * 2); cy++) {
+          const key = cx * 100 + cy;
+          if (!buckets.has(key)) buckets.set(key, []);
+          buckets.get(key).push(i);
+        }
+      }
+    }
+    for (let y = 0; y < h; y++) {
+      const wy = (y + 0.5) / (scale / 2);
+      for (let x = 0; x < w; x++) {
+        if (pixels[((sheet.height - 1 - y * 2) * sheet.width + x * 2) * 4 + 3] < 8) continue;
+        const wx = (x + 0.5) / (scale / 2);
+        let best = 0.45;
+        let found = -1;
+        for (const i of buckets.get(Math.floor(wx * 2) * 100 + Math.floor(wy * 2)) ?? []) {
+          const o = i * 8;
+          const ax = parts[o];
+          const ay = parts[o + 1];
+          const dx = parts[o + 2] - ax;
+          const dy = parts[o + 3] - ay;
+          const l = dx * dx + dy * dy;
+          const t = l ? Math.max(0, Math.min(1, ((wx - ax) * dx + (wy - ay) * dy) / l)) : 0;
+          const d = Math.hypot(wx - ax - dx * t, wy - ay - dy * t) - parts[o + 4];
+          if (d < best) {
+            best = d;
+            found = i;
+          }
+        }
+        if (found < 0) continue;
+        const at = (y * w + x) * 4;
+        ids[at] = (found + 1) & 255;
+        ids[at + 1] = (found + 1) >> 8;
+        const b = (boxes[found] ??= [wx, wy, wx, wy, 0]);
+        b[0] = Math.min(b[0], wx);
+        b[1] = Math.min(b[1], wy);
+        b[2] = Math.max(b[2], wx);
+        b[3] = Math.max(b[3], wy);
+        b[4]++;
+      }
+    }
+    gl.bindTexture(gl.TEXTURE_2D, owner);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, ids);
+    const pad = 1 / (scale / 2);
+    painted = [];
+    for (let i = 0; i < count; i++) {
+      const b = boxes[i];
+      if (!b || b[4] < 12) continue;
+      const [ax, ay, bx, by] = parts.subarray(i * 8, i * 8 + 4);
+      painted[i] = { box: [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad], ax, ay, angle: Math.atan2(by - ay, bx - ax) };
+    }
+  }
 
   const use = (p, uniforms = {}) => {
     gl.useProgram(p.program);
@@ -420,7 +553,7 @@ function createRenderer(canvas, overlay) {
       const location = p.u[name];
       if (location === undefined) continue;
       if (Array.isArray(value)) gl.uniform2f(location, value[0], value[1]);
-      else if (Number.isInteger(value) && ['theme', 'mode', 'shadow', 'image', 'scene', 'splat', 'field', 'kinds', 'under', 'other'].includes(name)) gl.uniform1i(location, value);
+      else if (Number.isInteger(value) && ['theme', 'mode', 'shadow', 'image', 'scene', 'splat', 'field', 'kinds', 'under', 'other', 'fa', 'fb', 'near', 'far', 'art', 'owner'].includes(name)) gl.uniform1i(location, value);
       else gl.uniform1f(location, value);
     }
   };
@@ -450,12 +583,15 @@ function createRenderer(canvas, overlay) {
     size(middle, width, height, gl.RGBA8, gl.UNSIGNED_BYTE);
     size(splat, width >> 1, height >> 1, gl.RGBA16F, gl.HALF_FLOAT);
     size(under, width >> 3, height >> 3, gl.RGBA8, gl.UNSIGNED_BYTE);
+    size(lit, width, height, gl.RGBA8, gl.UNSIGNED_BYTE);
+    for (const t of [glowA, glowB, glowC, glowD]) size(t, width >> 3, height >> 3, gl.RGBA16F, gl.HALF_FLOAT);
     stale = true;
   }
 
   return {
     resize,
     setup(m, look) {
+      painted = null;
       meta = m;
       theme = look;
       stale = true;
@@ -469,6 +605,12 @@ function createRenderer(canvas, overlay) {
     },
     // New state from the physics: upload once, draw many times.
     state(now, before) {
+      if (now.gasA) {
+        for (const [t, data] of [[gasA, now.gasA], [gasB, now.gasB]]) {
+          gl.bindTexture(gl.TEXTURE_2D, t);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, meta.gridW, meta.gridH, 0, gl.RGBA, gl.FLOAT, data);
+        }
+      }
       upload(water, now.water);
       const same = before && before.grainCount === now.grainCount;
       upload({ vbo: grains.now }, now.grains);
@@ -517,9 +659,34 @@ function createRenderer(canvas, overlay) {
         partData[o + 6] = now.parts[o + 6];
         partData[o + 7] = now.parts[o + 7];
       }
+      // Painted parts are drawn from the illustration, the others as their material.
+      let drawn = 0;
+      let figureData = null;
+      if (burning && theme === 4 && typeof paintHouse !== 'undefined') {
+        if (!painted) paint(now.parts, count);
+        figureData = new Float32Array(count * 12);
+        for (let i = 0; i < count; i++) {
+          const rest = painted[i];
+          const o = i * 8;
+          if (!rest || partData[o + 4] <= 0) continue;
+          const turn = Math.atan2(partData[o + 3] - partData[o + 1], partData[o + 2] - partData[o]) - rest.angle;
+          figureData.set([...rest.box, rest.ax, rest.ay, partData[o], partData[o + 1], turn, i + 1, partData[o + 6], partData[o + 7]], drawn * 12);
+          drawn++;
+          partData[o + 4] = 0;
+        }
+        upload(figures, figureData.subarray(0, drawn * 12));
+      }
+      const drawArt = (shadow) => {
+        if (!drawn) return;
+        bind(9, art);
+        bind(10, owner);
+        use(programs.art, { world, art: 9, owner: 10, shadow: shadow ? 1 : 0, offset: shadow ? [0.11, -0.14] : [0, 0] });
+        gl.bindVertexArray(figures.vao);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, drawn);
+      };
       upload(capsules, partData);
       const drawParts = (shadow) => {
-        use(programs.capsule, { world, shadow: shadow ? 1 : 0, offset: shadow ? [0.11, -0.14] : [0, 0], grow: shadow ? 0.03 : 0 });
+        use(burning ? programs.piece : programs.capsule, { world, shadow: shadow ? 1 : 0, offset: shadow ? [0.11, -0.14] : [0, 0], grow: shadow ? 0.03 : 0 });
         gl.bindVertexArray(capsules.vao);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
       };
@@ -529,11 +696,40 @@ function createRenderer(canvas, overlay) {
         gl.bindVertexArray(grains.vao);
         gl.drawArrays(gl.POINTS, 0, source.grainCount);
       };
+      drawArt(true);
       drawParts(true);
       drawGrains(false, now);
+      drawArt(false);
       drawParts(false);
 
       let last = scene;
+      if (burning) {
+        const pass = (to, program, uniforms) => {
+          full(to);
+          blend(null);
+          use(program, uniforms);
+          triangle();
+        };
+        bind(5, gasA);
+        bind(6, gasB);
+        pass(glowA, programs.emit, { fa: 5, cells });
+        pass(glowB, programs.copy, { image: 0, other: 0, angle: 0, aspect: 1 });
+        bind(7, glowA.tex);
+        pass(glowB, programs.blur, { image: 7, step_: [2 / glowA.w, 0] });
+        bind(7, glowB.tex);
+        pass(glowC, programs.blur, { image: 7, step_: [0, 2 / glowA.h] });
+        bind(7, glowC.tex);
+        pass(glowB, programs.blur, { image: 7, step_: [7 / glowA.w, 0] });
+        bind(7, glowB.tex);
+        pass(glowD, programs.blur, { image: 7, step_: [0, 7 / glowA.h] });
+        bind(0, scene.tex);
+        bind(7, glowC.tex);
+        bind(8, glowD.tex);
+        const strength = Math.min(1.1, Math.sqrt(now.hud[17]) * 0.75);
+        pass(lit, programs.light, { scene: 0, near: 7, far: 8, fb: 6, cells, world, source: [now.hud[22], now.hud[23]], strength, time, lamp: theme === 5 ? 1 : 0 });
+        last = lit;
+      }
+      const under0 = last;
       if (now.waterCount) {
         full(splat);
         gl.clearColor(0, 0, 0, 0);
@@ -552,7 +748,7 @@ function createRenderer(canvas, overlay) {
         bind(4, under.tex);
         full(middle);
         blend(null);
-        bind(0, scene.tex);
+        bind(0, under0.tex);
         bind(3, splat.tex);
         use(programs.waterFull, { scene: 0, splat: 3, field: 1, under: 4, world, cells, h: meta.h, texel: [1 / splat.w, 1 / splat.h], time, level: 0.62, theme });
         triangle();
@@ -562,7 +758,16 @@ function createRenderer(canvas, overlay) {
         gl.drawArrays(gl.POINTS, 0, now.waterCount);
         last = middle;
       }
-      if (now.gooCount) {
+      if (burning) {
+        full(null);
+        blend(null);
+        bind(0, last.tex);
+        bind(5, gasA);
+        bind(6, gasB);
+        bind(7, glowC.tex);
+        use(programs.flame, { scene: 0, fa: 5, fb: 6, near: 7, cells, world, time, tint: now.hud[34], tintAt: [now.hud[32], now.hud[33]] });
+        triangle();
+      } else if (now.gooCount) {
         full(splat);
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);

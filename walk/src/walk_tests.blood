@@ -1,0 +1,96 @@
+namespace walk
+
+struct Trial {
+    slide: f32 = 0.0
+    sink: f32 = 0.0
+    reached: bool = false
+    falls: u32 = 0
+    finite: bool = true
+}
+
+/// Walks a body forward on a ground and measures its feet.
+fn cross(ground: Ground, kind: u32, speed: f32, goal: f32, steps: u32) -> Trial {
+    let s = species(kind)
+    let w = Walker.new(ground, kind, v3(-0.4, 0.0, 0.0), v3(1.0, 0.0, 0.0), s.pairs, 1.0)
+    let out = Trial {}
+    let before: Vec<V3> = []
+    let held: Vec<bool> = []
+    for i in 0..w.legs.len() {
+        before.push(w.legs[i].foot)
+        held.push(false)
+    }
+    for _ in 0..steps {
+        let wish = v3(1.0, 0.0, clampf(-w.p.z * 0.4, -0.5, 0.5)).normal().scale(speed)
+        w.step(ground, wish)
+        if !std.f32.is_finite(w.p.x + w.p.y + w.p.z + w.v.x + w.v.y + w.up.y) {
+            out.finite = false
+            break
+        }
+        for i in 0..w.legs.len() {
+            let walking: bool = w.mode == WALKING
+            let toe = w.joints[J_LEG + i * LEG_JOINTS + 4]
+            let planted = walking && w.legs[i].planted
+            if walking {
+                out.sink = std.f32.max(out.sink, -ground.distance(toe))
+            }
+            if planted && held[i] { out.slide = std.f32.max(out.slide, toe.sub(before[i]).length()) }
+            before[i] = toe
+            held[i] = planted
+        }
+        if w.p.x >= goal {
+            out.reached = true
+            break
+        }
+    }
+    out.falls = w.falls
+    out
+}
+
+test "a planted foot neither slides nor sinks, and every body crosses rough fields" {
+    let reached: [u32; 5] = [0; 5]
+    let fell: [u32; 5] = [0; 5]
+    let slide: [f32; 5] = [0.0; 5]
+    let sink: [f32; 5] = [0.0; 5]
+    for seed in 0..100 {
+        let ground = Ground { terrain: random_ground(seed.to_u32() + 1) }
+        for kind in 0..5 {
+            let k = kind.to_u32()
+            let t = cross(ground, k, species(k).walk, 9.2, 1500)
+            assert(t.finite)
+            if t.reached { reached[kind] += 1 }
+            fell[kind] += t.falls
+            slide[kind] = std.f32.max(slide[kind], t.slide)
+            sink[kind] = std.f32.max(sink[kind], t.sink)
+        }
+    }
+    for kind in 0..5 {
+        let _ = dbg("body $kind crossed ${reached[kind]} of 100, falls ${fell[kind]}, slide mm ${slide[kind] * 1000.0}, sink mm ${sink[kind] * 1000.0}")
+    }
+    for kind in 0..5 {
+        assert(slide[kind] < 0.005)
+        assert(sink[kind] <= 0.01)
+        assert(reached[kind] >= 90)
+    }
+}
+
+test "a pushed body steps to recover, a hard blow drops it and it gets up" {
+    let ground = Ground { terrain: random_ground(3) }
+    for kind in 0..5 {
+        let k = kind.to_u32()
+        let w = Walker.new(ground, k, v3(-0.8, 0.0, 0.0), v3(1.0, 0.0, 0.0), species(k).pairs, 1.0)
+        for _ in 0..30 { w.step(ground, V3 {}) }
+        let mass = w.spec.mass
+        w.push(v3(0.0, 0.0, mass * 0.7), w.p.add(v3(0.0, 0.1, 0.0)))
+        assert(w.mode == WALKING)
+        for _ in 0..180 { w.step(ground, V3 {}) }
+        assert(w.mode == WALKING)
+        assert(w.v.length() < 0.25)
+        w.push(v3(mass * 0.5, mass * 0.2, mass * 6.5), w.p.add(v3(0.0, 0.2, 0.0)))
+        assert(w.mode == FALLEN)
+        for _ in 0..420 {
+            w.step(ground, V3 {})
+            assert(std.f32.is_finite(w.p.x + w.p.y + w.p.z))
+        }
+        assert(w.mode == WALKING)
+    }
+}

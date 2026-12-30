@@ -1,0 +1,1016 @@
+/// A night house (or a laboratory) that burns by the values of its materials, and the means to
+/// stop the fire.
+///
+/// Every body is a piece with a heat, a water content, a mass and a material. After Pirk et al.
+/// (2017): heat from the air, slower while wet; water boils off first; above the pyrolysis point
+/// the mass leaves as fuel, fastest when hot; the char that stays insulates; the air is heated in
+/// proportion to the mass lost.
+///
+/// Piece variables, from 100, eight each: temperature, water, mass share, material, group, size,
+/// temperature of the last step, part of the house.
+namespace fx
+
+const FIRST: u64 = 100
+const STRIDE: u64 = 8
+const MOST: u64 = 1100
+/// Fuel that a piece gives to the air around it, for one unit of its fuel value and mass share.
+const RELEASE: f32 = 20.0
+
+fn World.get(w: World, b: u64, k: u64) -> f32 { w.vars[FIRST + b * STRIDE + k] }
+fn World.put(mut w: World, b: u64, k: u64, v: f32) { w.vars[FIRST + b * STRIDE + k] = v }
+
+/// Gives the body just built its piece state.
+fn World.piece(mut w: World, mat: u32, group: u32, house: bool) {
+    w.finish()
+    let b = w.bodies.len() - 1
+    let m = matter(mat)
+    let size = 0.0f32
+    for p in w.bodies[b].first..w.bodies[b].first + w.bodies[b].count {
+        let part = w.parts[p]
+        size += length(part.lbx - part.lax, part.lby - part.lay) + part.r * 2.0
+    }
+    w.put(b, 0, AMBIENT)
+    w.put(b, 1, m.water)
+    w.put(b, 2, 1.0)
+    w.put(b, 3, mat.to_f32())
+    w.put(b, 4, group.to_f32())
+    w.put(b, 5, size)
+    w.put(b, 6, AMBIENT)
+    w.put(b, 7, if house { 1.0 } else { 0.0 })
+    w.bodies[b].tag = mat.to_f32()
+    w.bodies[b].friction = 0.7
+}
+
+/// One piece along a segment, about its middle.
+fn World.rod(mut w: World, x0: f32, y0: f32, x1: f32, y1: f32, r: f32, mat: u32, group: u32, house: bool, mode: u32) {
+    if w.bodies.len() >= MOST { return }
+    let cx = (x0 + x1) * 0.5
+    let cy = (y0 + y1) * 0.5
+    let _ = w.add_body(mat, mode, cx, cy, matter(mat).density)
+    w.capsule(x0 - cx, y0 - cy, x1 - cx, y1 - cy, r, mat)
+    w.piece(mat, group, house)
+}
+
+/// A structure: a line cut into pieces that hold each other.
+fn World.build(mut w: World, x0: f32, y0: f32, x1: f32, y1: f32, r: f32, mat: u32, group: u32) {
+    let l = length(x1 - x0, y1 - y0)
+    let n = (l / 0.34).to_u64() + 1
+    for k in 0..n {
+        let a = k.to_f32() / n.to_f32()
+        let b = (k + 1).to_f32() / n.to_f32()
+        w.rod(x0 + (x1 - x0) * a, y0 + (y1 - y0) * a, x0 + (x1 - x0) * b, y0 + (y1 - y0) * b, r, mat, group, true, KINEMATIC)
+    }
+}
+
+/// Things of each material that fall where they are put.
+fn World.place_item(mut w: World, item: u32, x: f32, y: f32) {
+    if w.bodies.len() + 10 >= MOST { return }
+    if item == STRAW {
+        for k in 0u32..9 {
+            let a = (w.rand() - 0.5) * 1.4
+            let ox = (w.rand() - 0.5) * 0.4
+            let oy = (k / 3).to_f32() * 0.07
+            w.rod(x + ox - 0.15, y + oy - a * 0.1, x + ox + 0.15, y + oy + a * 0.1, 0.022, STRAW, 0, false, DYNAMIC)
+        }
+    } else if item == COTTON {
+        for k in 0u32..6 {
+            let ox = (k % 3).to_f32() * 0.16 - 0.16
+            let oy = (k / 3).to_f32() * 0.15
+            w.rod(x + ox - 0.01, y + oy, x + ox + 0.01, y + oy, 0.085, COTTON, 0, false, DYNAMIC)
+        }
+    } else if item == PAPER {
+        for k in 0u32..6 { w.rod(x - 0.2, y + k.to_f32() * 0.045, x + 0.2, y + k.to_f32() * 0.045, 0.02, PAPER, 0, false, DYNAMIC) }
+    } else if item == HARDWOOD || item == WETWOOD {
+        w.rod(x - 0.42, y, x + 0.42, y, 0.09, item, 0, false, DYNAMIC)
+    } else if item == CHARCOAL {
+        for k in 0u32..7 {
+            let ox = (k % 4).to_f32() * 0.14 - 0.21
+            let oy = (k / 4).to_f32() * 0.13
+            w.rod(x + ox - 0.02, y + oy, x + ox + 0.02, y + oy, 0.065, CHARCOAL, 0, false, DYNAMIC)
+        }
+    } else if item == TIRE {
+        let _ = w.add_body(TIRE, DYNAMIC, x, y, 0.7)
+        for k in 0u32..10 {
+            let a = k.to_f32() * 0.6283
+            let b = a + 0.6283
+            w.capsule(std.f32.cos(a) * 0.3, std.f32.sin(a) * 0.3, std.f32.cos(b) * 0.3, std.f32.sin(b) * 0.3, 0.085, TIRE)
+        }
+        w.piece(TIRE, 0, false)
+    } else if item == WAX {
+        w.rod(x, y - 0.22, x, y + 0.14, 0.055, WAX, 0, false, DYNAMIC)
+        w.rod(x, y + 0.2, x, y + 0.26, 0.014, WICK, 0, false, DYNAMIC)
+    } else if item == PLASTIC {
+        let _ = w.add_body(PLASTIC, DYNAMIC, x, y, 0.5)
+        w.capsule(-0.2, -0.15, 0.2, -0.15, 0.04, PLASTIC)
+        w.capsule(-0.2, -0.15, -0.24, 0.18, 0.04, PLASTIC)
+        w.capsule(0.2, -0.15, 0.24, 0.18, 0.04, PLASTIC)
+        w.piece(PLASTIC, 0, false)
+    } else if item == ROPE {
+        // A rope from a hook, with a stone on its end.
+        for k in 0u32..5 {
+            let top = y + 0.9 - k.to_f32() * 0.22
+            w.rod(x, top, x, top - 0.22, 0.03, ROPE, if k == 0 { 99 } else { 0 }, false, KINEMATIC)
+        }
+        w.rod(x - 0.14, y - 0.32, x + 0.14, y - 0.32, 0.12, ROCKY, 0, false, KINEMATIC)
+    } else if item == ROCKY {
+        w.rod(x - 0.1, y, x + 0.1, y, 0.16, ROCKY, 0, false, DYNAMIC)
+    } else if item == BRICK {
+        w.rod(x - 0.18, y, x + 0.18, y, 0.075, BRICK, 0, false, DYNAMIC)
+    } else if item == PANE {
+        w.rod(x, y - 0.35, x, y + 0.35, 0.03, PANE, 0, false, DYNAMIC)
+    } else if item == STEELBAR || item == COPPER {
+        w.rod(x - 0.6, y, x + 0.6, y, 0.045, item, 0, false, DYNAMIC)
+    } else if item == SALTS {
+        for k in 0u32..5 {
+            let ox = (k % 3).to_f32() * 0.1 - 0.1
+            let oy = (k / 3).to_f32() * 0.08
+            w.rod(x + ox - 0.01, y + oy, x + ox + 0.01, y + oy, 0.045, SALTS, 0, false, DYNAMIC)
+        }
+    } else if item == ICE {
+        let _ = w.add_body(ICE, DYNAMIC, x, y, 0.92)
+        w.capsule(-0.14, -0.09, 0.14, -0.09, 0.09, ICE)
+        w.capsule(-0.14, 0.06, 0.14, 0.06, 0.09, ICE)
+        w.piece(ICE, 0, false)
+    } else if item == PROPANE {
+        w.rod(x, y - 0.2, x, y + 0.2, 0.16, PROPANE, 0, false, DYNAMIC)
+    } else if item == POWDER {
+        w.rod(x - 0.06, y, x + 0.06, y, 0.022, POWDER, 0, false, DYNAMIC)
+    } else if item == ROCKET {
+        w.rod(x, y - 0.18, x, y + 0.18, 0.05, ROCKET, 0, false, DYNAMIC)
+    }
+}
+
+/// An open box of steel that holds a liquid.
+fn World.basin(mut w: World, x0: f32, y0: f32, x1: f32, y1: f32, r: f32, group: u32) {
+    w.build(x0, y0, x1, y0, r, STEELBAR, group)
+    w.build(x0, y0, x0, y1, r, STEELBAR, group)
+    w.build(x1, y0, x1, y1, r, STEELBAR, group)
+}
+
+fn World.pool(mut w: World, x0: f32, y0: f32, x1: f32, y1: f32, species: f32) {
+    let from = w.water.n
+    w.fill(x0, y0, x1, y1)
+    for p in from..w.water.n { w.water.species[p] = species }
+    w.vars[14] += (w.water.n - from).to_f32()
+}
+
+/// Three floors of timber with a kitchen, a living room, a bedroom, a study and an attic.
+fn World.house(mut w: World) {
+    w.block(0.0, 0.0, 16.0, 0.45, SOIL)
+    // Stone footing of the fireplace and its chimney.
+    w.block(12.95, 0.45, 13.45, 1.75, STONE)
+    // Outer walls, with a window on each floor and the front door.
+    w.build(2.3, 0.5, 2.3, 0.62, 0.085, TIMBER, 0)
+    w.build(2.3, 0.62, 2.3, 2.55, 0.06, PANEL, 1)
+    w.build(2.3, 2.6, 2.3, 4.0, 0.085, TIMBER, 0)
+    w.build(2.3, 4.05, 2.3, 4.95, 0.035, PANE, 2)
+    w.build(2.3, 5.0, 2.3, 6.85, 0.085, TIMBER, 0)
+    w.build(13.7, 0.5, 13.7, 1.6, 0.085, TIMBER, 0)
+    w.build(13.7, 1.65, 13.7, 2.6, 0.035, PANE, 3)
+    w.build(13.7, 2.65, 13.7, 4.0, 0.085, TIMBER, 0)
+    w.build(13.7, 4.05, 13.7, 4.95, 0.035, PANE, 4)
+    w.build(13.7, 5.0, 13.7, 6.85, 0.085, TIMBER, 0)
+    // Floors, with a stair well in each.
+    w.build(2.38, 3.15, 6.9, 3.15, 0.08, TIMBER, 0)
+    w.build(7.75, 3.15, 13.62, 3.15, 0.08, TIMBER, 0)
+    w.build(2.38, 5.7, 8.6, 5.7, 0.08, TIMBER, 0)
+    w.build(9.5, 5.7, 13.62, 5.7, 0.08, TIMBER, 0)
+    // Inner walls and their doors.
+    w.build(7.75, 0.5, 7.75, 2.3, 0.05, PANEL, 5)
+    w.build(7.75, 2.35, 7.75, 3.1, 0.07, TIMBER, 0)
+    w.build(8.6, 3.25, 8.6, 5.0, 0.05, PANEL, 6)
+    w.build(8.6, 5.05, 8.6, 5.65, 0.07, TIMBER, 0)
+    // The roof.
+    w.build(2.15, 6.85, 6.0, 8.15, 0.07, TIMBER, 0)
+    w.build(6.0, 8.15, 9.9, 7.2, 0.07, TIMBER, 0)
+    w.build(9.9, 7.2, 12.3, 7.2, 0.07, TIMBER, 0)
+    w.build(12.3, 7.2, 13.85, 6.85, 0.07, TIMBER, 0)
+    w.build(11.1, 5.75, 11.1, 7.15, 0.07, TIMBER, 0)
+
+    // The water tank on the roof.
+    w.basin(10.0, 7.32, 12.1, 8.35, 0.055, 0)
+    w.pool(10.08, 7.4, 12.02, 8.25, WATER)
+
+    // Kitchen: counter, stove, a pan of oil, shelves.
+    w.build(2.7, 1.25, 4.5, 1.25, 0.07, HARDWOOD, 0)
+    w.build(2.8, 0.55, 2.8, 1.2, 0.055, HARDWOOD, 0)
+    w.build(4.4, 0.55, 4.4, 1.2, 0.055, HARDWOOD, 0)
+    w.build(4.9, 0.55, 4.9, 1.2, 0.09, STEELBAR, 0)
+    w.build(5.8, 0.55, 5.8, 1.2, 0.09, STEELBAR, 0)
+    w.build(4.9, 1.25, 5.8, 1.25, 0.06, STEELBAR, 0)
+    w.basin(5.0, 1.38, 5.7, 1.68, 0.055, 0)
+    w.pool(5.08, 1.45, 5.62, 1.6, COOKOIL)
+    w.build(2.7, 2.3, 4.6, 2.3, 0.045, HARDWOOD, 0)
+    w.build(2.45, 2.3, 2.75, 2.3, 0.05, HARDWOOD, 0)
+    w.build(5.0, 2.45, 6.2, 2.45, 0.02, CLOTH, 0)
+    w.build(5.0, 2.45, 5.0, 3.1, 0.015, ROPE, 0)
+    w.build(6.2, 2.45, 6.2, 3.1, 0.015, ROPE, 0)
+
+    // Living room: table with a candle, sofa, curtain, fireplace.
+    w.build(8.6, 1.25, 10.0, 1.25, 0.06, HARDWOOD, 0)
+    w.build(8.75, 0.55, 8.75, 1.2, 0.045, HARDWOOD, 0)
+    w.build(9.85, 0.55, 9.85, 1.2, 0.045, HARDWOOD, 0)
+    w.rod(9.3, 1.36, 9.3, 1.62, 0.045, WAX, 0, false, DYNAMIC)
+    w.rod(9.3, 1.68, 9.3, 1.73, 0.013, WICK, 0, false, DYNAMIC)
+    w.build(10.5, 0.62, 12.0, 0.62, 0.15, CLOTH, 0)
+    w.build(10.5, 0.8, 10.5, 1.5, 0.12, CLOTH, 0)
+    w.build(12.05, 0.8, 12.05, 1.15, 0.11, CLOTH, 0)
+    w.build(13.5, 0.95, 13.5, 2.85, 0.03, CLOTH, 0)
+    w.build(13.0, 1.82, 13.55, 1.82, 0.05, HARDWOOD, 0)
+    w.rod(12.3, 0.55, 12.85, 0.55, 0.08, HARDWOOD, 0, false, DYNAMIC)
+    w.rod(12.35, 0.75, 12.8, 0.78, 0.07, HARDWOOD, 0, false, DYNAMIC)
+
+    // Bedroom: bed, wardrobe, curtain.
+    w.build(2.8, 3.55, 5.0, 3.55, 0.09, HARDWOOD, 0)
+    w.build(2.9, 3.75, 4.9, 3.75, 0.1, COTTON, 0)
+    w.build(2.85, 3.6, 2.85, 4.4, 0.06, HARDWOOD, 0)
+    w.build(5.6, 3.25, 5.6, 4.9, 0.05, HARDWOOD, 0)
+    w.build(6.5, 3.25, 6.5, 4.9, 0.05, HARDWOOD, 0)
+    w.build(5.6, 4.9, 6.5, 4.9, 0.05, HARDWOOD, 0)
+    w.build(2.48, 3.65, 2.48, 5.1, 0.025, CLOTH, 0)
+    // Curtain rods into the walls, and the legs of the bed.
+    w.build(2.34, 5.1, 2.62, 5.1, 0.04, HARDWOOD, 0)
+    w.build(13.3, 5.1, 13.66, 5.1, 0.04, HARDWOOD, 0)
+    w.build(13.3, 2.85, 13.66, 2.85, 0.04, HARDWOOD, 0)
+    w.build(2.85, 3.23, 2.85, 3.5, 0.06, HARDWOOD, 0)
+    w.build(4.95, 3.23, 4.95, 3.5, 0.06, HARDWOOD, 0)
+    // Study: desk, books, shelves and a lamp on a rope.
+    w.build(9.0, 4.0, 10.4, 4.0, 0.06, HARDWOOD, 0)
+    w.build(9.1, 3.25, 9.1, 3.95, 0.045, HARDWOOD, 0)
+    w.build(10.3, 3.25, 10.3, 3.95, 0.045, HARDWOOD, 0)
+    w.build(11.2, 3.25, 11.2, 5.0, 0.045, HARDWOOD, 0)
+    w.build(12.9, 3.25, 12.9, 5.0, 0.045, HARDWOOD, 0)
+    for shelf in 0u32..3 {
+        let y = 3.75 + shelf.to_f32() * 0.55
+        w.build(11.2, y, 12.9, y, 0.035, HARDWOOD, 0)
+        for k in 0u32..6 {
+            let x = 11.35 + k.to_f32() * 0.25 + w.rand() * 0.04
+            w.rod(x, y + 0.08, x, y + 0.3 + w.rand() * 0.08, 0.04, PAPER, 0, true, KINEMATIC)
+        }
+    }
+    w.build(13.5, 3.7, 13.5, 5.1, 0.025, CLOTH, 0)
+    // Attic: crates, a coal heap, straw and rags.
+    for k in 0u32..3 {
+        let x = 3.2 + k.to_f32() * 0.8
+        w.build(x, 5.85, x + 0.55, 5.85, 0.06, PANEL, 0)
+        w.build(x, 5.9, x, 6.4, 0.05, PANEL, 0)
+        w.build(x + 0.55, 5.9, x + 0.55, 6.4, 0.05, PANEL, 0)
+        w.build(x, 6.45, x + 0.55, 6.45, 0.05, PANEL, 0)
+    }
+    w.place_item(STRAW, 7.0, 5.9)
+    w.place_item(CHARCOAL, 12.4, 5.9)
+}
+
+/// Shelves with one of each material, and a flat table for tests.
+fn World.laboratory(mut w: World) {
+    w.block(0.0, 0.0, 16.0, 0.5, STONE)
+    w.block(0.0, 0.0, 0.35, 9.0, STONE)
+    w.block(15.65, 0.0, 16.0, 9.0, STONE)
+    for shelf in 0u32..3 {
+        w.block(0.35, 4.3 + shelf.to_f32() * 1.4, 7.6, 4.42 + shelf.to_f32() * 1.4, STONE)
+        w.block(8.4, 4.3 + shelf.to_f32() * 1.4, 15.65, 4.42 + shelf.to_f32() * 1.4, STONE)
+    }
+    w.block(3.5, 1.55, 12.5, 1.75, STONE)
+    // Low rims keep poured liquids on the table.
+    w.block(3.5, 1.75, 3.65, 1.92, STONE)
+    w.block(12.35, 1.75, 12.5, 1.92, STONE)
+    let samples: [u32; 18] = [STRAW, COTTON, PAPER, HARDWOOD, WETWOOD, CHARCOAL, TIRE, WAX, PLASTIC, ROCKY, BRICK, PANE, SALTS, ICE, PROPANE, ROCKET, COPPER, STEELBAR]
+    for k in 0u64..18 {
+        let col = (k % 6).to_f32()
+        let row = (k / 6).to_f32()
+        let x = if k % 6 < 3 { 1.5 + col * 2.2 } else { 9.4 + (col - 3.0) * 2.2 }
+        w.place_item(samples[k], x, 4.8 + row * 1.4)
+    }
+}
+
+pub fn game_new(level: u32) -> World {
+    let w = World.new(16.0, 9.0, 0.064, 40000, 0, 0)
+    w.ignitable()
+    w.random = 41117
+    w.vars[0] = level.to_f32()
+    if level == 1 { w.laboratory() } else { w.house() }
+    // The fireplace and the candle burn from the start.
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        let fireplace = level != 1 && body.x > 12.2 && body.x < 12.95 && body.y < 1.0 && body.mode == DYNAMIC
+        let wick = w.get(b, 3).to_u32() == WICK && level != 1
+        if fireplace || wick {
+            w.put(b, 0, 560.0)
+            w.put(b, 7, 0.0)
+            let c = w.cell_at(body.x, body.y + 0.14)
+            w.gas.t[c] = 900.0
+            w.gas.fuel[c] = 0.08
+            w.gas.fuel_in += 0.08
+        }
+    }
+    let total = 0.0f32
+    for b in 0..w.bodies.len() {
+        if w.get(b, 7) > 0.5 { total += w.get(b, 5) }
+    }
+    w.vars[3] = total
+    w.vars[4] = 1.0
+    // Sinks at the sides of the ground take the water that runs off.
+    w.sinks.push(Sink { x0: 0.0, y0: 0.0, x1: 0.5, y1: 0.75, on: true })
+    w.sinks.push(Sink { x0: 15.5, y0: 0.0, x1: 16.0, y1: 0.75, on: true })
+    w
+}
+
+/// Which cells the air cannot enter: ground, dense pieces and sand.
+fn World.air_walls(mut w: World) {
+    let g = w.grid
+    for j in 1..g.ny + 1 {
+        for i in 1..g.nx + 1 {
+            let c = i + g.w * j
+            let ground = w.sdf[c] + w.sdf[c + 1] + w.sdf[c + g.w] + w.sdf[c + g.w + 1] < 0.0
+            w.gas.solid[c] = if ground { 1 } else { 0 }
+        }
+    }
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.mode == GONE || matter(w.get(b, 3).to_u32()).porous { continue }
+        for p in body.first..body.first + body.count {
+            let part = w.parts[p]
+            let reach = std.f32.max(part.r, g.h * 0.55)
+            let i0 = w.cell_at(std.f32.min(part.ax, part.bx) - reach, std.f32.min(part.ay, part.by) - reach)
+            let i1 = w.cell_at(std.f32.max(part.ax, part.bx) + reach, std.f32.max(part.ay, part.by) + reach)
+            for j in i0 / g.w..i1 / g.w + 1 {
+                for i in i0 % g.w..i1 % g.w + 1 {
+                    let x = (i.to_f32() - 0.5) * g.h
+                    let y = (j.to_f32() - 0.5) * g.h
+                    if segment_distance(x, y, part.ax, part.ay, part.bx, part.by) <= reach { w.gas.solid[i + g.w * j] = 1 }
+                }
+            }
+        }
+    }
+    for p in 0..w.water.n {
+        // Sand and foam shut the air out of where they lie.
+        if w.water.species[p] == DUST { w.gas.solid[w.cell_at(w.water.px[p], w.water.py[p])] = 1 }
+        if w.water.species[p] == FOAMY {
+            let c = w.cell_at(w.water.px[p], w.water.py[p])
+            w.gas.solid[c] = 1
+            w.gas.solid[c + w.grid.w] = 1
+        }
+    }
+}
+
+/// Open cells of the air around a piece.
+fn World.around(w: World, b: u64, mut cells: Vec<u64>) {
+    cells.clear()
+    let body = w.bodies[b]
+    let g = w.grid
+    for p in body.first..body.first + body.count {
+        let part = w.parts[p]
+        let dx = part.bx - part.ax
+        let dy = part.by - part.ay
+        let l = length(dx, dy)
+        let tx = if l > 0.001 { dx / l } else { 1.0 }
+        let ty = if l > 0.001 { dy / l } else { 0.0 }
+        let out = std.f32.max(part.r, g.h * 0.55) + g.h * 0.8
+        let mx = (part.ax + part.bx) * 0.5
+        let my = (part.ay + part.by) * 0.5
+        let points: [f32; 12] = [
+            mx - ty * out, my + tx * out, mx + ty * out, my - tx * out,
+            part.ax - tx * out, part.ay - ty * out, part.bx + tx * out, part.by + ty * out,
+            mx, my + out, mx - ty * out * 2.0, my + tx * out * 2.0,
+        ]
+        for k in 0u64..6 {
+            let c = w.cell_at(points[k * 2], points[k * 2 + 1])
+            if w.gas.solid[c] == 0 && cells.len() < 24 { cells.push(c) }
+        }
+    }
+}
+
+fn World.drip(mut w: World, b: u64, species: f32) {
+    let body = w.bodies[b]
+    let part = w.parts[body.first]
+    let before = w.water.n
+    let x = part.ax + (part.bx - part.ax) * w.rand()
+    let y = std.f32.min(part.ay, part.by) - part.r - 0.04
+    w.add_water(x, y, 0.0, -0.3)
+    if w.water.n > before {
+        w.water.species[before] = species
+        w.vars[14] += 1.0
+    }
+}
+
+fn World.gone(mut w: World, b: u64) {
+    w.bodies[b].mode = GONE
+    w.vars[30] = 1.0
+}
+
+/// A bottle that bursts: fire all around and a shove to what is near.
+fn World.burst(mut w: World, x: f32, y: f32, power: f32) {
+    let g = w.grid
+    for j in 1..g.ny + 1 {
+        for i in 1..g.nx + 1 {
+            let c = i + g.w * j
+            let dx = (i.to_f32() - 0.5) * g.h - x
+            let dy = (j.to_f32() - 0.5) * g.h - y
+            let d = length(dx, dy)
+            if d > power || w.gas.solid[c] != 0 { continue }
+            let k = 1.0 - d / power
+            w.gas.t[c] = std.f32.max(w.gas.t[c], 500.0 + 900.0 * k)
+            w.gas.fuel[c] += 0.12 * k
+            w.gas.fuel_in += 0.12 * k
+            w.gas.u[c] += dx / (d + 0.05) * 9.0 * k
+            w.gas.v[c] += dy / (d + 0.05) * 9.0 * k
+        }
+    }
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.mode == GONE { continue }
+        let dx = body.x - x
+        let dy = body.y - y
+        let d = length(dx, dy)
+        if d > power { continue }
+        if w.get(b, 3).to_u32() == PANE {
+            w.gone(b)
+            continue
+        }
+        if d < power * 0.55 && body.mode == KINEMATIC {
+            w.bodies[b].mode = DYNAMIC
+            w.bodies[b].im = 1.0 / body.mass
+            w.bodies[b].ii = 8.0 / body.mass
+        }
+        if w.bodies[b].mode == DYNAMIC {
+            w.bodies[b].vx += dx / (d + 0.1) * 5.0 * (1.0 - d / power)
+            w.bodies[b].vy += dy / (d + 0.1) * 5.0 * (1.0 - d / power) + 2.0
+        }
+    }
+    w.emit(8, power, x)
+}
+
+/// Heating, drying, melting, pyrolysis, breaking and the special devices of every piece.
+fn World.burn_pieces(mut w: World) {
+    let cells: Vec<u64> = Vec.with_capacity<u64>(32u64)
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.mode == GONE { continue }
+        let mat = w.get(b, 3).to_u32()
+        let m = matter(mat)
+        let t = w.get(b, 0)
+        let wet = w.get(b, 1)
+        let mass = w.get(b, 2)
+        w.around(b, mut cells)
+        let n = cells.len()
+        let mean = AMBIENT
+        let hot = AMBIENT
+        if n > 0 {
+            let sum = 0.0f32
+            for k in 0..n {
+                let value = w.gas.t[cells[k]]
+                sum += value
+                hot = std.f32.max(hot, value)
+            }
+            mean = sum / n.to_f32()
+        }
+        // Convection, the touch of a flame, and cooling to the room.
+        let soak = m.soak * (1.0 - 0.7 * wet)
+        t += (mean - t) * std.f32.min(soak * w.dt, 1.0)
+        if hot > t { t += (hot - t) * soak * 0.9 * w.dt }
+        // Radiation of the flames a little further away.
+        let glare = 0.0f32
+        for k in 0u32..4 {
+            let dx: f32 = if k == 0 { 0.4 } else if k == 1 { -0.4 } else { 0.0 }
+            let dy: f32 = if k == 2 { -0.4 } else if k == 3 { 0.4 } else { 0.0 }
+            let c = w.cell_at(body.x + dx, body.y + dy)
+            glare += std.f32.max(w.gas.t[c] - 450.0, 0.0)
+        }
+        t += glare * 0.028 * soak * w.dt
+        // Water boils off first, and holds the piece near the boiling point.
+        if wet > 0.0 && t > 100.0 {
+            // The rate is bounded: a soaked piece needs seconds of flame to dry.
+            let boil = std.f32.min(std.f32.min((t - 100.0) * 0.0002, 0.004), wet)
+            wet -= boil
+            t = 100.0 + (t - 100.0) * 0.6
+            if n > 0 { w.gas.vapor[cells[0]] += boil * 4.0 }
+        }
+        if t > m.melt && mass > 0.0 {
+            let lost = std.f32.min((t - m.melt) * 0.0006 * w.dt, mass)
+            let before = (mass * 30.0).to_u32()
+            mass -= lost
+            if (mass * 30.0).to_u32() < before { w.drip(b, m.liquid) }
+            t -= lost * 300.0
+        }
+        if t > m.t0 && mass > 0.0 {
+            let k = clampf((t - m.t0) / (m.t1 - m.t0), 0.0, 1.0)
+            let rise = k * k * (3.0 - 2.0 * k)
+            // The char layer insulates what is below it (Pirk et al., eq. 6).
+            let insulation = 0.3 + 0.7 / (1.0 + (1.0 - mass) * 3.0)
+            let lost = std.f32.min((rise + 0.08) * insulation * m.rate * w.dt, mass)
+            mass -= lost
+            // The surface feeds its own flame.
+            t += lost * 2600.0
+            if mat == POWDER {
+                // Gunpowder carries its own oxygen.
+                for c in cells {
+                    w.gas.t[c] = std.f32.max(w.gas.t[c], 1250.0)
+                    w.gas.soot[c] += lost * 0.5
+                }
+            }
+            if n > 0 {
+                let share = lost * m.fuel * RELEASE * std.f32.max(w.get(b, 5), 0.1) / n.to_f32()
+                for c in cells {
+                    w.gas.fuel[c] = std.f32.min(w.gas.fuel[c] + share, 0.3)
+                    w.gas.soot[c] += share * m.soot
+                    w.gas.fuel_in += share
+                    if t > m.t0 + 40.0 { w.gas.t[c] = std.f32.max(w.gas.t[c], std.f32.min(t * 0.9 + 80.0, 650.0)) }
+                    if mat == COPPER { w.gas.vapor[c] += 0.0 }
+                }
+            }
+        }
+        // Hot solids warm the air that touches them.
+        if t > 120.0 {
+            for c in cells {
+                if t > w.gas.t[c] { w.gas.t[c] += (t - w.gas.t[c]) * 0.6 * w.dt }
+            }
+        }
+        // Copper and salts colour a flame that reaches them.
+        if (mat == COPPER || mat == SALTS) && hot > 450.0 {
+            for c in cells { w.tint_air(c, if mat == COPPER { 1.0 } else { -1.0 }) }
+        }
+        if mat == PANE && std.f32.abs(t - w.get(b, 6)) > 2.2 {
+            w.emit(9, 1.0, body.x)
+            w.gone(b)
+        }
+        if mat == PROPANE && t > 90.0 {
+            let part = w.parts[body.first]
+            let top = w.cell_at(part.bx + (part.bx - part.ax) * 0.45, part.by + (part.by - part.ay) * 0.45)
+            let ux = (part.bx - part.ax) * 2.5
+            let uy = (part.by - part.ay) * 2.5
+            w.gas.fuel_in += 1.5 * w.dt
+            w.gas.fuel[top] = std.f32.min(w.gas.fuel[top] + 1.5 * w.dt, 0.3)
+            w.gas.u[top] = ux * 8.0
+            w.gas.v[top] = uy * 8.0
+            if t > 130.0 { w.gas.t[top] = std.f32.max(w.gas.t[top], 700.0) }
+            if t > 290.0 {
+                w.burst(body.x, body.y, 2.1)
+                w.gone(b)
+            }
+        }
+        if mat == ROCKET && mass < 0.97 && body.mode == DYNAMIC {
+            let part = w.parts[body.first]
+            let dx = part.bx - part.ax
+            let dy = part.by - part.ay
+            let l = length(dx, dy) + 0.001
+            w.bodies[b].vx += dx / l * 22.0 * w.dt
+            w.bodies[b].vy += (dy / l * 22.0 + 4.0) * w.dt
+            let tail = w.cell_at(part.ax, part.ay)
+            w.gas.t[tail] = 1100.0
+            w.gas.soot[tail] += 0.02
+            if mass < 0.5 {
+                w.emit(10, body.y, body.x)
+                w.burst(body.x, body.y, 0.8)
+                w.gone(b)
+            }
+        }
+        if mass < m.breaks && m.breaks > 0.0 && m.rate > 0.0 || mass <= 0.02 {
+            w.emit(14, 1.0, body.x)
+            w.gone(b)
+        }
+        // What the picture needs: char, wetness and heat.
+        w.bodies[b].hold_x = (std.f32.max(wet, 0.0) * 9.0).to_u32().to_f32() * 2.0 + (1.0 - mass)
+        w.bodies[b].hold_y = t
+        w.put(b, 6, t)
+        w.put(b, 0, std.f32.min(t, 1200.0))
+        w.put(b, 1, wet)
+        w.put(b, 2, mass)
+    }
+}
+
+/// Gas coloured by metal: green above zero, orange below.
+fn World.tint_air(mut w: World, c: u64, value: f32) {
+    w.gas.stain[c] = w.gas.stain[c]
+    w.vars[40] = value
+    w.vars[41] = (c % w.grid.w).to_f32() * w.grid.h
+    w.vars[42] = (c / w.grid.w).to_f32() * w.grid.h
+}
+
+/// Heat along the pieces that touch, and the fall of what nothing holds any more.
+fn World.structure(mut w: World) {
+    let n = w.bodies.len()
+    let from: Vec<u32> = []
+    let to: Vec<u32> = []
+    for a in 0..n {
+        let body = w.bodies[a]
+        if body.mode == GONE { continue }
+        let pa = w.parts[body.first]
+        for b in a + 1..n {
+            let other = w.bodies[b]
+            if other.mode == GONE { continue }
+            let dx = other.x - body.x
+            let dy = other.y - body.y
+            let far = body.radius + other.radius + 0.08
+            if dx * dx + dy * dy > far * far { continue }
+            let pb = w.parts[other.first]
+            let d = std.f32.min(
+                std.f32.min(segment_distance(pa.ax, pa.ay, pb.ax, pb.ay, pb.bx, pb.by), segment_distance(pa.bx, pa.by, pb.ax, pb.ay, pb.bx, pb.by)),
+                std.f32.min(segment_distance(pb.ax, pb.ay, pa.ax, pa.ay, pa.bx, pa.by), segment_distance(pb.bx, pb.by, pa.ax, pa.ay, pa.bx, pa.by)))
+            if body.count == 1 && other.count == 1 && d > pa.r + pb.r + 0.045 { continue }
+            from.push(a.to_u32())
+            to.push(b.to_u32())
+        }
+    }
+    for e in 0..from.len() {
+        let a = from[e].to_u64()
+        let b = to[e].to_u64()
+        let ma = matter(w.get(a, 3).to_u32())
+        let mb = matter(w.get(b, 3).to_u32())
+        let flow = std.f32.min((ma.conduct + mb.conduct) * 0.5 * w.dt * 8.0 * 0.12, 0.3)
+        let gap = (w.get(b, 0) - w.get(a, 0)) * flow
+        w.put(a, 0, w.get(a, 0) + gap)
+        w.put(b, 0, w.get(b, 0) - gap)
+    }
+    // What stands on the ground or hangs from a hook holds what it touches.
+    let held: Vec<u32> = Vec.filled(n, 0u32)
+    let queue: Vec<u32> = []
+    for a in 0..n {
+        let body = w.bodies[a]
+        if body.mode != KINEMATIC { continue }
+        let p = w.parts[body.first]
+        let grounded = w.distance(p.ax, p.ay) < p.r + 0.09 || w.distance(p.bx, p.by) < p.r + 0.09 || w.get(a, 4) == 99.0
+        if grounded {
+            held[a] = 1
+            queue.push(a.to_u32())
+        }
+    }
+    let head = 0u64
+    while head < queue.len() {
+        let a = queue[head]
+        head += 1
+        for e in 0..from.len() {
+            let other = if from[e] == a { to[e] } else if to[e] == a { from[e] } else { continue }
+            let o = other.to_u64()
+            if held[o] != 0 || w.bodies[o].mode != KINEMATIC { continue }
+            // Steel that glows bends and holds nothing.
+            if w.get(o, 3).to_u32() == STEELBAR && w.get(o, 0) > 620.0 { continue }
+            held[o] = 1
+            queue.push(other)
+        }
+    }
+    for a in 0..n {
+        let body = w.bodies[a]
+        if body.mode == KINEMATIC && held[a] == 0 {
+            w.bodies[a].mode = DYNAMIC
+            w.bodies[a].im = 1.0 / body.mass
+            w.bodies[a].ii = 6.0 / (body.mass * std.f32.max(body.radius * body.radius, 0.02))
+            w.emit(1, body.mass, body.x)
+        }
+    }
+}
+
+/// Drops boil, wet the wood and cool; fuels give off vapor where air touches them.
+fn World.liquids(mut w: World) {
+    let g = w.grid
+    let p = 0u64
+    let moving = 0.0f32
+    while p < w.water.n {
+        let x = w.water.px[p]
+        let y = w.water.py[p]
+        let c = w.cell_at(x, y)
+        let above = c + g.w
+        let kind = w.water.species[p]
+        let t = w.gas.t[c]
+        let near = w.water.near[c]
+        let taken = false
+        if kind == WATER {
+            if near > 0 {
+                let b = near.to_u64() - 1
+                if w.bodies[b].mode != GONE {
+                    let heat = w.get(b, 0)
+                    if heat > 100.0 {
+                        w.put(b, 0, heat - std.f32.min((heat - 90.0) * 0.06, 25.0))
+                        if heat > 180.0 && w.rand() < 0.08 { taken = true }
+                    } else if w.get(b, 1) < 0.9 && w.rand() < 0.03 && !matter(w.get(b, 3).to_u32()).porous || w.get(b, 1) < 0.9 && w.rand() < 0.012 {
+                        w.put(b, 1, w.get(b, 1) + 0.14)
+                        w.vars[16] += 1.0
+                        w.remove_water(p)
+                        continue
+                    }
+                }
+            }
+            if !taken && t > 105.0 && w.rand() < (t - 100.0) * 0.00022 { taken = true }
+            if taken {
+                // Steam: it takes a lot of heat, grows and pushes the oxygen out.
+                for k in [c, c + 1, c - 1, above] {
+                    w.gas.t[k] = AMBIENT + std.f32.max(w.gas.t[k] - AMBIENT - 130.0, 0.0) * 0.8
+                    w.gas.oxygen[k] *= 0.82
+                    w.gas.vapor[k] += 0.09
+                    w.gas.fuel[k] *= 0.8
+                }
+                w.gas.v[above] += 0.5
+                w.vars[15] += 1.0
+                w.remove_water(p)
+                continue
+            }
+        } else if kind == GASOLINE || kind == ALCOHOL || kind == MOLTENWAX || kind == MOLTENPLASTIC || kind == COOKOIL {
+            let surface = w.water.mc[above] < 1.0 && w.gas.solid[above] == 0
+            if surface {
+                let air = w.gas.t[above]
+                let pan = if near > 0 { w.get(near.to_u64() - 1, 0) } else { AMBIENT }
+                let heat = std.f32.max(air, pan)
+                // Gasoline smells at any temperature; the heavier ones must be hot.
+                let flash: f32 = if kind == GASOLINE { 0.0 } else if kind == ALCOHOL { 12.0 } else if kind == COOKOIL { 260.0 } else { 220.0 }
+                if heat > flash {
+                    // A flame on the surface feeds itself while air reaches it.
+                    let nearby = std.f32.max(std.f32.max(air, w.gas.t[above + g.w]), std.f32.max(w.gas.t[above - 1], w.gas.t[above + 1]))
+                    let burning = nearby > KINDLE && w.gas.oxygen[above] > 0.06
+                    if burning { w.gas.t[above] = std.f32.max(w.gas.t[above], 560.0) }
+                    let give = (if burning { 1.1 } else if kind == GASOLINE { 0.3 } else { 0.05 }) * w.dt
+                    w.gas.fuel[above] = std.f32.min(w.gas.fuel[above] + give, 0.22)
+                    w.gas.fuel_in += give
+                    if kind == MOLTENPLASTIC && burning { w.gas.soot[above] += give * 2.0 }
+                    if burning && w.rand() < w.dt * 0.12 {
+                        w.vars[17] += 1.0
+                        w.remove_water(p)
+                        continue
+                    }
+                }
+                // Water on burning oil flashes to steam under it and throws it around.
+                if kind == COOKOIL && heat > 280.0 && w.water.near[c] >= 0 {
+                    for k in [c, c + 1, c - 1] {
+                        if w.vars[43] > 0.5 {
+                            w.gas.fuel[k] += 0.05
+                            w.gas.fuel_in += 0.05
+                            w.gas.t[k] = std.f32.max(w.gas.t[k], 900.0)
+                            w.gas.v[k] += 1.5
+                        }
+                    }
+                    if w.vars[43] > 0.5 {
+                        w.water.vy[p] += 2.0 + w.rand() * 2.5
+                        w.water.vx[p] += (w.rand() - 0.5) * 3.0
+                    }
+                }
+            }
+            // Light fuels float on water.
+            if (kind == GASOLINE || kind == ALCOHOL) && w.water.mc[c] > 2.0 { w.water.vy[p] += 2.0 * w.dt }
+        } else if kind == FOAMY {
+            if w.water.mc[c] > 2.0 { w.water.vy[p] += 3.0 * w.dt }
+            w.gas.t[c] = AMBIENT + (w.gas.t[c] - AMBIENT) * 0.9
+            w.gas.oxygen[c] *= 0.9
+            w.water.vx[p] *= 0.96
+            if t > 500.0 && w.rand() < w.dt * 0.3 {
+                w.vars[15] += 1.0
+                w.remove_water(p)
+                continue
+            }
+        } else if kind == DUST {
+            w.water.vx[p] *= 0.82
+        }
+        if w.water.vx[p] * w.water.vx[p] + w.water.vy[p] * w.water.vy[p] > 2.0 { moving += 1.0 }
+        p += 1
+    }
+    w.vars[44] = moving
+}
+
+/// Water near hot oil: the flag that makes the oil splash.
+fn World.oil_check(mut w: World) {
+    w.vars[43] = 0.0
+    let oil: Vec<u64> = []
+    for p in 0..w.water.n {
+        if w.water.species[p] == COOKOIL { oil.push(w.cell_at(w.water.px[p], w.water.py[p])) }
+    }
+    if oil.len() == 0 { return }
+    for p in 0..w.water.n {
+        if w.water.species[p] != WATER { continue }
+        let c = w.cell_at(w.water.px[p], w.water.py[p])
+        for k in 0..oil.len() {
+            let o = oil[k]
+            if (c == o || c == o + 1 || c == o - 1 || c == o + w.grid.w) && w.gas.t[o + w.grid.w] > 200.0 {
+                w.vars[43] = 1.0
+                return
+            }
+        }
+    }
+}
+
+/// Emits a liquid from a point.
+fn World.pour_liquid(mut w: World, x: f32, y: f32, vx: f32, vy: f32, count: u32, species: f32, spread: f32) {
+    for k in 0u32..count {
+        let before = w.water.n
+        let along = w.rand()
+        w.add_water(x + (w.rand() - 0.5) * spread + vx * w.dt * along, y + (w.rand() - 0.5) * spread + vy * w.dt * along, vx + (w.rand() - 0.5) * 0.5, vy + (w.rand() - 0.5) * 0.5)
+        if w.water.n > before {
+            w.water.species[before] = species
+            w.vars[14] += 1.0
+        }
+    }
+}
+
+fn World.strike(mut w: World, x: f32, y: f32) {
+    let g = w.grid
+    for dj in 0u32..5 {
+        for di in 0u32..5 {
+            let px = x + (di.to_f32() - 2.0) * g.h
+            let py = y + (dj.to_f32() - 2.0) * g.h
+            if length(px - x, py - y) > 0.14 { continue }
+            let c = w.cell_at(px, py)
+            if w.gas.solid[c] == 0 {
+                w.gas.t[c] = std.f32.max(w.gas.t[c], 950.0)
+                w.gas.fuel_in += std.f32.max(0.04 - w.gas.fuel[c], 0.0)
+                w.gas.fuel[c] = std.f32.max(w.gas.fuel[c], 0.04)
+            }
+        }
+    }
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.mode == GONE { continue }
+        let dx = body.x - x
+        let dy = body.y - y
+        let far = body.radius + 0.14
+        if dx * dx + dy * dy <= far * far && w.body_distance(b, x, y) < 0.14 {
+            w.put(b, 0, w.get(b, 0) + 520.0 * w.dt * (1.0 - 0.8 * w.get(b, 1)))
+        }
+    }
+}
+
+/// Input: 1 and 2 pointer, 3 button, 4 second button, 6 wind, 13 pressed (1 new match, 2 stove),
+/// 16 selected item: materials by their number, 30 gasoline, 31 alcohol, 40 bucket, 41 foam,
+/// 42 CO2, 43 sand, 44 blanket, 50 match, 51 hose, 52 door, 53 axe, 54 hand.
+pub fn game_step(mut w: World, input: [f32]) {
+    let x = input[1]
+    let y = input[2]
+    let item = input[16].to_u32()
+    let button = input[3] > 0.5 || input[11] > 0.3
+    let click = button && w.vars[11] < 0.5
+    w.vars[11] = if button { 1.0 } else { 0.0 }
+    let pressed = input[13].to_u32()
+    w.vars[9] += clampf(input[6] * 4.0 - w.vars[9], -3.0 * w.dt, 3.0 * w.dt)
+    w.gas.wind = if std.f32.abs(w.vars[9]) > 0.15 { w.vars[9] } else { 0.0 }
+    if pressed & 2 != 0 { w.vars[10] = 1.0 - w.vars[10] }
+    // Free mode: fires start all over.
+    if pressed & 4 != 0 {
+        for k in 0u32..70 {
+            let b = (w.rand() * w.bodies.len().to_f32()).to_u64()
+            if b >= w.bodies.len() || w.bodies[b].mode == GONE || matter(w.get(b, 3).to_u32()).rate <= 0.0 { continue }
+            w.put(b, 0, 720.0)
+            let c = w.cell_at(w.bodies[b].x, w.bodies[b].y + 0.15)
+            w.gas.t[c] = 1200.0
+            w.gas.fuel[c] = 0.22
+            w.gas.fuel_in += 0.22
+        }
+        w.vars[1] = 1.0
+    }
+
+    if button {
+        if item == 50 {
+            if click { w.emit(11, 1.0, x) }
+            w.strike(x, y)
+            w.vars[1] = 1.0
+        } else if item == 51 {
+            let dx = x - 1.0
+            let dy = y - 1.3
+            let d = length(dx, dy) + 0.001
+            // Aimed a little high, to make up for the fall on the way.
+            let speed = clampf(4.5 + d * 0.75, 5.0, 14.0)
+            w.pour_liquid(1.0 + dx / d * 0.3, 1.3 + dy / d * 0.3, dx / d * speed, dy / d * speed + d * 0.34, 16, WATER, 0.09)
+        } else if item == 30 || item == 31 {
+            w.pour_liquid(x, y, 0.0, -1.0, 6, if item == 30 { GASOLINE } else { ALCOHOL }, 0.14)
+        } else if item == 40 && click {
+            w.pour_liquid(x, y, 0.0, -2.0, 420, WATER, 0.6)
+        } else if item == 41 {
+            w.pour_liquid(x, y, 0.0, -1.5, 7, FOAMY, 0.25)
+        } else if item == 43 {
+            w.pour_liquid(x, y, 0.0, -1.5, 8, DUST, 0.2)
+        } else if item == 42 {
+            for dj in 0u32..19 {
+                for di in 0u32..19 {
+                    let px = x + (di.to_f32() - 9.0) * w.grid.h
+                    let py = y + (dj.to_f32() - 9.0) * w.grid.h
+                    let d = length(px - x, py - y)
+                    if d > 0.62 { continue }
+                    let c = w.cell_at(px, py)
+                    w.gas.oxygen[c] *= 0.72
+                    w.gas.t[c] = AMBIENT + (w.gas.t[c] - AMBIENT) * 0.88
+                    w.gas.vapor[c] = std.f32.min(w.gas.vapor[c] + 0.012, 0.35)
+                    w.gas.v[c] -= 0.15
+                }
+            }
+        } else if item == POWDER && w.steps % 3 == 0 {
+            let dx = x - w.vars[45]
+            let dy = y - w.vars[46]
+            if click || length(dx, dy) > 0.13 {
+                w.place_item(POWDER, x, y)
+                w.vars[45] = x
+                w.vars[46] = y
+            }
+        } else if click && item == 44 {
+            for k in 0u32..11 {
+                let bx = x - 1.1 + k.to_f32() * 0.2
+                w.rod(bx, y, bx + 0.2, y, 0.05, BLANKET, 0, false, DYNAMIC)
+            }
+        } else if click && item == 52 {
+            let group = 0.0f32
+            for b in 0..w.bodies.len() {
+                let g = w.get(b, 4)
+                if g > 0.0 && g < 90.0 && w.body_distance(b, x, y) < 0.3 {
+                    group = g
+                    break
+                }
+            }
+            if group > 0.0 {
+                for b in 0..w.bodies.len() {
+                    if w.get(b, 4) != group || w.get(b, 2) < 0.4 { continue }
+                    w.bodies[b].mode = if w.bodies[b].mode == GONE { KINEMATIC } else { GONE }
+                }
+                w.emit(12, 1.0, x)
+            }
+        } else if click && item == 53 {
+            for b in 0..w.bodies.len() {
+                if w.bodies[b].mode != GONE && w.body_distance(b, x, y) < 0.22 { w.gone(b) }
+            }
+            w.emit(13, 1.0, x)
+        } else if item == 54 {
+            if click {
+                for b in 0..w.bodies.len() {
+                    if w.bodies[b].mode == DYNAMIC && w.body_distance(b, x, y) < 0.15 {
+                        w.vars[47] = b.to_f32() + 1.0
+                        break
+                    }
+                }
+            }
+            let grab = w.vars[47].to_u64()
+            if grab > 0 && grab <= w.bodies.len() && w.bodies[grab - 1].mode == DYNAMIC {
+                let b = grab - 1
+                w.bodies[b].vx = clampf((x - w.bodies[b].x) * 9.0, -7.0, 7.0)
+                w.bodies[b].vy = clampf((y - w.bodies[b].y) * 9.0, -7.0, 7.0)
+                w.bodies[b].w *= 0.9
+            }
+        } else if click && item > 0 && item < 27 {
+            w.place_item(item, x, y)
+        }
+    } else {
+        w.vars[47] = 0.0
+    }
+    if w.vars[10] > 0.5 {
+        let c = w.cell_at(5.35, 1.36)
+        w.gas.fuel_in += 2.4 * w.dt
+        w.gas.fuel[c] = std.f32.min(w.gas.fuel[c] + 1.2 * w.dt, 0.2)
+        let left = w.cell_at(4.95, 1.4)
+        let right = w.cell_at(5.75, 1.4)
+        for k in [left, right] {
+            w.gas.fuel[k] = std.f32.min(w.gas.fuel[k] + 0.6 * w.dt, 0.2)
+            w.gas.t[k] = std.f32.max(w.gas.t[k], 620.0)
+        }
+    }
+
+    w.air_walls()
+    w.oil_check()
+    w.liquids()
+    w.burn_pieces()
+    if w.steps % 8 == 0 || w.vars[30] > 0.5 {
+        w.structure()
+        w.vars[30] = 0.0
+    }
+    w.step_gas(w.dt)
+
+    // How much of the house still stands.
+    if w.steps % 20 == 0 && w.vars[3] > 0.0 {
+        let left = 0.0f32
+        for b in 0..w.bodies.len() {
+            if w.get(b, 7) < 0.5 || w.bodies[b].mode == GONE && !(w.get(b, 4) > 0.0 && w.get(b, 2) > 0.4) { continue }
+            left += w.get(b, 5) * clampf((w.get(b, 2) - 0.3) / 0.7, 0.0, 1.0)
+        }
+        w.vars[4] = left / w.vars[3]
+    }
+    if w.vars[1] > 0.5 {
+        // The fireplace and the candle may burn on: only the house counts.
+        let burning = 0u32
+        if w.steps % 20 == 0 {
+            for b in 0..w.bodies.len() {
+                if w.bodies[b].mode != GONE && w.get(b, 7) > 0.5 && w.get(b, 0) > matter(w.get(b, 3).to_u32()).t0 { burning += 1 }
+            }
+            w.vars[48] = burning.to_f32()
+        }
+        if w.vars[48] == 0.0 { w.vars[2] += w.dt } else { w.vars[2] = 0.0 }
+        if w.vars[2] > 8.0 && w.vars[4] < 0.995 { w.vars[5] = 1.0 }
+        else if w.vars[48] > 0.0 { w.vars[5] = 0.0 }
+    }
+}
+
+/// HUD: 16 share saved, 17 fire strength, 18 over, 19 wind, 20 stove, 21 scene, 22 and 23 fire
+/// centre, 24 pieces, 25 fire started, 26 drops emitted, 27 boiled, 28 soaked, 29 burnt, 30 gone
+/// down a drain, 31 moving drops, 32 and 33 tint place, 34 tint colour.
+pub fn game_hud(w: World, mut hud: [f32]) {
+    hud[16] = w.vars[4]
+    hud[17] = w.gas.fire
+    hud[18] = w.vars[5]
+    hud[19] = w.vars[9]
+    hud[20] = w.vars[10]
+    hud[21] = w.vars[0]
+    hud[22] = w.gas.fire_x
+    hud[23] = w.gas.fire_y
+    hud[24] = w.bodies.len().to_f32()
+    hud[25] = w.vars[1]
+    hud[26] = w.vars[14]
+    hud[27] = w.vars[15]
+    hud[28] = w.vars[16]
+    hud[29] = w.vars[17]
+    hud[30] = w.sinks[0].taken + w.sinks[1].taken
+    hud[31] = w.vars[44]
+    hud[32] = w.vars[41]
+    hud[33] = w.vars[42]
+    hud[34] = w.vars[40]
+    hud[35] = w.gas.fuel_in
+    hud[36] = w.gas.fuel_burnt
+}
