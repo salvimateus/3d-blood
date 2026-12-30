@@ -1,0 +1,423 @@
+/// The festival rooftop: curtains, clotheslines, ribbons in the wind and long sheets that pile up. In the side view
+/// a cloth is a chain of segments; chains never cross, also their own folds.
+namespace solid
+
+const STEP: f32 = 0.016666667
+const HALF: f32 = 16.0
+const THICK: f32 = 0.065
+const EVENT_GRAB: u32 = 6
+const EVENT_DROP: u32 = 7
+
+/// One cloth or rope: its particles are consecutive, and so are its links.
+@derive(Copy)
+pub struct Sheet {
+    first: u32 = 0
+    count: u32 = 0
+    link0: u32 = 0
+    color: f32 = 16777215.0
+    stripe: f32 = 16777215.0
+    width: f32 = 0.08
+    /// 0 rope, 1 cloth.
+    cloth: bool = true
+}
+
+pub struct Game {
+    world: World
+    sheets: Vec<Sheet> = []
+    camera: Camera = Camera {}
+    clock: Clock = Clock {}
+    sparks: Sparks = Sparks {}
+    rng: Rng = Rng {}
+    group: u32 = 1000
+    cursor: V2 = V2 {}
+    mouse: V2 = V2 {}
+    was: V2 = V2 {}
+    held: u32 = 0
+    holding: bool = false
+    cutting: bool = false
+    cuts: u32 = 0
+    /// Wind speed to the right, and the gusts over time.
+    wind: f32 = 7.0
+    gust: f32 = 0.0
+}
+
+fn tint(i: u32) -> f32 {
+    let k = i % 8
+    if k == 0 { rgb(0xe5484d) } else if k == 1 { rgb(0xf2a93b) } else if k == 2 { rgb(0x35b8a0) } else if k == 3 { rgb(0x4a7fe0) } else if k == 4 { rgb(0x9b5de5) } else if k == 5 { rgb(0xf06595) } else if k == 6 { rgb(0xf4e3b2) } else { rgb(0x7fc243) }
+}
+
+fn World.post(mut w: World, x: f32, y: f32, hx: f32, hy: f32, color: u32) {
+    let b = box_body(x, y, hx, hy, MAT_WOOD)
+    b.freeze()
+    b.color = rgb(color)
+    let _ = w.add(move b)
+}
+
+/// A chain from `a` to `b` with particles `gap` apart; returns its index among the sheets.
+fn Game.sheet(mut g: Game, a: V2, b: V2, gap: f32, color: f32, stripe: f32, cloth: bool) -> u64 {
+    g.group += 1
+    let n = std.num.max(std.f32.round(b.sub(a).length() / gap).to_u64(), 2)
+    let link0 = g.world.links.len().to_u32()
+    let width: f32 = if cloth { THICK } else { 0.035 }
+    let mass = b.sub(a).length() * (if cloth { 0.35f32 } else { 0.5 })
+    let first = g.world.chain(a, b, n, mass, width, if cloth { 6.0f32 } else { 0.0 }, g.group)
+    for i in 0..=n.to_u32() {
+        let k = (first + i).to_u64()
+        g.world.parts[k].drag = 0.5
+        g.world.parts[k].sail = if cloth { 1.0 } else { 0.15 }
+        g.world.parts[k].friction = 0.7
+    }
+    g.sheets.push(Sheet { first, count: n.to_u32() + 1, link0, color, stripe, width: if cloth { THICK } else { 0.045 }, cloth })
+    g.sheets.len() - 1
+}
+
+fn Game.pin_end(mut g: Game, sheet: u64, index: u32) {
+    let k = (g.sheets[sheet].first + index).to_u64()
+    g.world.parts[k].mass = 0.0
+}
+
+/// Ties the top of a hanging piece to a particle of a line. The knot does not collide.
+fn Game.hang_on(mut g: Game, piece: u64, line: u64, index: u32) {
+    let s = g.sheets[piece]
+    let knot = g.sheets[line].first + index
+    let top = s.first.to_u64()
+    g.world.parts[top].collide = false
+    g.world.parts[top + 1].collide = false
+    g.world.links[s.link0.to_u64()].collide = false
+    let _ = g.world.pin(s.first, knot, g.world.parts[top].p)
+}
+
+fn Game.build(mut g: Game) {
+    // Posts and rails.
+    g.world.post(-12.0, 14.1, 3.9, 0.14, 0x6d4a34)
+    g.world.post(-16.1, 7.0, 0.2, 7.2, 0x6d4a34)
+    g.world.post(-5.6, 6.0, 0.18, 6.0, 0x8a5a3c)
+    g.world.post(5.6, 6.0, 0.18, 6.0, 0x8a5a3c)
+    g.world.post(9.0, 7.5, 0.16, 7.5, 0x55586a)
+    g.world.post(13.0, 3.9, 0.16, 3.9, 0x55586a)
+    // A bench under the lines where things pile up.
+    g.world.post(-1.6, 1.3, 1.7, 0.16, 0xa8703f)
+    g.world.post(-3.0, 0.6, 0.12, 0.6, 0x6d4a34)
+    g.world.post(-0.2, 0.6, 0.12, 0.6, 0x6d4a34)
+    // The curtain: many strips side by side.
+    for i in 0..22u32 {
+        let x = -15.5 + i.to_f32() * 0.33
+        let s = g.sheet(v2(x, 13.85), v2(x, 3.0 + (if i % 2 == 0 { 0.0f32 } else { 0.3 })), 0.2, tint(i / 4), shade(tint(i / 4), 1.25), true)
+        g.pin_end(s, 0)
+    }
+    // Three clotheslines with washing.
+    for row in 0..3u32 {
+        let y = 11.6 - row.to_f32() * 3.0
+        let line = g.sheet(v2(-5.4, y), v2(5.4, y), 0.27, rgb(0xd9cbb8), rgb(0xd9cbb8), false)
+        let n = g.sheets[line].count
+        g.pin_end(line, 0)
+        g.pin_end(line, n - 1)
+        // Some slack.
+        for i in 0..n - 1 {
+            let k = (g.sheets[line].link0 + i).to_u64()
+            g.world.links[k].rest *= 1.035
+            g.world.links[k].collide = true
+        }
+        let at: u32 = 4
+        let piece: u32 = 0
+        while at + 3 < n {
+            let p = g.world.parts[(g.sheets[line].first + at).to_u64()].p
+            let length = 1.3 + ((row * 3 + piece * 5) % 4).to_f32() * 0.28
+            let color = tint(row * 2 + piece)
+            let s = g.sheet(v2(p.x, p.y - 0.14), v2(p.x, p.y - 0.14 - length), 0.17, color, shade(color, 0.75), true)
+            g.hang_on(s, line, at)
+            at += 4
+            piece += 1
+        }
+    }
+    // Ribbons on the two masts.
+    for i in 0..9u32 {
+        let y = 14.6 - i.to_f32() * 0.66
+        let s = g.sheet(v2(9.2, y), v2(14.6 + ((i % 3).to_f32()) * 0.5, y), 0.18, tint(i), shade(tint(i), 1.3), true)
+        g.pin_end(s, 0)
+    }
+    for i in 0..5u32 {
+        let y = 7.4 - i.to_f32() * 0.8
+        let s = g.sheet(v2(13.2, y), v2(16.0, y - 1.2), 0.18, tint(i + 3), shade(tint(i + 3), 0.8), true)
+        g.pin_end(s, 0)
+    }
+    // Lanterns hang from the middle of the lower line.
+    for i in 0..3u32 {
+        let x = 6.6 + i.to_f32() * 0.9
+        let rope = g.sheet(v2(x, 4.6), v2(x, 3.2), 0.2, rgb(0x6d5a4a), rgb(0x6d5a4a), false)
+        g.pin_end(rope, 0)
+        let b = ball_body(x, 2.8, 0.38, MAT_PAINT)
+        b.color = rgb(0xffb347)
+        b.scale_mass(0.8 / b.mass)
+        b.kind = 9
+        let id = g.world.add(move b)
+        let end = g.sheets[rope].first + g.sheets[rope].count - 1
+        let _ = g.world.pin(end, BODY + id, v2(x, 3.2))
+    }
+}
+
+pub fn Game.new(level: u32) -> Game {
+    let w = World.new()
+    w.gravity = 9.0
+    w.ground = 0.0
+    w.iterations = 6
+    w.particle_speed = 14.0
+    w.max_speed = 14.0
+    w.h = STEP * 0.5
+    let floor = box_body(0.0, -3.0, 24.0, 3.0, MAT_GROUND)
+    floor.freeze()
+    floor.color = rgb(0x8a4b3a)
+    let _ = w.add(move floor)
+    let left = box_body(-HALF - 2.0, 10.0, 1.0, 14.0, MAT_STONE)
+    left.freeze()
+    let _ = w.add(move left)
+    let right = box_body(HALF + 2.0, 10.0, 1.0, 14.0, MAT_STONE)
+    right.freeze()
+    let _ = w.add(move right)
+    let g = Game { world: w, camera: Camera { x: 0.0, y: 7.5, half: 8.8 } }
+    g.build()
+    g.cursor = v2(0.0, 8.0)
+    let _ = level
+    g
+}
+
+/// Wind with gusts that travel along the roof.
+fn Game.blow(mut g: Game) {
+    g.gust += STEP
+    for i in 0..g.world.parts.len() {
+        let p = g.world.parts[i]
+        if !p.active || p.mass <= 0.0 || p.sail <= 0.0 { continue }
+        let wave = std.f32.sin(g.gust * 5.0 - p.p.x * 0.9 + p.p.y * 0.6) * 0.5 + std.f32.sin(g.gust * 2.1 - p.p.x * 0.33) * 0.5
+        let air = g.wind * (0.75 + 0.45 * wave)
+        let pull = (air - p.v.x) * 0.9 * p.sail
+        g.world.parts[i].v.x += pull * STEP
+        // The flutter lifts and drops.
+        g.world.parts[i].v.y += std.f32.sin(g.gust * 11.0 - p.p.x * 2.6) * std.f32.abs(air) * 0.55 * p.sail * STEP
+    }
+}
+
+fn Game.near(g: Game, at: V2) -> u32 {
+    let best = NO
+    let least: f32 = 0.6
+    for i in 0..g.world.parts.len() {
+        let p = g.world.parts[i]
+        if !p.active || p.mass <= 0.0 { continue }
+        let d = p.p.sub(at).length()
+        if d < least {
+            least = d
+            best = i.to_u32()
+        }
+    }
+    best
+}
+
+fn crosses(a: V2, b: V2, c: V2, d: V2) -> bool {
+    let r = b.sub(a)
+    let s = d.sub(c)
+    let den = r.cross(s)
+    if std.f32.abs(den) < 1.0e-7 { return false }
+    let t = c.sub(a).cross(s) / den
+    let u = c.sub(a).cross(r) / den
+    t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0
+}
+
+/// Cuts every link that the blade passed over.
+fn Game.slash(mut g: Game, a: V2, b: V2) {
+    if b.sub(a).length() < 0.01 { return }
+    let n: u32 = 0
+    for i in 0..g.world.links.len() {
+        let l = g.world.links[i]
+        if l.broken { continue }
+        let p = g.world.parts[l.a.to_u64()].p
+        let q = g.world.parts[l.b.to_u64()].p
+        if !crosses(a, b, p, q) { continue }
+        g.world.links[i].broken = true
+        g.world.elements_dirty = true
+        // The springs that hold its shape across the cut go too.
+        for k in 0..g.world.links.len() {
+            let other = g.world.links[k]
+            if !other.hard && !other.broken && other.a <= l.a && other.b >= l.b && other.b - other.a == 2 { g.world.links[k].broken = true }
+        }
+        let mid = p.lerp(q, 0.5)
+        g.sparks.burst(mid, 3, 2.0, 0.07, rgb(0xffffff), FX_DOT, 0.4)
+        if n == 0 { g.world.events.push(Event { kind: EVENT_SNAP, strength: 1.0, p: mid }) }
+        n += 1
+        g.cuts += 1
+    }
+}
+
+/// A long ribbon falls from above; several make thick layers.
+fn Game.drop_sheet(mut g: Game, at: V2) {
+    if g.world.parts.len() > 4200 { return }
+    let color = tint((g.rng.next() % 8).to_u32())
+    let y = clampf(std.f32.max(at.y, 6.0), 2.0, 16.0)
+    let x = clampf(at.x, -12.0, 12.0)
+    let tilt = g.rng.range(-0.5, 0.5)
+    // It appears above all that is already there, never inside it.
+    for i in 0..g.world.parts.len() {
+        let p = g.world.parts[i]
+        if p.active && p.collide && std.f32.abs(p.p.x - x) < 2.9 { y = std.f32.max(y, p.p.y + std.f32.abs(tilt) + 0.35) }
+    }
+    if y > 19.0 { return }
+    let _ = g.sheet(v2(x - 2.6, y - tilt), v2(x + 2.6, y + tilt), 0.18, color, shade(color, 1.3), true)
+    g.world.events.push(Event { kind: EVENT_DROP, strength: 0.6, p: at })
+}
+
+fn Game.drop_weight(mut g: Game, at: V2) {
+    if g.world.bodies.len() > 60 { return }
+    let p = v2(clampf(at.x, -14.0, 14.0), clampf(at.y, 0.6, 16.0))
+    let b = if g.rng.next() % 2 == 0 { box_body(p.x, p.y, 0.42, 0.42, MAT_WOOD) } else { ball_body(p.x, p.y, 0.42, MAT_STEEL) }
+    b.color = if b.n == 0 { rgb(0x8a93a8) } else { rgb(0xc58a4a) }
+    b.scale_mass(1.6 / b.mass)
+    let _ = g.world.add(move b)
+    g.world.events.push(Event { kind: EVENT_DROP, strength: 1.0, p })
+}
+
+fn Game.controls(mut g: Game, input: Input) {
+    let pointer = g.camera.unproject(input.mx, input.my)
+    if input.device != 1 && (pointer.sub(g.mouse).length() > 0.001 || input.down || input.alt) { g.cursor = pointer }
+    g.mouse = pointer
+    let shift = v2(input.lx, input.ly)
+    if shift.length() > 0.05 { g.cursor = g.cursor.add(shift.scale(13.0 * input.dt)) }
+    g.cursor = v2(clampf(g.cursor.x, -15.8, 15.8), clampf(g.cursor.y, 0.1, 17.0))
+    // Scissors: the right button, X held on the pad, or the pointer in scissors mode.
+    if input.tapped(BTN_X) { g.cutting = !g.cutting }
+    let cutting = input.alt || (g.cutting && input.down) || input.has(BTN_B)
+    if cutting {
+        g.slash(g.was, g.cursor)
+        g.holding = false
+    } else {
+        let want = input.down || input.has(BTN_A)
+        if want && !g.holding && (input.pressed || input.tapped(BTN_A)) {
+            let found = g.near(g.cursor)
+            if found != NO {
+                g.holding = true
+                g.held = found
+                g.world.events.push(Event { kind: EVENT_GRAB, strength: 1.0, p: g.cursor })
+            }
+        }
+        if !want { g.holding = false }
+    }
+    g.was = g.cursor
+    g.wind = clampf(g.wind + (input.rt - input.lt) * 12.0 * input.dt + input.wheel * -1.2, -16.0, 16.0)
+    if input.tapped(BTN_LB) { g.wind = clampf(g.wind - 4.0, -16.0, 16.0) }
+    if input.tapped(BTN_RB) { g.wind = clampf(g.wind + 4.0, -16.0, 16.0) }
+    if input.tapped(BTN_UP) || input.tapped(BTN_DOWN) { g.drop_sheet(g.cursor) }
+    if input.tapped(BTN_RIGHT) { g.drop_weight(g.cursor) }
+    if input.tapped(BTN_LEFT) { g.wind = 0.0 }
+}
+
+/// Leads the held point and its neighbours, at a pace that the cloth can follow without crossing.
+fn Game.lead(mut g: Game) {
+    if !g.holding { return }
+    let h = g.held.to_u64()
+    let to = g.cursor.sub(g.world.parts[h].p)
+    let want = to.scale(16.0).limit(13.0)
+    for offset in 0..7u32 {
+        let k = g.held + offset
+        if k < 3 { continue }
+        let i = (k - 3).to_u64()
+        if i >= g.world.parts.len() || g.world.parts[i].group != g.world.parts[h].group || g.world.parts[i].mass <= 0.0 { continue }
+        let share: f32 = 1.0 - std.f32.abs(offset.to_f32() - 3.0) * 0.27
+        let p = g.world.parts[i]
+        g.world.parts[i].v = p.v.add(want.sub(p.v).scale(share)).add(v2(0.0, g.world.gravity * STEP * share))
+    }
+}
+
+fn Game.tick(mut g: Game, input: Input) {
+    g.controls(input)
+    g.blow()
+    g.lead()
+    g.world.step()
+    g.world.uncross(4)
+    g.lead()
+    g.world.step()
+    g.world.uncross(4)
+    g.sparks.tick(STEP, 9.0, 0.02)
+}
+
+pub fn Game.frame(mut g: Game, input: Input, mut f: Frame) {
+    if input.tapped(BTN_Y) || input.tapped(BTN_BACK) {
+        let camera = g.camera
+        let cutting = g.cutting
+        g = Game.new(0)
+        g.camera = camera
+        g.cutting = cutting
+        return
+    }
+    let steps = g.clock.steps(input.dt, STEP, 2)
+    let once = input
+    for n in 0..steps {
+        if n > 0 {
+            once.hit = 0
+            once.pressed = false
+            once.wheel = 0.0
+        }
+        g.tick(once)
+    }
+    if steps == 0 && (input.pressed || input.hit != 0) { g.tick(input) }
+    for i in 0..g.world.events.len() { f.event(g.world.events[i], g.camera) }
+    g.world.events.clear()
+    let aspect = clampf(input.aspect, 0.45, 3.0)
+    let half = std.f32.max(16.6 / aspect, 8.6)
+    g.camera.aspect = aspect
+    g.camera.follow(0.0, half - 1.0, half, input.dt, 3.0)
+    g.render(mut f)
+}
+
+fn Game.render(mut g: Game, mut f: Frame) {
+    let alpha = g.clock.alpha(STEP)
+    g.camera.write(mut f.camera, g.clock.time)
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if !b.active { continue }
+        if b.mass <= 0.0 {
+            if b.material == MAT_GROUND { draw_body(mut f.shapes, b, 1.0, Style { material: 1, color: b.color, accent: rgb(0xc9a28a), shadow: 0.0 }) } else { draw_body(mut f.shapes, b, 1.0, Style { material: 2, color: b.color }) }
+            continue
+        }
+        if b.kind == 9 {
+            let p = b.p0.lerp(b.p, alpha)
+            disc(mut f.front, p.x, p.y, b.radius, b.a, Style { material: 13, color: rgb(0xffa53a), glow: 0.9, shadow: 0.3 })
+            quad(mut f.front, p.x, p.y + b.radius, 0.17, 0.07, b.a, Style { material: 2, color: rgb(0x6d3a20), shadow: 0.0 })
+            quad(mut f.front, p.x, p.y - b.radius, 0.17, 0.07, b.a, Style { material: 2, color: rgb(0x6d3a20), shadow: 0.0 })
+            continue
+        }
+        draw_body(mut f.shapes, b, alpha, Style { material: if b.n == 0 { 4u32 } else { 2u32 }, color: b.color })
+    }
+    for k in 0..g.sheets.len() {
+        let s = g.sheets[k]
+        for i in 0..s.count - 1 {
+            if g.world.links[(s.link0 + i).to_u64()].broken { continue }
+            let a = g.world.parts[(s.first + i).to_u64()]
+            let b = g.world.parts[(s.first + i + 1).to_u64()]
+            let color = if (i / 3) % 2 == 0 { s.color } else { s.stripe }
+            line(mut f.lines, a.p0.lerp(a.p, alpha), b.p0.lerp(b.p, alpha), s.width * 1.15, s.width * 1.15, color, if s.cloth { 0.0f32 } else { 3.0 })
+        }
+    }
+    // Poles carry a knob.
+    disc(mut f.front, 9.0, 15.1, 0.28, 0.0, Style { material: 4, color: rgb(0xf2c14e) })
+    disc(mut f.front, 13.0, 8.0, 0.24, 0.0, Style { material: 4, color: rgb(0xf2c14e) })
+    let blade = input_blade(g.cutting)
+    if blade {
+        line(mut f.lines, g.cursor.add(v2(-0.3, -0.3)), g.cursor.add(v2(0.3, 0.3)), 0.05, 0.05, rgb(0xffffff), 1.0)
+        line(mut f.lines, g.cursor.add(v2(-0.3, 0.3)), g.cursor.add(v2(0.3, -0.3)), 0.05, 0.05, rgb(0xffffff), 1.0)
+    } else if g.holding {
+        disc(mut f.front, g.cursor.x, g.cursor.y, 0.22, 0.0, Style { material: 10, color: rgb(0xffffff), alpha: 0.6, glow: 0.4, shadow: 0.0 })
+    } else {
+        sprite(mut f.fx, g.cursor, 0.34, 0.0, rgb(0xffffff), 0.6, FX_RING, 1.0)
+    }
+    g.sparks.draw(mut f.fx)
+    let segments: u32 = 0
+    for i in 0..g.world.links.len() {
+        if g.world.links[i].collide && !g.world.links[i].broken { segments += 1 }
+    }
+    f.hud[0] = g.world.parts.len().to_u32().to_f32()
+    f.hud[1] = segments.to_f32()
+    f.hud[2] = g.sheets.len().to_u32().to_f32()
+    f.hud[3] = if g.world.all_finite() { 1.0 } else { 0.0 }
+    f.hud[4] = g.wind
+    f.hud[5] = if g.cutting { 1.0 } else { 0.0 }
+    f.hud[6] = g.cuts.to_f32()
+}
+
+fn input_blade(on: bool) -> bool { on }

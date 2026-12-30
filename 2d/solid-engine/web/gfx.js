@@ -155,6 +155,7 @@ void main() {
     alpha = 0.78 + 0.2 * rim;
     frag = vec4(color, 1.0) * alpha; return;
   }
+  if (m == 16) { base = mix(base * vec3(0.93, 0.78, 0.76), base * (1.0 + 0.06 * fbm(vUv * 3.0)), smoothstep(0.0, 0.75, 1.0 - e)); frag = vec4(base, 1.0); return; }
   if (m == 11) { base *= 0.82 + 0.18 * step(0.5, fract(vUv.x * 9.0)) + 0.1 * noise(vUv * 30.0); base *= 0.75 + 0.45 * e; }
   else base *= 0.85 + 0.2 * fbm(vUv * 4.0) + 0.2 * e;
   frag = vec4(base, 1.0) * alpha;

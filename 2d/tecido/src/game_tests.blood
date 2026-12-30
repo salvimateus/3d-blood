@@ -1,0 +1,108 @@
+namespace solid
+
+/// Pairs of segments that pass through each other.
+fn crossings(w: World) -> u32 {
+    let count: u32 = 0
+    let segments: Vec<u64> = []
+    for i in 0..w.links.len() {
+        let l = w.links[i]
+        if l.collide && !l.broken && w.parts[l.a.to_u64()].collide { segments.push(i) }
+    }
+    for x in 0..segments.len() {
+        let l = w.links[segments[x]]
+        let a = w.parts[l.a.to_u64()].p
+        let b = w.parts[l.b.to_u64()].p
+        for y in x + 1..segments.len() {
+            let m = w.links[segments[y]]
+            if m.group == l.group && std.f32.abs(m.a.to_f32() - l.a.to_f32()) < 5.0 { continue }
+            let c = w.parts[m.a.to_u64()].p
+            if std.f32.abs(c.x - a.x) > 1.0 || std.f32.abs(c.y - a.y) > 1.0 { continue }
+            if crosses(a, b, c, w.parts[m.b.to_u64()].p) {
+                count += 1
+                if count < 5 {
+                    let px = a.x
+                    let py = a.y
+                    let g1 = l.group
+                    let g2 = m.group
+                    let ia = l.a
+                    let ib = m.a
+                    let _ = dbg("  cross at ($px,$py) groups $g1/$g2 particles $ia/$ib")
+                }
+            }
+        }
+    }
+    count
+}
+
+fn run(mut g: Game, steps: u32, label: str) {
+    for _ in 0..steps {
+        g.blow()
+        g.lead()
+        g.world.step()
+        g.world.uncross(4)
+        g.lead()
+        g.world.step()
+        g.world.uncross(4)
+        g.world.events.clear()
+    }
+    let n = g.world.parts.len()
+    let c = crossings(g.world)
+    let fast: f32 = 0.0
+    let low: f32 = 1.0e9
+    for i in 0..g.world.parts.len() {
+        let p = g.world.parts[i]
+        fast = std.f32.max(fast, p.v.length())
+        low = std.f32.min(low, p.p.y)
+    }
+    let _ = dbg("$label particles=$n crossings=$c fastest=$fast low=$low")
+    assert(g.world.all_finite())
+    assert(low > -0.05)
+}
+
+test "cloth stays whole in the wind, in a pile and when pulled" {
+    let g = Game.new(0)
+    run(mut g, 240, "wind")
+    assert(crossings(g.world) == 0)
+    for i in 0..12u32 {
+        g.drop_sheet(v2(-1.6 + (i % 3).to_f32() * 0.5, 7.0))
+        run(mut g, 40, "drop")
+    }
+    for _ in 0..5u32 { g.drop_weight(v2(-1.6, 9.0)) }
+    run(mut g, 240, "pile")
+    assert(crossings(g.world) == 0)
+    // A fast pull through the curtain.
+    // Takes the middle of the sixth strip of the curtain, wherever the wind has it.
+    g.held = g.sheets[5].first + g.sheets[5].count / 2
+    g.cursor = g.world.parts[g.held.to_u64()].p
+    g.holding = true
+    for s in 0..90u32 {
+        g.cursor = v2(-13.0 + std.f32.min(s.to_f32() * 0.5, 9.0), 7.0)
+        run_quiet(mut g)
+    }
+    g.holding = false
+    run(mut g, 180, "after pull")
+    assert(crossings(g.world) == 0)
+}
+
+fn run_quiet(mut g: Game) {
+    g.blow()
+    g.lead()
+    g.world.step()
+    g.world.uncross(4)
+    g.lead()
+    g.world.step()
+    g.world.uncross(4)
+    g.world.events.clear()
+}
+
+test "a slash cuts only what it passes over" {
+    let g = Game.new(0)
+    let before: u32 = 0
+    for i in 0..g.world.links.len() {
+        if g.world.links[i].broken { before += 1 }
+    }
+    assert(before == 0)
+    g.slash(v2(-16.0, 8.0), v2(-8.0, 8.0))
+    assert(g.cuts >= 20 && g.cuts <= 30)
+    run(mut g, 120, "cut curtain")
+}

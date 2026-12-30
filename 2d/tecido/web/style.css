@@ -1,0 +1,3 @@
+  #tools { position: fixed; left: 50%; top: 4.3rem; translate: -50% 0; display: flex; gap: 0.4rem; flex-wrap: wrap; justify-content: center; width: max-content; max-width: calc(100vw - 1rem); }
+  #cut[aria-pressed="true"] { background: #d0455a; }
+  @media (max-width: 40rem) { #tools { top: 7rem; gap: 0.25rem; } }

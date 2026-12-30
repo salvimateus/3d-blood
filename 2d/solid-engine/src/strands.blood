@@ -1,0 +1,301 @@
+/// Thousands of thin strands: the block descent of AVBD along each chain, with augmented stretch constraints, a
+/// final pass that keeps every length, and a signed distance field that nothing enters.
+namespace solid
+
+/// A signed distance field sampled on a grid, in the frame of the shape that it describes.
+pub struct Field {
+    low: V2 = V2 {}
+    cell: f32 = 0.025
+    w: u64 = 0
+    h: u64 = 0
+    d: Vec<f32> = []
+}
+
+/// The field of a closed polygon: negative inside.
+pub fn Field.from_polygon(points: [V2], cell: f32, pad: f32) -> Field {
+    let low = points[0]
+    let high = points[0]
+    for i in 1..points.len() {
+        low = v2(std.f32.min(low.x, points[i].x), std.f32.min(low.y, points[i].y))
+        high = v2(std.f32.max(high.x, points[i].x), std.f32.max(high.y, points[i].y))
+    }
+    low = low.sub(v2(pad, pad))
+    let w = std.f32.floor((high.x + pad - low.x) / cell).to_u64() + 2
+    let h = std.f32.floor((high.y + pad - low.y) / cell).to_u64() + 2
+    let f = Field { low, cell, w, h }
+    let n = points.len()
+    for j in 0..h {
+        for i in 0..w {
+            let p = v2(low.x + i.to_u32().to_f32() * cell, low.y + j.to_u32().to_f32() * cell)
+            let best: f32 = 1.0e9
+            let odd = false
+            for k in 0..n {
+                let a = points[k]
+                let b = points[(k + 1) % n]
+                let e = b.sub(a)
+                let t = clampf(p.sub(a).dot(e) / std.f32.max(e.dot(e), 1.0e-9), 0.0, 1.0)
+                let q = p.sub(a.add(e.scale(t)))
+                best = std.f32.min(best, q.dot(q))
+                if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) { odd = !odd }
+            }
+            f.d.push(std.f32.sqrt(best) * (if odd { -1.0f32 } else { 1.0 }))
+        }
+    }
+    f
+}
+
+/// Distance and outward direction at `p`; far away outside the grid.
+@inline
+pub fn Field.sample(f: Field, p: V2) -> (f32, V2) {
+    let u = (p.x - f.low.x) / f.cell
+    let v = (p.y - f.low.y) / f.cell
+    if u < 0.0 || v < 0.0 { return (1.0, V2 {}) }
+    let i = u.to_u64()
+    let j = v.to_u64()
+    if i + 1 >= f.w || j + 1 >= f.h { return (1.0, V2 {}) }
+    let a = f.d[j * f.w + i]
+    let b = f.d[j * f.w + i + 1]
+    let c = f.d[(j + 1) * f.w + i]
+    let e = f.d[(j + 1) * f.w + i + 1]
+    let fu = u - i.to_u32().to_f32()
+    let fv = v - j.to_u32().to_f32()
+    let low = a + (b - a) * fu
+    let high = c + (e - c) * fu
+    let d = low + (high - low) * fv
+    let gx = (b - a) * (1.0 - fv) + (e - c) * fv
+    let gy = high - low
+    (d, v2(gx, gy).normal())
+}
+
+/// The pose of the shape that the strands grow on.
+@derive(Copy)
+pub struct Pose {
+    at: V2 = V2 {}
+    angle: f32 = 0.0
+    c: f32 = 1.0
+    s: f32 = 0.0
+}
+
+pub fn pose(at: V2, angle: f32) -> Pose { Pose { at, angle, c: std.f32.cos(angle), s: std.f32.sin(angle) } }
+pub fn Pose.out(m: Pose, local: V2) -> V2 { m.at.add(local.turn(m.c, m.s)) }
+pub fn Pose.into(m: Pose, world: V2) -> V2 { world.sub(m.at).turn(m.c, -m.s) }
+
+pub struct Strands {
+    /// Points in each strand.
+    n: u64 = 16
+    count: u64 = 0
+    x: Vec<V2> = []
+    start: Vec<V2> = []
+    v: Vec<V2> = []
+    lambda: Vec<f32> = []
+    /// Turn of each segment against the one before it, in the groomed shape.
+    turn: Vec<V2> = []
+    /// Root and first direction of each strand, in the frame of the shape.
+    root: Vec<V2> = []
+    grow: Vec<V2> = []
+    /// Points that are left after cuts, and the length of one segment.
+    alive: Vec<u32> = []
+    seg: Vec<f32> = []
+    tint: Vec<f32> = []
+    density: Vec<f32> = []
+}
+
+const GRID_W: u64 = 240
+const GRID_H: u64 = 170
+const GRID_CELL: f32 = 0.1
+pub const SKIN: f32 = 0.014
+
+pub fn Strands.add(mut s: Strands, root: V2, grow: V2, seg: f32, color: f32, shape: Pose) {
+    let at = shape.out(root)
+    let way = grow.turn(shape.c, shape.s)
+    for i in 0..s.n {
+        let p = at.add(way.scale(seg * i.to_u32().to_f32()))
+        s.x.push(p)
+        s.start.push(p)
+        s.v.push(V2 {})
+        s.lambda.push(0.0)
+        s.turn.push(v2(1.0, 0.0))
+    }
+    s.root.push(root)
+    s.grow.push(grow)
+    s.alive.push(s.n.to_u32())
+    s.seg.push(seg)
+    s.tint.push(color)
+    s.count += 1
+}
+
+/// Puts a point outside the field, with no speed toward it.
+@inline
+fn keep_out(field: Field, m: Pose, p: V2) -> (V2, V2, bool) {
+    let local = m.into(p)
+    let (d, out) = field.sample(local)
+    if d >= SKIN { return (p, V2 {}, false) }
+    let way = out.turn(m.c, m.s)
+    (p.add(way.scale(SKIN - d)), way, true)
+}
+
+/// One step. `bend` holds the groomed shape; `drag` is the share of the speed lost in the step.
+pub fn Strands.step(mut s: Strands, field: Field, m: Pose, h: f32, gravity: f32, bend: f32, drag: f32) {
+    let n = s.n
+    let mass: f32 = 0.004
+    let inertia = mass / (h * h)
+    let stretch: f32 = 900.0
+    let fall = gravity * h * h
+    // Start of the step: the guess of each point.
+    for k in 0..s.count {
+        let base = k * n
+        let count = s.alive[k].to_u64()
+        for i in 0..count {
+            let q = base + i
+            s.start[q] = s.x[q]
+            if i == 0 {
+                s.x[q] = m.out(s.root[k])
+            } else {
+                let keep = 1.0 - drag
+                s.x[q] = v2(s.x[q].x + s.v[q].x * h * keep, s.x[q].y + s.v[q].y * h * keep - fall)
+            }
+            s.lambda[q] *= 0.93
+        }
+    }
+    // Block descent along each strand, from the root to the tip.
+    for k in 0..s.count {
+        let base = k * n
+        let count = s.alive[k].to_u64()
+        let seg = s.seg[k]
+        let first = s.grow[k].turn(m.c, m.s)
+        let guess: [V2; 24] = [V2 {}; 24]
+        for i in 0..count { guess[i] = s.x[base + i] }
+        for _ in 0..3 {
+            for i in 1..count {
+                let q = base + i
+                let here = s.x[q]
+                let parent = s.x[q - 1]
+                let hxx = inertia
+                let hxy: f32 = 0.0
+                let hyy = inertia
+                let fx = inertia * (guess[i].x - here.x)
+                let fy = inertia * (guess[i].y - here.y)
+                // Stretch against the parent and against the child.
+                for side in 0..2u32 {
+                    if side == 1 && i + 1 >= count { continue }
+                    let other = if side == 0 { parent } else { s.x[q + 1] }
+                    let d = here.sub(other)
+                    let l = d.length()
+                    if l < 1.0e-6 { continue }
+                    let dir = d.scale(1.0 / l)
+                    let held = if side == 0 { s.lambda[q] } else { s.lambda[q + 1] }
+                    let force = stretch * (l - seg) + held
+                    fx -= dir.x * force
+                    fy -= dir.y * force
+                    hxx += stretch * dir.x * dir.x
+                    hxy += stretch * dir.x * dir.y
+                    hyy += stretch * dir.y * dir.y
+                }
+                // The groomed shape: each segment keeps its turn against the one before.
+                let before = if i == 1 { first } else { parent.sub(s.x[q - 2]).normal() }
+                let t = s.turn[q]
+                let goal = parent.add(before.turn(t.x, t.y).scale(seg))
+                let stiff = bend * (if i == 1 { 8.0f32 } else if i == 2 { 3.0 } else { 1.0 })
+                fx += stiff * (goal.x - here.x)
+                fy += stiff * (goal.y - here.y)
+                hxx += stiff
+                hyy += stiff
+                let det = hxx * hyy - hxy * hxy
+                if det <= 0.0 { continue }
+                s.x[q] = v2(here.x + (hyy * fx - hxy * fy) / det, here.y + (hxx * fy - hxy * fx) / det)
+            }
+            for i in 1..count {
+                let q = base + i
+                s.lambda[q] += stretch * 0.3 * (s.x[q].sub(s.x[q - 1]).length() - seg)
+            }
+        }
+    }
+    s.thicken(h)
+    // Lengths are kept exactly and nothing stays inside the shape: these two come last.
+    for k in 0..s.count {
+        let base = k * n
+        let count = s.alive[k].to_u64()
+        let seg = s.seg[k]
+        let touched: [V2; 24] = [V2 {}; 24]
+        for pass in 0..2u32 {
+            for i in 1..count {
+                let q = base + i
+                let parent = s.x[q - 1]
+                let d = s.x[q].sub(parent)
+                let p = parent.add(d.normal().scale(seg))
+                let (out, way, hit) = keep_out(field, m, p)
+                s.x[q] = out
+                if hit { touched[i] = way }
+                // The middle of the segment may not cut a corner of the shape.
+                let (mid, away, cut) = keep_out(field, m, parent.lerp(out, 0.5))
+                if cut {
+                    let push = mid.sub(parent.lerp(out, 0.5)).scale(2.0)
+                    s.x[q] = out.add(push)
+                    touched[i] = away
+                }
+            }
+            let _ = pass
+        }
+        for i in 1..count {
+            let q = base + i
+            let speed = s.x[q].sub(s.start[q]).scale(1.0 / h).limit(14.0)
+            let way = touched[i]
+            if way.x != 0.0 || way.y != 0.0 {
+                let toward = speed.dot(way)
+                // Friction on the skin.
+                speed = speed.sub(way.scale(std.f32.min(toward, 0.0))).scale(0.86)
+            }
+            s.v[q] = speed
+        }
+        s.v[base] = s.x[base].sub(s.start[base]).scale(1.0 / h)
+    }
+}
+
+/// Hair has body: where points crowd, they move apart along the slope of the crowd.
+fn Strands.thicken(mut s: Strands, h: f32) {
+    if s.density.len() == 0 { s.density = Vec.filled(GRID_W * GRID_H, 0.0) }
+    for i in 0..GRID_W * GRID_H { s.density[i] = 0.0 }
+    let n = s.n
+    for k in 0..s.count {
+        for i in 1..s.alive[k].to_u64() {
+            let p = s.x[k * n + i]
+            let u = p.x / GRID_CELL + 120.0
+            let v = p.y / GRID_CELL + 10.0
+            if u < 1.0 || v < 1.0 || u >= 238.0 || v >= 168.0 { continue }
+            s.density[v.to_u64() * GRID_W + u.to_u64()] += 1.0
+        }
+    }
+    for k in 0..s.count {
+        for i in 2..s.alive[k].to_u64() {
+            let q = k * n + i
+            let p = s.x[q]
+            let u = p.x / GRID_CELL + 120.0
+            let v = p.y / GRID_CELL + 10.0
+            if u < 2.0 || v < 2.0 || u >= 237.0 || v >= 167.0 { continue }
+            let c = v.to_u64() * GRID_W + u.to_u64()
+            let here = s.density[c]
+            if here <= 16.0 { continue }
+            let gx = s.density[c + 1] - s.density[c - 1]
+            let gy = s.density[c + GRID_W] - s.density[c - GRID_W]
+            let l = std.f32.sqrt(gx * gx + gy * gy)
+            if l < 1.0 { continue }
+            let push = std.f32.min((here - 16.0) * 0.00012, 0.004) / l
+            s.x[q] = v2(p.x - gx * push, p.y - gy * push)
+        }
+    }
+    let _ = h
+}
+
+/// Takes the present shape as the groomed one.
+pub fn Strands.groom(mut s: Strands, m: Pose) {
+    let n = s.n
+    for k in 0..s.count {
+        let first = s.grow[k].turn(m.c, m.s)
+        for i in 1..s.alive[k].to_u64() {
+            let q = k * n + i
+            let before = if i == 1 { first } else { s.x[q - 1].sub(s.x[q - 2]).normal() }
+            let now = s.x[q].sub(s.x[q - 1]).normal()
+            s.turn[q] = v2(before.dot(now), before.cross(now))
+        }
+    }
+}
