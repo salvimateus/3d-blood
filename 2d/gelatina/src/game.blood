@@ -9,13 +9,14 @@ const KIND_PLANK: u32 = 3
 const EVENT_GRAB: u32 = 6
 const EVENT_DROP: u32 = 7
 
-/// A hand that holds a point of a jelly (or a block) with soft threads.
+/// A hand that holds a patch of a jelly (or a block) and leads it, damped and with a bounded force.
 pub struct Hand {
     active: bool = false
     pinned: bool = false
-    particle: u32 = 0
-    link0: u64 = 0
-    link1: u64 = 0
+    /// The held particles and the share of the hand in each.
+    ids: Vec<u32> = []
+    share: Vec<f32> = []
+    at: V2 = V2 {}
     body: u32 = 0
     joint: u64 = 0
     hard: bool = false
@@ -39,6 +40,9 @@ pub struct Game {
     compare: bool = false
     spawned: u32 = 0
     wobble: f32 = 0.0
+    /// Jellies that are still to fall, and the time to the next.
+    rain: u32 = 0
+    rain_clock: f32 = 0.0
 }
 
 fn hue(shape: u32) -> f32 {
@@ -59,7 +63,7 @@ fn table(half: f32) -> World {
     w.gravity = 11.0
     w.ground = 0.0
     w.iterations = 8
-    w.particle_speed = 30.0
+    w.particle_speed = 22.0
     w.max_speed = 30.0
     let _ = w.wall(0.0, -3.0, half + 8.0, 3.0, 0x8a5a3c)
     let _ = w.wall(-half - 1.0, 10.0, 1.0, 12.0, 0x5c7a8a)
@@ -170,55 +174,107 @@ fn Game.grab(mut g: Game, at: V2) -> Option<Hand> {
         let j = g.world.pin(NO, BODY + block, at)
         g.world.wake(block.to_u64())
         g.world.events.push(Event { kind: EVENT_GRAB, strength: 1.0, p: at })
-        return .Some(Hand { active: true, hard: true, body: block, joint: j })
+        return .Some(Hand { active: true, hard: true, body: block, joint: j, at })
     }
-    let at_particle = g.near(at, 0.55)
-    if at_particle == NO { return .None }
-    let group = g.world.parts[at_particle.to_u64()].group
-    let anchor = g.world.parts[at_particle.to_u64()].p
-    let hand = g.world.particle(anchor, 0.0, 0.05, 5)
-    g.world.parts[hand.to_u64()].collide = false
-    let link0 = g.world.links.len()
+    let nearest = g.near(at, 0.55)
+    if nearest == NO { return .None }
+    let group = g.world.parts[nearest.to_u64()].group
+    let anchor = g.world.parts[nearest.to_u64()].p
+    let hand = Hand { active: true, at: anchor }
     for i in 0..g.world.parts.len() {
         let p = g.world.parts[i]
         if !p.active || p.group != group || p.mass <= 0.0 { continue }
         let d = p.p.sub(anchor).length()
-        if d < 0.95 {
-            let l = g.world.link(hand, i.to_u32(), 520.0 * p.mass * (1.0 - d / 1.05), false)
-            g.world.links[l.to_u64()].group = 5
+        if d < 0.8 {
+            hand.ids.push(i.to_u32())
+            hand.share.push(clampf(1.25 - d / 0.8, 0.15, 1.0))
         }
     }
+    // The whole body loses some speed while held, so that it swings and settles.
+    for i in 0..g.world.parts.len() {
+        if g.world.parts[i].group == group { g.world.parts[i].drag = 1.4 }
+    }
     g.world.events.push(Event { kind: EVENT_GRAB, strength: 1.0, p: at })
-    .Some(Hand { active: true, particle: hand, link0, link1: g.world.links.len() })
+    .Some(move hand)
 }
 
 fn Game.drop_hand(mut g: Game, i: u64) {
     if !g.hands[i].active { return }
     g.hands[i].active = false
+    g.hands[i].pinned = false
     if g.hands[i].hard {
         let j = g.hands[i].joint
         g.world.joints[j].broken = true
-    } else {
-        let a = g.hands[i].link0
-        let b = g.hands[i].link1
-        for k in a..b { g.world.links[k].broken = true }
-        g.world.parts[g.hands[i].particle.to_u64()].active = false
-        g.world.elements_dirty = true
+    } else if g.hands[i].ids.len() > 0 {
+        let group = g.world.parts[g.hands[i].ids[0].to_u64()].group
+        for k in 0..g.world.parts.len() {
+            if g.world.parts[k].group == group { g.world.parts[k].drag = 0.05 }
+        }
+        g.hands[i].ids.clear()
+        g.hands[i].share.clear()
     }
 }
 
+/// Where the hand goes; it keeps its own pace, so that a fast pointer does not tear the jelly.
 fn Game.carry(mut g: Game, i: u64, to: V2) {
     if !g.hands[i].active || g.hands[i].pinned { return }
     let inside = v2(clampf(to.x, -13.2, 13.2), clampf(to.y, 0.15, 17.6))
     if g.hands[i].hard {
         let j = g.hands[i].joint
         let was = g.world.joints[j].ra
-        g.world.joints[j].ra = was.add(inside.sub(was).limit(0.45))
+        g.world.joints[j].ra = was.add(inside.sub(was).limit(0.3))
         g.world.wake(g.hands[i].body.to_u64())
     } else {
-        let k = g.hands[i].particle.to_u64()
-        let step = inside.sub(g.world.parts[k].p).limit(0.45)
-        g.world.parts[k].v = step.scale(1.0 / STEP)
+        g.hands[i].at = g.hands[i].at.add(inside.sub(g.hands[i].at).limit(0.3))
+    }
+}
+
+/// Leads the middle of each held patch to its hand. The patch may still turn, so the rest of the jelly swings.
+fn Game.lead(mut g: Game) {
+    for h in 0..g.hands.len() {
+        if !g.hands[h].active || g.hands[h].hard || g.hands[h].ids.len() == 0 { continue }
+        let middle = V2 {}
+        let speed = V2 {}
+        let total: f32 = 0.0
+        for n in 0..g.hands[h].ids.len() {
+            let p = g.world.parts[g.hands[h].ids[n].to_u64()]
+            let s = g.hands[h].share[n]
+            middle = middle.add(p.p.scale(s))
+            speed = speed.add(p.v.scale(s))
+            total += s
+        }
+        middle = middle.scale(1.0 / total)
+        speed = speed.scale(1.0 / total)
+        let want = g.hands[h].at.sub(middle).scale(13.0).limit(20.0)
+        let fix = want.sub(speed).limit(2.6)
+        // The whole body is carried too, else a large soft one trails far behind: it keeps its place under the
+        // hand and takes off most of its weight. A uniform push does not deform it.
+        let group = g.world.parts[g.hands[h].ids[0].to_u64()].group
+        let centre = V2 {}
+        let going = V2 {}
+        let count: f32 = 0.0
+        for i in 0..g.world.parts.len() {
+            let p = g.world.parts[i]
+            if !p.active || p.group != group { continue }
+            centre = centre.add(p.p)
+            going = going.add(p.v)
+            count += 1.0
+        }
+        centre = centre.scale(1.0 / count)
+        going = going.scale(1.0 / count)
+        let under = g.hands[h].at.sub(v2(0.0, 0.25))
+        let carry = under.sub(centre).scale(7.0).limit(16.0).sub(going).limit(0.9).add(v2(0.0, g.world.gravity * STEP * 0.85))
+        for i in 0..g.world.parts.len() {
+            if g.world.parts[i].group == group { g.world.parts[i].v = g.world.parts[i].v.add(carry) }
+        }
+        for n in 0..g.hands[h].ids.len() {
+            let k = g.hands[h].ids[n].to_u64()
+            let s = g.hands[h].share[n]
+            let p = g.world.parts[k]
+            // Also take off the shaking inside the patch, and hold its weight.
+            let calm = speed.sub(p.v).scale(0.18 * s)
+            g.world.parts[k].v = p.v.add(fix.scale(std.f32.min(s * 1.3, 1.0))).add(calm).add(v2(0.0, g.world.gravity * STEP * s))
+        }
     }
 }
 
@@ -238,6 +294,35 @@ fn Game.drop_block(mut g: Game, at: V2) {
     if g.compare { return }
     let _ = g.block(clampf(at.x, -11.5, 11.5), y, 1.0, 0.75, 28.0)
     g.world.events.push(Event { kind: EVENT_DROP, strength: 2.0, p: at })
+}
+
+/// Small jellies fall one after the other until a hundred have joined.
+fn Game.pour(mut g: Game) {
+    if g.rain == 0 || g.compare { return }
+    g.rain_clock += STEP
+    if g.rain_clock < 0.09 { return }
+    g.rain_clock = 0.0
+    g.rain -= 1
+    if g.world.parts.len() > 5200 {
+        g.rain = 0
+        return
+    }
+    // Squares and balls with regular meshes: a crowd of them stays whole.
+    let size = g.rng.range(0.52, 0.68)
+    let slot = (g.rain * 7) % 17
+    let x = -11.4 + slot.to_f32() * 1.42 + g.rng.range(-0.08, 0.08)
+    let at = v2(x, if g.rain % 2 == 0 { 14.6f32 } else { 16.4 })
+    g.group += 1
+    let mu = g.rng.range(220.0, 420.0) * g.stiffness
+    let mass = size * size * 3.6
+    let blob = if g.rng.next() % 2 == 0 {
+        g.world.soft_box(at.x, at.y, size * 0.9, size * 0.9, 3, 3, mu, mass, g.group)
+    } else {
+        g.world.soft_disc(at.x, at.y, size, 2, mu, mass, g.group)
+    }
+    blob.color = hue((g.rng.next() % 7).to_u32())
+    g.blobs.push(move blob)
+    g.world.events.push(Event { kind: EVENT_DROP, strength: 0.4, p: at })
 }
 
 fn Game.restiffen(mut g: Game, factor: f32) {
@@ -264,15 +349,11 @@ fn Game.controls(mut g: Game, input: Input) {
     let main = g.hands[0].active && !g.hands[0].pinned
     if holding && !main && (input.pressed || input.tapped(BTN_A)) {
         // A new grab takes the free hand; a nail stays where it was left.
-        if g.hands[0].pinned && !g.hands[1].active {
-            let h = g.hands[0].particle
-            let _ = h
-        }
         if g.hands[0].pinned {
             if g.hands[1].pinned { g.drop_hand(1) }
-            if g.grab(g.cursor) is .Some(hand) { g.hands[1] = hand }
+            if g.grab(g.cursor) is .Some(hand) { g.hands[1] = move hand }
         } else {
-            if g.grab(g.cursor) is .Some(hand) { g.hands[0] = hand }
+            if g.grab(g.cursor) is .Some(hand) { g.hands[0] = move hand }
         }
     }
     let active: u64 = if g.hands[1].active && !g.hands[1].pinned { 1 } else { 0 }
@@ -289,10 +370,11 @@ fn Game.controls(mut g: Game, input: Input) {
     // A second finger is a second hand.
     if input.touches > 1 {
         let second = g.camera.unproject(input.x2, input.y2)
-        if !g.hands[1].active { if g.grab(second) is .Some(hand) { g.hands[1] = hand } }
+        if !g.hands[1].active { if g.grab(second) is .Some(hand) { g.hands[1] = move hand } }
         g.carry(1, second)
     }
     if input.tapped(BTN_X) { g.add_one(g.cursor) }
+    if input.tapped(BTN_RIGHT) { g.rain = 100 }
     if input.tapped(BTN_B) {
         if g.hands[0].pinned || g.hands[1].pinned {
             g.drop_hand(0)
@@ -436,6 +518,15 @@ fn World.project(mut w: World, k: u64) {
 
 fn Game.tick(mut g: Game, input: Input) {
     g.controls(input)
+    g.pour()
+    g.lead()
+    // A crowded table is solved in half steps, so that soft pieces under a pile do not cross.
+    if g.world.parts.len() > 1400 {
+        g.world.h = STEP * 0.5
+        g.world.step()
+    } else {
+        g.world.h = STEP
+    }
     g.world.step()
     if g.compare {
         g.other.xpbd_step()
@@ -578,7 +669,7 @@ fn Game.render(mut g: Game, mut f: Frame) {
     }
     for i in 0..g.hands.len() {
         if !g.hands[i].active { continue }
-        let p = if g.hands[i].hard { g.world.joints[g.hands[i].joint].ra } else { g.world.parts[g.hands[i].particle.to_u64()].p }
+        let p = if g.hands[i].hard { g.world.joints[g.hands[i].joint].ra } else { g.hands[i].at }
         let pinned = g.hands[i].pinned
         if pinned {
             disc(mut f.front, p.x + offset, p.y, 0.2, 0.0, Style { material: 4, color: rgb(0xd9d9e6) })

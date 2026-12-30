@@ -75,3 +75,24 @@ test "a shot topples pieces and nothing passes the ground" {
         }
     }
 }
+
+test "a full pull sends every critter past the far tower" {
+    for kind in [SHOT_PLAIN, SHOT_IRON, SHOT_SPLIT, SHOT_BOMB, SHOT_JELLY, SHOT_SHOCK] {
+        let g = Game.new(2)
+        for i in 1..g.world.bodies.len() { g.world.bodies[i].active = false }
+        for i in 0..g.world.parts.len() { g.world.parts[i].active = false }
+        for i in 0..g.world.links.len() { g.world.links[i].broken = true }
+        for i in 0..g.world.joints.len() { g.world.joints[i].broken = true }
+        g.queue[0] = kind
+        g.aim = v2(-0.87, -0.5)
+        g.launch()
+        let far: f32 = -100.0
+        for _ in 0..240u32 {
+            g.tick()
+            g.world.events.clear()
+            if g.shot_at() is .Some(p) { far = std.f32.max(far, p.x) }
+        }
+        let _ = dbg("kind=$kind reaches x=$far")
+        assert(far > 34.0)
+    }
+}

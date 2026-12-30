@@ -232,6 +232,19 @@ fn World.banner(mut w: World, mut s: Stage, x: f32, y: f32, color: u32) {
     s.ropes.push(Rope { first, count: 10, width: 0.3, color: rgb(color), material: 1.0, wind: 1.0 })
 }
 
+/// A pennant on a pole that is glued to the block under it: both fall together.
+fn World.flag(mut w: World, mut s: Stage, x: f32, base: f32, color: u32, holder: u32) {
+    let pole = box_body(x, base + 0.8, 0.07, 0.8, MAT_WOOD)
+    pole.color = rgb(0x5a3a26)
+    let id = w.add(move pole)
+    let j = w.weld(BODY + holder, BODY + id, v2(x, base), 0.0)
+    w.joints[j].strength = 90.0
+    let first = w.parts.len().to_u32()
+    w.banner(mut s, x, base + 1.5, color)
+    w.parts[first.to_u64()].mass = 0.18
+    let _ = w.pin(first, BODY + id, v2(x, base + 1.5))
+}
+
 fn lesson_wood(mut w: World, mut s: Stage) {
     let y = w.story(mut s, 5.0, 0.0, 1.7, 2.0, MAT_WOOD, MAT_WOOD)
     w.panes(mut s, 5.0, 0.0, 1.7, 2.0)
@@ -302,12 +315,15 @@ fn castle(mut w: World, mut s: Stage) {
     }
     w.veg(mut s, 2.8, lintel_top)
     let merlon: f32 = 0.0
+    let first_merlon = w.bodies.len().to_u32()
     for i in 0..4u32 { merlon = w.block(mut s, 0.3 + i.to_f32() * 1.66, lintel_top, 0.3, 0.3, MAT_STONE) }
     let _ = merlon
     w.veg(mut s, 1.15, lintel_top)
     w.veg(mut s, 4.45, lintel_top)
-    w.banner(mut s, 0.3, lintel_top + 2.2, 0x9a4fa8)
-    let _ = w.prop_at(0.3, lintel_top + 1.4, 0.07, 0.8)
+    w.flag(mut s, 0.3, lintel_top + 0.6, 0x9a4fa8, first_merlon)
+
+    // Powder at the foot of the gate.
+    let _ = w.tnt(2.8, 0.0)
 
     // Glass pavilion on two jelly shock absorbers.
     let pad = w.jelly(mut s, 7.6, 0.0, 0.55, 0.5, 1600.0, 0xff5a8c)
@@ -327,6 +343,7 @@ fn castle(mut w: World, mut s: Stage) {
     for course in 0..3u32 {
         let m = if course == 1 { MAT_BRICK } else { MAT_STONE }
         for i in [0u32, 1, 3, 4] { let _ = w.block(mut s, 11.4 + i.to_f32() * 1.0, keep, 0.48, 0.36, m) }
+        if course == 0 { let _ = w.tnt(13.4, keep) }
         keep += 0.72
     }
     keep = w.block(mut s, 13.4, keep, 2.5, 0.16, MAT_WOOD)
@@ -335,6 +352,7 @@ fn castle(mut w: World, mut s: Stage) {
     for course in 0..3u32 {
         let m = if course == 0 { MAT_BRICK } else { MAT_STONE }
         for i in [0u32, 1, 3, 4] { let _ = w.block(mut s, 11.7 + i.to_f32() * 0.85, keep, 0.4, 0.34, m) }
+        if course == 0 { let _ = w.tnt(13.4, keep) }
         keep += 0.68
     }
     let terrace = w.block(mut s, 13.4, keep, 2.3, 0.18, MAT_WOOD)
@@ -365,7 +383,7 @@ fn castle(mut w: World, mut s: Stage) {
     // A wrecking ball between the rack and the giant.
     let _ = w.prop_at(21.6, 14.4, 1.4, 0.2)
     let _ = w.prop_at(22.8, 7.2, 0.18, 7.2)
-    w.hang(mut s, 20.6, 14.2, 6.0, 1.0)
+    w.hang(mut s, 20.6, 14.2, 7.4, 1.35)
 
     // Jelly and stone in turn, with powder.
     let stack: f32 = 0.0
@@ -395,6 +413,10 @@ fn castle(mut w: World, mut s: Stage) {
     for course in 0..4u32 {
         let m = if course % 2 == 1 { MAT_BRICK } else { MAT_STONE }
         for i in 0..4u32 {
+            if course == 0 && i == 2 {
+                let _ = w.tnt(x - 1.65 + i.to_f32() * 1.1, tier)
+                continue
+            }
             let _ = w.block(mut s, x - 1.65 + i.to_f32() * 1.1, tier, 0.54, 0.42, m)
         }
         tier += 0.84
@@ -411,24 +433,27 @@ fn castle(mut w: World, mut s: Stage) {
     w.veg(mut s, x - 1.2, tier)
     w.veg(mut s, x + 1.2, tier)
     let spire = w.story(mut s, x, tier, 0.75, 1.5, MAT_WOOD, MAT_STONE)
+    let roof = w.bodies.len().to_u32() - 1
     w.robot(x, tier)
     let s1 = w.block(mut s, x, spire, 0.34, 0.4, MAT_STONE)
     let s2 = w.block(mut s, x, s1, 0.28, 0.4, MAT_STONE)
     w.veg(mut s, x, s2)
-    w.banner(mut s, x + 0.9, spire + 2.6, 0xd1583c)
-    let _ = w.prop_at(x + 0.9, spire + 1.8, 0.07, 0.8)
+    w.flag(mut s, x + 0.6, spire, 0xd1583c, roof)
 
-    // The water tower at the far end.
-    let w1 = w.story(mut s, 37.0, 0.0, 1.4, 2.4, MAT_WOOD, MAT_WOOD)
-    let w2 = w.story(mut s, 37.0, w1, 1.3, 2.2, MAT_WOOD, MAT_STEEL)
-    let tank = w.block(mut s, 37.0, w2, 1.1, 1.1, MAT_STEEL)
-    w.bodies[w.bodies.len() - 1].scale_mass(0.35)
-    w.veg(mut s, 37.0, tank)
-
-    // Dominoes from the gate to the powder.
-    for i in 0..5u32 {
-        let _ = w.block(mut s, 34.0 + i.to_f32() * 0.36, 0.0, 0.08, 0.55, MAT_WOOD)
+    // The brick watchtower at the far end.
+    let tower: f32 = 0.0
+    for course in 0..10u32 {
+        let m = if course % 4 == 3 { MAT_STONE } else { MAT_BRICK }
+        if course == 5 {
+            tower = w.block(mut s, 36.0, tower, 1.5, 0.18, MAT_WOOD)
+            let _ = w.tnt(36.0, tower)
+        }
+        for side in [-0.95f32, 0.95] { let _ = w.block(mut s, 36.0 + side, tower, 0.46, 0.4, m) }
+        tower += 0.8
     }
+    tower = w.block(mut s, 36.0, tower, 1.7, 0.18, MAT_WOOD)
+    w.veg(mut s, 35.2, tower)
+    w.robot(36.8, tower)
 }
 
 /// Builds a stage. The body 0 is the ground.

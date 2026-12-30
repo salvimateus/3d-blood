@@ -49,6 +49,83 @@ test "the table rests, keeps its volume and nothing passes the floor" {
     check(g.world, "crowded")
 }
 
+fn turned(w: World) -> u32 {
+    let count: u32 = 0
+    for k in 0..w.tris.len() {
+        let t = w.tris[k]
+        let a = w.parts[t.a.to_u64()].p
+        let e1 = w.parts[t.b.to_u64()].p.sub(a)
+        let e2 = w.parts[t.c.to_u64()].p.sub(a)
+        let f1 = v2(e1.x * t.gb.x + e2.x * t.gc.x, e1.y * t.gb.x + e2.y * t.gc.x)
+        let f2 = v2(e1.x * t.gb.y + e2.x * t.gc.y, e1.y * t.gb.y + e2.y * t.gc.y)
+        if f1.cross(f2) < 0.0 { count += 1 }
+    }
+    count
+}
+
+test "a fast yank turns no triangle for good and the jelly follows the hand" {
+    // The ring, the big cube and the flan, each yanked up and sideways in 0.25 s.
+    for (from, to) in [(v2(0.2, 2.3), v2(0.0, 10.0)), (v2(-2.6, 2.0), v2(5.0, 8.0)), (v2(-7.0, 1.2), v2(-1.0, 9.0))] {
+        let g = Game.new(0)
+        play(mut g, 60, Input {})
+        g.cursor = from
+        g.hands.push(Hand {})
+        g.hands.push(Hand {})
+        if g.grab(from) is .Some(hand) { g.hands[0] = move hand }
+        assert(g.hands[0].active)
+        let worst: u32 = 0
+        for s in 0..90u32 {
+            let t = std.f32.min((s + 1).to_f32() / 15.0, 1.0)
+            g.carry(0, from.lerp(to, t))
+            g.lead()
+            g.world.step()
+            g.world.events.clear()
+            worst = std.num.max(worst, turned(g.world))
+            if s % 10 == 0 {
+                let q = g.world.parts[g.hands[0].ids[0].to_u64()]
+                let qx = q.p.x
+                let qy = q.p.y
+                let vy = q.v.y
+                let n = g.hands[0].ids.len()
+                let _ = dbg("  s=$s q=($qx,$qy) vy=$vy held=$n")
+            }
+        }
+        let held = V2 {}
+        for n in 0..g.hands[0].ids.len() { held = held.add(g.world.parts[g.hands[0].ids[n].to_u64()].p) }
+        held = held.scale(1.0 / g.hands[0].ids.len().to_u32().to_f32())
+        let away = held.sub(to).length()
+        let now = turned(g.world)
+        g.drop_hand(0)
+        play(mut g, 180, Input {})
+        let later = turned(g.world)
+        let _ = dbg("yank: turned at most $worst, after 1.5 s $now, after release $later; held patch $away from the pointer")
+        check(g.world, "after yank")
+        assert(later == 0)
+        assert(away < 1.0)
+    }
+}
+
+test "the rain of jellies stays whole" {
+    let g = Game.new(0)
+    g.rain = 100
+    for s in 0..900u32 {
+        g.tick(Input {})
+        g.world.events.clear()
+        if s % 100 == 99 {
+            let n = g.blobs.len()
+            let t = turned(g.world)
+            let fast: f32 = 0.0
+            for i in 0..g.world.parts.len() { fast = std.f32.max(fast, g.world.parts[i].v.length()) }
+            let _ = dbg("  s=$s jellies=$n turned=$t fastest=$fast")
+        }
+    }
+    let jellies = g.blobs.len()
+    let folded = turned(g.world)
+    let _ = dbg("rain: $jellies jellies, $folded triangles turned")
+    check(g.world, "rain")
+    assert(folded < 15)
+}
+
 test "the block of the paper rests on the soft cube with AVBD" {
     let g = Game.new(1)
     play(mut g, 420, Input {})

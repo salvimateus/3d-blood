@@ -2,11 +2,11 @@
 // eslint-disable-next-line no-unused-vars
 const THEME = {
   title: 'Gelatina 2D',
-  keys: { Space: 'A', KeyF: 'X', KeyG: 'B', Digit1: 'LB', Digit2: 'RB', KeyC: 'BACK', KeyR: 'Y', KeyZ: 'DOWN', KeyX: 'UP' },
+  keys: { Space: 'A', KeyF: 'X', KeyG: 'B', Digit1: 'LB', Digit2: 'RB', KeyC: 'BACK', KeyR: 'Y', KeyZ: 'DOWN', KeyX: 'UP', KeyH: 'RIGHT' },
   axes: { lx: [['KeyA', 'ArrowLeft'], ['KeyD', 'ArrowRight']], ly: [['KeyS', 'ArrowDown'], ['KeyW', 'ArrowUp']], rx: [[], []], ry: [[], []], rt: [[], []], lt: [[], []] },
   hints: [
-    'Arraste as geleias e jogue · botão direito prega e permite esticar · F nova geleia · G bloco pesado · 1/2 mole ou firme · Z/X gravidade · C comparar · R recomeçar',
-    'Analógico move · A agarra · RB prega (solta com B) · X nova geleia · B bloco pesado · LB/RB mole ou firme · ↑↓ gravidade · View comparar · Y recomeçar',
+    'Arraste as geleias e jogue · botão direito prega e permite esticar · F nova geleia · H chuva de geleia · G bloco pesado · 1/2 mole ou firme · Z/X gravidade · C comparar · R recomeçar',
+    'Analógico move · A agarra · RB prega (solta com B) · X nova geleia · → chuva · B bloco pesado · LB/RB mole ou firme · ↑↓ gravidade · View comparar · Y recomeçar',
     'Arraste as geleias · dois dedos esticam · use os botões',
   ],
   stats: (hud) => `${hud[0].toFixed(0)} partículas · ${hud[1].toFixed(0)} triângulos · ${hud[2].toFixed(0)} geleias`,

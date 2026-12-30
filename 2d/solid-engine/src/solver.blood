@@ -55,7 +55,7 @@ fn World.constraint(w: World, i: u64) -> (f32, f32) {
 fn World.force(w: World, i: u64) -> (f32, f32) {
     let (cn, ct) = w.constraint(i)
     let c = w.contacts[i]
-    let fn_ = std.f32.max(c.ln - c.kn * cn, 0.0)
+    let fn_ = clampf(c.ln - c.kn * cn, 0.0, c.limit)
     let bound = c.mu * fn_
     (fn_, clampf(c.lt - c.kt * ct, -bound, bound))
 }
@@ -299,7 +299,7 @@ fn World.primal_particles(mut w: World) {
                 h.stamp(t, c.kt * weight * weight)
             }
         }
-        let step = h.solve(f).limit(PARTICLE_STEP)
+        let step = h.solve(f).limit(clampf(p.radius * 1.1, 0.035, PARTICLE_STEP))
         w.parts[i].p = p.p.add(step)
     }
 }
@@ -310,17 +310,19 @@ fn World.dual(mut w: World) {
         let c = w.contacts[i]
         if w.still_of(c.i0) && w.still_of(c.i1) && w.still_of(c.i2) { continue }
         let (cn, ct) = w.constraint(i)
-        let fn_ = std.f32.max(c.ln - c.kn * cn, 0.0)
+        let fn_ = clampf(c.ln - c.kn * cn, 0.0, c.limit)
         let bound = c.mu * fn_
         let raw = c.lt - c.kt * ct
         let ft = clampf(raw, -bound, bound)
-        let soft = c.i0 < BODY || c.i1 < BODY
-        let beta: f32 = if soft { BETA_SOFT } else { w.beta }
+        // Soft contacts carry a bound; chains and ropes ramp gently but may hold any load.
+        let particle = c.i0 < BODY || c.i1 < BODY
+        let beta: f32 = if particle { BETA_SOFT } else { w.beta }
+        let top = if c.limit < 1.0e11 { SOFT_K_MAX } else { w.k_max }
         w.contacts[i].ln = fn_
         w.contacts[i].lt = ft
-        if fn_ > 0.0 { w.contacts[i].kn = std.f32.min(c.kn + beta * std.f32.abs(cn), w.k_max) }
+        if fn_ > 0.0 { w.contacts[i].kn = std.f32.min(c.kn + beta * std.f32.abs(cn), top) }
         if std.f32.abs(raw) <= bound {
-            w.contacts[i].kt = std.f32.min(c.kt + beta * std.f32.abs(ct), w.k_max)
+            w.contacts[i].kt = std.f32.min(c.kt + beta * std.f32.abs(ct), top)
             w.contacts[i].stick = fn_ > 0.0 && std.f32.abs(ct) < 0.01
         } else {
             w.contacts[i].stick = false
@@ -532,6 +534,41 @@ fn World.adjacency(mut w: World) {
     }
 }
 
+/// A triangle that turned over, or nearly, goes back toward its rest shape in the turn that fits it best.
+/// Both positions of the step move together, so that the repair adds no speed.
+fn World.untangle(mut w: World) {
+    for k in 0..w.tris.len() {
+        let t = w.tris[k]
+        let a = t.a.to_u64()
+        let b = t.b.to_u64()
+        let c = t.c.to_u64()
+        let e1 = w.parts[b].p.sub(w.parts[a].p)
+        let e2 = w.parts[c].p.sub(w.parts[a].p)
+        let f1 = v2(e1.x * t.gb.x + e2.x * t.gc.x, e1.y * t.gb.x + e2.y * t.gc.x)
+        let f2 = v2(e1.x * t.gb.y + e2.x * t.gc.y, e1.y * t.gb.y + e2.y * t.gc.y)
+        if f1.cross(f2) > 0.22 { continue }
+        // Rest edges are the inverse of the gradient rows.
+        let det = t.gb.cross(t.gc)
+        if std.f32.abs(det) < 1.0e-9 { continue }
+        let r1 = v2(t.gc.y, -t.gc.x).scale(1.0 / det)
+        let r2 = v2(-t.gb.y, t.gb.x).scale(1.0 / det)
+        let angle = std.f32.atan2(f1.y - f2.x, f1.x + f2.y)
+        let q1 = r1.rotate(angle)
+        let q2 = r2.rotate(angle)
+        let middle = w.parts[a].p.add(w.parts[b].p).add(w.parts[c].p).scale(1.0 / 3.0)
+        let corner = middle.sub(q1.add(q2).scale(1.0 / 3.0))
+        let goals: [V2; 3] = [corner, corner.add(q1), corner.add(q2)]
+        let ids: [u64; 3] = [a, b, c]
+        for n in 0..3 {
+            let i = ids[n]
+            if w.parts[i].mass <= 0.0 { continue }
+            let step = goals[n].sub(w.parts[i].p).scale(0.3)
+            w.parts[i].p = w.parts[i].p.add(step)
+            w.parts[i].p0 = w.parts[i].p0.add(step)
+        }
+    }
+}
+
 /// How far below its centre a body reaches.
 fn lowest_of(b: Body) -> f32 {
     if b.n == 0 { return b.radius }
@@ -710,6 +747,7 @@ pub fn World.step(mut w: World) {
         w.dual()
     }
     w.fracture()
+    w.untangle()
     w.finish()
     w.sleep()
     w.report()

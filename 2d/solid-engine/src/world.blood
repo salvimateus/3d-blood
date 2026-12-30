@@ -24,6 +24,8 @@ pub struct Particle {
     drag: f32 = 0.05
     /// How much wind pushes it, for the games that have wind.
     sail: f32 = 0.0
+    /// Part of a soft body: its contacts have a bounded stiffness and force.
+    soft: bool = false
 }
 
 /// A distance constraint between two particles. `hard` uses the augmented multiplier; else it is a spring.
@@ -116,6 +118,8 @@ pub struct Contact {
     ln: f32 = 0.0
     lt: f32 = 0.0
     mu: f32 = 0.5
+    /// Bound of the normal force.
+    limit: f32 = 1.0e12
     key: u64 = 0
     stick: bool = false
 }
@@ -218,6 +222,9 @@ pub fn World.triangle(mut w: World, a: u32, b: u32, c: u32, mu: f32, lambda: f32
     let gb = v2(e2.y, -e2.x).scale(1.0 / det)
     let gc = v2(-e1.y, e1.x).scale(1.0 / det)
     w.tris.push(Tri { a, b, c, gb, gc, area: std.f32.abs(det) * 0.5, mu, lambda })
+    w.parts[a.to_u64()].soft = true
+    w.parts[b.to_u64()].soft = true
+    w.parts[c.to_u64()].soft = true
     w.elements_dirty = true
 }
 
