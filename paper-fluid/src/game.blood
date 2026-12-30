@@ -1,0 +1,383 @@
+/// Scenes, player actions and the goals of the mission.
+namespace fluid
+
+pub const CALM: u32 = 0
+pub const DAM: u32 = 1
+pub const STORM: u32 = 2
+pub const FALLS: u32 = 3
+
+pub const INPUTS: u64 = 24
+pub const HUD: u64 = HUD_EXTRA
+const MISSION_SECONDS: f32 = 90.0
+pub const PORT_X: f32 = 2.42
+pub const PORT_Z: f32 = 0.62
+
+pub struct Game {
+    scene: u32 = 0
+    mission: bool = false
+    depth: f32 = 0.5
+    scored: u32 = 0
+    timer: f32 = 90.0
+    /// 0 playing, 1 won, 2 lost.
+    outcome: u32 = 0
+    wave_time: f32 = 0.0
+    wave_clock: f32 = 0.0
+    gate: f32 = 0.0
+    gate_open: bool = false
+    tilt_x: f32 = 0.0
+    tilt_z: f32 = 0.0
+    dropped: u32 = 0
+    held_drop: bool = false
+    held_wave: bool = false
+    pointer_body: u64 = 0
+    /// 0 nothing, 1 stirring, 2 dragging a toy.
+    pointer_mode: u32 = 0
+    grab_depth: f32 = 0.0
+    last_point: V3 = V3 {}
+    stir: V3 = V3 {}
+    stir_speed: V3 = V3 {}
+    inflow_carry: f32 = 0.0
+    full: u64 = 0
+}
+
+pub fn Sim.gravity(s: Sim) -> V3 {
+    let g = GRAVITY * s.gravity_scale
+    let x = std.f32.sin(s.game.tilt_x)
+    let z = std.f32.sin(s.game.tilt_z)
+    v3(x, 0.0 - std.f32.sqrt(std.f32.max(1.0 - x * x - z * z, 0.2)), z).scale(g)
+}
+
+fn Sim.toy(mut s: Sim, kind: u32, x: f32, y: f32, z: f32, yaw: f32) {
+    s.bodies.push(Body.new(kind, v3(x, y, z), yaw))
+}
+
+/// Puts a scene together: obstacles first, then toys, then water around both.
+pub fn load_scene(mut s: Sim, scene: u32, depth: f32, mission: bool) {
+    s.game = Game { scene, depth, mission }
+    s.n = 0
+    s.step_count = 0
+    s.time = 0.0
+    s.obstacles.clear()
+    s.bodies.clear()
+    for d in 0..SECONDARY { s.drops[d].life = 0.0 }
+    s.drain.reset()
+    for i in 0..NODES {
+        s.q[i] = 0.0
+        s.mc[i] = 0.0
+    }
+    // The port corner has one mooring post in every scene but the dam.
+    if scene == CALM || scene == STORM { s.obstacles.push(Obstacle { center: v3(PORT_X, 0.4, PORT_Z), half: v3(0.0, 0.4, 0.0), radius: 0.05 }) }
+    if scene == DAM {
+        s.obstacles.push(Obstacle { center: v3(1.85, 0.4, 0.55), half: v3(0.0, 0.4, 0.0), radius: 0.11 })
+        s.obstacles.push(Obstacle { center: v3(1.85, 0.4, 1.25), half: v3(0.0, 0.4, 0.0), radius: 0.11 })
+        s.obstacles.push(Obstacle { center: v3(2.45, 0.3, 0.9), half: v3(0.09, 0.3, 0.09), radius: 0.0 })
+        // The gate stays last so that it can lift.
+        s.obstacles.push(Obstacle { center: v3(1.03, 0.6, LZ * 0.5), half: v3(0.035, 0.6, LZ * 0.5 + 0.05), radius: 0.0 })
+    }
+    if scene == FALLS { s.obstacles.push(Obstacle { center: v3(0.2, 0.8, LZ * 0.5), half: v3(0.22, 0.035, 0.5), radius: 0.0 }) }
+
+    let y = if scene == DAM { 0.3 } else if scene == FALLS { 0.2 } else { depth + 0.02 }
+    if scene == DAM {
+        s.toy(BOAT, 0.55, 1.02, 0.9, 0.0)
+        s.toy(DUCK, 1.45, y, 0.35, 2.4)
+        s.toy(CRATE, 1.4, y, 0.9, 0.3)
+        s.toy(CRATE, 2.15, y, 1.3, 0.9)
+        s.toy(BARREL, 1.5, y, 1.35, 0.0)
+        s.toy(BARREL, 2.2, y, 0.4, 0.0)
+        s.toy(DUCK, 2.6, y, 1.2, 3.6)
+        s.toy(BALL, 1.3, y, 0.6, 0.0)
+    } else {
+        s.toy(BOAT, 0.95, y, 1.0, -0.15)
+        s.toy(DUCK, 1.55, y, 1.28, 2.8)
+        s.toy(DUCK, 1.75, y, 0.72, 0.7)
+        s.toy(DUCK, 2.45, y, 1.25, 4.0)
+        s.toy(CRATE, 0.45, y + 0.05, 0.42, 0.5)
+        s.toy(BARREL, 2.6, y, 0.95, 0.0)
+        s.toy(CRATE, 1.25, y + 0.05, 0.32, 1.2)
+        s.toy(BALL, 2.05, 0.15, 1.02, 0.0)
+        s.toy(BARREL, 0.4, y, 1.45, 0.0)
+    }
+    build_static(mut s)
+    stamp_bodies(mut s)
+    let edge = DX * 0.04
+    if scene == DAM {
+        s.fill(v3(edge, edge, edge), v3(0.99, depth * 1.8, LZ - edge))
+        s.fill(v3(1.08, edge, edge), v3(LX - edge, depth * 0.24, LZ - edge))
+    } else if scene == FALLS {
+        s.fill(v3(edge, edge, edge), v3(LX - edge, depth * 0.3, LZ - edge))
+        s.game.full = (LX * depth * 0.95 * LZ / (DX * DX * DX * 0.125)).to_u64()
+    } else {
+        s.fill(v3(edge, edge, edge), v3(LX - edge, depth, LZ - edge))
+    }
+    s.volume_start = 0.0
+    s.n_start = s.n
+}
+
+/// Lifts the dam gate out of the tank.
+fn lift_gate(mut s: Sim) {
+    if s.game.scene != DAM || !s.game.gate_open || s.game.gate >= 1.6 { return }
+    s.game.gate += s.dt * 2.6
+    let at = s.obstacles.len() - 1
+    s.obstacles[at].center.y = 0.6 + s.game.gate
+    build_static(mut s)
+}
+
+/// The wave maker at the left wall pushes the water like a paddle.
+fn paddle(mut s: Sim) {
+    let storm = s.game.scene == STORM || (s.game.mission && s.game.outcome == 2)
+    let push: f32 = 0.0
+    if storm {
+        s.game.wave_clock += s.dt
+        let t = s.game.wave_clock
+        // Close to the first sloshing mode of the tank, with a shorter wave on top.
+        push += 0.9 * std.f32.sin(t * 2.4) + 0.45 * std.f32.sin(t * 4.7 + 1.0)
+    }
+    let pulse: f32 = 0.0
+    if s.game.wave_time > 0.0 {
+        s.game.wave_time -= s.dt
+        pulse = 1.7
+    }
+    if !storm && pulse == 0.0 { return }
+    for k in 0..NZ {
+        for j in 0..NY {
+            for i in 1..5 {
+                let c = i + SY * j + SZ * k
+                if s.mu[c] <= 0.05 { continue }
+                let share = 1.0 - (i - 1).to_f32() * 0.22
+                let z = (k.to_f32() + 0.5) * DX
+                let skew = if storm { 1.0 + 0.3 * std.f32.sin(z * 4.0 + s.game.wave_clock) } else { 1.0 }
+                if storm { s.u[c] += (push * skew - s.u[c]) * 0.5 * share }
+                if pulse > 0.0 {
+                    s.u[c] += (pulse - s.u[c]) * 0.6 * share
+                    s.v[c] += 0.35 * share
+                }
+            }
+        }
+    }
+}
+
+/// Body forces on the grid, after the transfer and before the projection.
+pub fn grid_forces(mut s: Sim) {
+    let g = s.gravity().scale(s.dt)
+    for i in 0..NODES {
+        if s.mu[i] > 0.0 { s.u[i] += g.x }
+        if s.mv[i] > 0.0 { s.v[i] += g.y }
+        if s.mw[i] > 0.0 { s.w[i] += g.z }
+    }
+    paddle(mut s)
+    if s.game.pointer_mode == 1 {
+        let at = s.game.stir
+        let speed = s.game.stir_speed
+        for k in 0..NZ {
+            for j in 0..NY {
+                for i in 0..NX {
+                    let dx = (i.to_f32() + 0.5) * DX - at.x
+                    let dy = (j.to_f32() + 0.5) * DX - at.y
+                    let dz = (k.to_f32() + 0.5) * DX - at.z
+                    let d2 = dx * dx + dy * dy + dz * dz
+                    if d2 > 0.04 { continue }
+                    let c = i + SY * j + SZ * k
+                    let share = 0.45 * (1.0 - d2 / 0.04)
+                    s.u[c] += (speed.x - s.u[c]) * share
+                    s.w[c] += (speed.z - s.w[c]) * share
+                    s.v[c] += (speed.y + 0.25 - s.v[c]) * share * 0.6
+                }
+            }
+        }
+    }
+}
+
+/// Where a ray from the camera first meets water or a toy.
+fn pick(mut s: Sim, origin: V3, dir: V3) {
+    // The cap, on the port or hanging beside it, comes before the water behind it.
+    for at in [v3(DRAIN_X, DRAIN_Y, LZ + 0.03), v3(DRAIN_X - 0.2, DRAIN_Y - 0.17, LZ + 0.06)] {
+        let shut = at.y == DRAIN_Y
+        if shut == s.drain.open { continue }
+        let along = std.f32.max(at.sub(origin).dot(dir), 0.0)
+        if origin.add(dir.scale(along)).sub(at).length() < DRAIN_R + 0.035 {
+            s.drain.toggle()
+            s.game.pointer_mode = 3
+            return
+        }
+    }
+    let t: f32 = 0.0
+    while t < 12.0 {
+        let p = origin.add(dir.scale(t))
+        for b in 0..s.bodies.len() {
+            let body = s.bodies[b]
+            if body_sdf(body.kind, body.q.inverse_rotate(p.sub(body.pos))) < 0.035 {
+                s.game.pointer_mode = 2
+                s.game.pointer_body = b
+                s.game.grab_depth = t
+                return
+            }
+        }
+        if p.x > 0.0 && p.x < LX && p.z > 0.0 && p.z < LZ && p.y > 0.0 && p.y < LY && (s.fill_at(p) > 0.3 || p.y < 0.05) {
+            s.game.pointer_mode = 1
+            s.game.grab_depth = t
+            s.game.last_point = p
+            s.game.stir = p
+            s.game.stir_speed = v3(0.0, 0.0, 0.0)
+            return
+        }
+        t += 0.02
+    }
+}
+
+fn pointer(mut s: Sim, input: [f32]) {
+    if input[9] < 0.5 {
+        s.game.pointer_mode = 0
+        return
+    }
+    let origin = v3(input[10], input[11], input[12])
+    let dir = v3(input[13], input[14], input[15])
+    if s.game.pointer_mode == 0 {
+        pick(mut s, origin, dir)
+        return
+    }
+    if s.game.pointer_mode == 3 { return }
+    if s.game.pointer_mode == 2 {
+        let p = origin.add(dir.scale(s.game.grab_depth))
+        let goal = v3(clampf(p.x, 0.1, LX - 0.1), clampf(p.y, 0.1, LY), clampf(p.z, 0.1, LZ - 0.1))
+        let at = s.game.pointer_body
+        if at >= s.bodies.len() { return }
+        let body = s.bodies[at]
+        let want = goal.sub(body.pos).scale(7.0)
+        body.vel = body.vel.add(want.sub(body.vel).scale(0.55))
+        body.omega = body.omega.scale(0.8)
+        s.bodies[at] = body
+    } else {
+        // Keep the stir point on the horizontal plane through the first touch.
+        let plane = s.game.last_point.y
+        if std.f32.abs(dir.y) < 0.02 { return }
+        let t = (plane - origin.y) / dir.y
+        if t <= 0.0 { return }
+        let p = origin.add(dir.scale(t))
+        let move_to = v3(clampf(p.x, 0.1, LX - 0.1), plane, clampf(p.z, 0.1, LZ - 0.1))
+        let speed = move_to.sub(s.game.stir).scale(1.0 / s.dt)
+        let l = speed.length()
+        if l > 2.5 { speed = speed.scale(2.5 / l) }
+        s.game.stir_speed = speed
+        s.game.stir = move_to
+    }
+}
+
+/// Water cannon: water drawn in under the tug leaves through the nozzle on its roof.
+fn cannon(mut s: Sim, power: f32) {
+    if s.n == 0 || s.bodies.len() == 0 { return }
+    let b = s.bodies[0]
+    let ahead = b.q.rotate(v3(1.0, 0.0, 0.0))
+    let nozzle = b.pos.add(b.q.rotate(v3(0.09, 0.19, 0.0)))
+    let wanted = (power * 1500.0 * s.dt).to_u64()
+    let taken: u64 = 0
+    let at = (hash(s.step_count, 77) * s.n.to_f32()).to_u64()
+    for tries in 0..s.n {
+        if taken >= wanted { break }
+        let i = (at + tries * 7919) % s.n
+        let dx = s.px[i] - b.pos.x
+        let dz = s.pz[i] - b.pos.z
+        if s.py[i] > b.pos.y - 0.08 || dx * dx + dz * dz > 0.4 { continue }
+        let k = i.to_u32()
+        let spread = v3(hash(k, 11) - 0.5, hash(k, 12) - 0.5, hash(k, 13) - 0.5)
+        let along = hash(k, s.step_count) * s.dt
+        let v = ahead.scale(3.1).add(v3(0.0, 1.25, 0.0)).add(spread.scale(0.22)).add(b.vel)
+        let p = nozzle.add(spread.scale(0.045)).add(v.scale(along))
+        if p.x < 0.02 || p.x > LX - 0.02 || p.z < 0.02 || p.z > LZ - 0.02 { continue }
+        s.px[i] = p.x
+        s.py[i] = p.y
+        s.pz[i] = p.z
+        s.vx[i] = v.x
+        s.vy[i] = v.y
+        s.vz[i] = v.z
+        s.lag[i] = 0.0
+        if taken % 9 == 0 { s.spray(p, v.add(spread.scale(0.8)), 0, 0.8) }
+        taken += 1
+    }
+}
+
+/// The waterfall: new water until the tank is full, then a pump that moves it back up.
+fn waterfall(mut s: Sim) {
+    if s.game.scene != FALLS { return }
+    s.game.inflow_carry += 9000.0 * s.dt
+    let count = s.game.inflow_carry.to_u64()
+    s.game.inflow_carry -= count.to_f32()
+    let filling = s.n < s.game.full && s.n + count < s.px.len()
+    let at = (hash(s.step_count, 5) * s.n.to_f32()).to_u64()
+    let tries: u64 = 0
+    for m in 0..count {
+        let k = m.to_u32() + s.step_count.wrapping_mul(1009)
+        let spread = v3(hash(k, 21) - 0.5, hash(k, 22) - 0.5, hash(k, 23) - 0.5)
+        let v = v3(1.05 + spread.x * 0.15, -0.15, spread.z * 0.1)
+        let p = v3(0.05 + hash(k, 24) * 0.14, 0.87 + spread.y * 0.07, LZ * 0.5 + spread.z * 0.72)
+        if filling {
+            let _ = s.add(p, v)
+            continue
+        }
+        // Drain: take water from the floor at the far end.
+        while tries < s.n {
+            let i = (at + tries * 6007) % s.n
+            tries += 1
+            if s.px[i] < LX - 0.6 || s.py[i] > 0.2 { continue }
+            s.px[i] = p.x
+            s.py[i] = p.y
+            s.pz[i] = p.z
+            s.vx[i] = v.x
+            s.vy[i] = v.y
+            s.vz[i] = v.z
+            s.lag[i] = 0.0
+            break
+        }
+    }
+}
+
+fn drop_toy(mut s: Sim) {
+    if s.bodies.len() >= 16 { return }
+    let n = s.game.dropped
+    s.game.dropped += 1
+    let kind = [CRATE, BARREL, DUCK, BALL][(n % 4).to_u64()]
+    let x = 0.6 + hash(n, 41) * (LX - 1.2)
+    let z = 0.35 + hash(n, 42) * (LZ - 0.7)
+    s.toy(kind, x, 1.15, z, hash(n, 43) * 6.28)
+    let at = s.bodies.len() - 1
+    s.bodies[at].omega = v3(hash(n, 44) - 0.5, hash(n, 45) - 0.5, hash(n, 46) - 0.5).scale(4.0)
+}
+
+/// Player actions of one step.
+pub fn control(mut s: Sim, input: [f32]) {
+    let ease = std.f32.min(s.dt * 4.0, 1.0)
+    let lean = clampf(input[3], 0.0, 1.0)
+    let swing = std.f32.sin(s.time * 1.7)
+    s.game.tilt_x += (lean * 0.12 * swing - s.game.tilt_x) * ease
+    s.game.tilt_z += (lean * 0.05 * std.f32.sin(s.time * 1.3) - s.game.tilt_z) * ease
+    if input[4] != 0.0 { s.game.tilt_x = clampf(input[4], -0.25, 0.25) }
+
+    drive(mut s, clampf(input[0], -0.6, 1.0), clampf(input[1], -1.0, 1.0))
+    if input[2] > 0.05 { cannon(mut s, std.f32.min(input[2], 1.0)) }
+    let wave = input[5] > 0.5
+    if wave && !s.game.held_wave && s.game.wave_time <= 0.0 { s.game.wave_time = 0.28 }
+    s.game.held_wave = wave
+    let drop = input[6] > 0.5
+    if drop && !s.game.held_drop { drop_toy(mut s) }
+    s.game.held_drop = drop
+    if input[7] > 0.5 { s.game.gate_open = true }
+    pointer(mut s, input)
+    lift_gate(mut s)
+    waterfall(mut s)
+}
+
+/// Ducks that stay in the port count; the storm ends the mission.
+pub fn goals(mut s: Sim) {
+    if !s.game.mission || s.game.outcome != 0 { return }
+    s.game.timer = std.f32.max(s.game.timer - s.dt, 0.0)
+    for b in 0..s.bodies.len() {
+        let body = s.bodies[b]
+        if body.kind != DUCK || body.scored { continue }
+        if body.pos.x > PORT_X && body.pos.z < PORT_Z { body.in_port += s.dt } else { body.in_port = 0.0 }
+        if body.in_port > 0.7 {
+            body.scored = true
+            s.game.scored += 1
+        }
+        s.bodies[b] = body
+    }
+    if s.game.scored >= 3 { s.game.outcome = 1 } else if s.game.timer <= 0.0 { s.game.outcome = 2 }
+}

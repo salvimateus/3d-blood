@@ -1,0 +1,55 @@
+/// Shared by the exported functions, and the anchor of the module.
+namespace slime
+
+/// Column major view and projection.
+fn view_projection(eye: V3, target: V3, aspect: f32, mut out: [f32]) {
+    let f = target.sub(eye).unit()
+    let r = f.cross(v3(0.0, 1.0, 0.0)).unit()
+    let u = r.cross(f)
+    // A narrow screen widens the vertical angle.
+    let tan = 0.37 * std.f32.max(1.0, std.f32.sqrt(1.3 / aspect))
+    let sx = 1.0 / (tan * aspect)
+    let sy = 1.0 / tan
+    let near: f32 = 0.08
+    let far: f32 = 90.0
+    let a = (far + near) / (near - far)
+    let b = 2.0 * far * near / (near - far)
+    let tx = 0.0 - r.dot(eye)
+    let ty = 0.0 - u.dot(eye)
+    let tz = f.dot(eye)
+    let m: [f32; 16] = [
+        r.x * sx, u.x * sy, (0.0 - f.x) * a, f.x,
+        r.y * sx, u.y * sy, (0.0 - f.y) * a, f.y,
+        r.z * sx, u.z * sy, (0.0 - f.z) * a, f.z,
+        tx * sx, ty * sy, tz * a + b, 0.0 - tz]
+    for i in 0..16 { out[i] = m[i] }
+}
+
+/// Anchor: the compiler only keeps in the .wasm what the root can reach.
+@export("slime_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let a: [f32; 16] = [0.0; 16]
+        let b: [f32; 16] = [0.0; 16]
+        let c: [f32; 16] = [0.0; 16]
+        let d: [f32; 16] = [0.0; 16]
+        let faces: [u32; 16] = [0; 16]
+        let counts: [u32; 4] = [0; 4]
+        let game = slime_new(1000)
+        let ranges: [u32; 4] = [0; 4]
+        slime_counts(game, mut counts)
+        slime_static(game, mut a, mut ranges, mut b, mut c)
+        let e: [f32; 16] = [0.0; 16]
+        let f: [f32; 16] = [0.0; 16]
+        slime_frame(game, a, mut b, mut c, mut d, mut e, mut f)
+        slime_probe(game, 0, 0.0, 0.0, 0.0, mut b)
+        let mesher = slime_mesher(1000)
+        slime_mesh(mesher, a, mut b, mut ranges, mut counts)
+        let lab = slime_lab_new(0)
+        slime_lab_room(lab, mut a, mut b, mut counts)
+        slime_lab_frame(lab, a, mut c, mut faces, mut d)
+        slime_lab_camera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, mut b)
+        return counts[0]
+    }
+    0
+}

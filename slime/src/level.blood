@@ -1,0 +1,92 @@
+/// The level: a dark table with a door gap, a grate, a switch, a jar, a salt strip, a locked box and the drain.
+namespace slime
+
+pub const TOP: f32 = 6.0
+pub const DOOR_X: f32 = -5.0
+pub const GATE_X: f32 = 5.0
+pub const JAR_X: f32 = 7.4
+pub const JAR_Z: f32 = 3.2
+pub const JAR_R: f32 = 1.15
+pub const JAR_H: f32 = 1.25
+pub const SALT_X0: f32 = 9.5
+pub const SALT_X1: f32 = 10.1
+pub const BOX_X0: f32 = 11.8
+pub const DRAIN_X0: f32 = 7.0
+pub const DRAIN_X1: f32 = 9.4
+pub const DRAIN_Z0: f32 = -7.0
+pub const DRAIN_Z1: f32 = -4.6
+pub const DRAIN_H: f32 = 1.3
+pub const SWITCH_Y: f32 = 2.6
+
+pub const SOLID_SWITCH: u64 = 6
+pub const SOLID_GATE: u64 = 9
+/// Front of the box under the floor grate: it sinks at the end, to show the pour.
+pub const SOLID_FRONT: u64 = 23
+
+pub const STYLE_SALT: u32 = 14
+pub const STYLE_DRAIN: u32 = 15
+
+fn wall(x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32, style: u32, paint: u32) -> Solid {
+    Solid { lo: v3(x0, y0, z0), hi: v3(x1, y1, z1), style, paint }
+}
+
+pub fn level_room() -> Room {
+    let r = Room { solids: [], patches: [], patch_of: [], cover: [] }
+    r.solids.push(wall(-14.0, 14.0, -1.5, 0.0, -7.0, 7.0, STYLE_WOOD, 4))
+    r.solids.push(wall(-16.0, 16.0, -1.0, TOP, -8.5, -7.0, STYLE_WALL, 16))
+    r.solids.push(wall(-15.5, -14.0, -1.0, TOP, -7.0, 7.0, STYLE_WALL, 1))
+    r.solids.push(wall(14.0, 15.5, -1.0, TOP, -7.0, 7.0, STYLE_WALL, 2))
+    r.solids.push(wall(-16.0, 16.0, -1.0, 0.7, 7.0, 7.4, STYLE_BLOCK_RED, 36))
+    // A wall of books with a low gap.
+    r.solids.push(Solid { lo: v3(DOOR_X - 0.25, 0.22, -7.0), hi: v3(DOOR_X + 0.25, TOP, 7.0), style: STYLE_BOOKS, paint: 3, slick: true })
+    r.solids.push(Solid { lo: v3(-0.55, SWITCH_Y - 0.55, -7.0), hi: v3(0.55, SWITCH_Y + 0.55, -6.7), style: STYLE_SWITCH, moving: true })
+    r.solids.push(Solid { lo: v3(GATE_X - 0.2, 0.0, -7.0), hi: v3(GATE_X + 0.4, TOP, -1.8), style: STYLE_BLOCK_BLUE, paint: 3, slick: true })
+    r.solids.push(Solid { lo: v3(GATE_X - 0.2, 0.0, 1.8), hi: v3(GATE_X + 0.4, TOP, 7.0), style: STYLE_BLOCK_BLUE, paint: 3, slick: true })
+    r.solids.push(Solid { lo: v3(GATE_X - 0.1, 0.0, -1.8), hi: v3(GATE_X + 0.3, TOP, 1.8), style: STYLE_GATE, paint: 3, moving: true, slick: true })
+    // The jar that holds the second key.
+    r.solids.push(Solid { kind: VASE, lo: v3(JAR_X - JAR_R, 0.0, JAR_Z - JAR_R), hi: v3(JAR_X + JAR_R, JAR_H, JAR_Z + JAR_R), style: STYLE_JAR, hr: 0.12 })
+    // The locked box: its front has only a keyhole.
+    r.solids.push(Solid { kind: PANEL, lo: v3(BOX_X0, 0.0, 1.6), hi: v3(BOX_X0 + 0.2, 1.7, 4.6), style: STYLE_BLOCK_YELLOW, paint: 2, hole: v3(0.0, 0.32, 3.1), hr: 0.27 })
+    r.solids.push(wall(BOX_X0, 14.0, 0.0, 1.7, 1.4, 1.6, STYLE_BLOCK_YELLOW, 32))
+    r.solids.push(wall(BOX_X0, 14.0, 0.0, 1.7, 4.6, 4.8, STYLE_BLOCK_YELLOW, 16))
+    r.solids.push(wall(BOX_X0, 14.0, 1.7, 1.9, 1.4, 4.8, STYLE_BLOCK_YELLOW, 4))
+    // Salt burns: only the ceiling crosses it.
+    r.solids.push(Solid { lo: v3(SALT_X0, -0.3, -7.0), hi: v3(SALT_X1, 0.012, 7.0), style: STYLE_SALT, slick: true })
+    // The floor grate, closed at its sides, over the drain.
+    for i in 0..5 {
+        let x = DRAIN_X0 + 0.02 + i.to_f32() * 0.53
+        r.solids.push(Solid { lo: v3(x, DRAIN_H - 0.12, DRAIN_Z0), hi: v3(x + 0.14, DRAIN_H, DRAIN_Z1), style: STYLE_GATE, slick: true, soft: true })
+    }
+    r.solids.push(wall(DRAIN_X0 - 0.2, DRAIN_X0, 0.0, DRAIN_H, DRAIN_Z0, DRAIN_Z1, STYLE_BLOCK_BLUE, 2))
+    r.solids.push(wall(DRAIN_X1, DRAIN_X1 + 0.2, 0.0, DRAIN_H, DRAIN_Z0, DRAIN_Z1, STYLE_BLOCK_BLUE, 1))
+    r.solids.push(Solid { lo: v3(DRAIN_X0 - 0.2, 0.0, DRAIN_Z1), hi: v3(DRAIN_X1 + 0.2, DRAIN_H, DRAIN_Z1 + 0.15), style: STYLE_BLOCK_BLUE, paint: 16, moving: true })
+    // Crates and toy blocks.
+    r.solids.push(wall(-10.4, -8.9, 0.0, 0.75, -5.2, -3.7, STYLE_BLOCK_YELLOW, 55))
+    r.solids.push(wall(-8.9, -7.9, 0.0, 1.4, -5.2, -4.0, STYLE_BLOCK_RED, 55))
+    r.solids.push(wall(-2.6, -1.2, 0.0, 0.8, -4.6, -3.2, STYLE_BLOCK_BLUE, 55))
+    // The grate around the first key: the gel passes, a key inside it too.
+    for i in 0..7 {
+        let x = 1.4 + i.to_f32() * 0.5
+        r.solids.push(Solid { kind: POST, lo: v3(x - 0.13, 0.0, 3.47), hi: v3(x + 0.13, 2.0, 3.73), style: STYLE_BAR, slick: true, soft: true })
+    }
+    for i in 1..7 {
+        let z = 3.6 + i.to_f32() * 0.5
+        r.solids.push(Solid { kind: POST, lo: v3(1.27, 0.0, z - 0.13), hi: v3(1.53, 2.0, z + 0.13), style: STYLE_BAR, slick: true, soft: true })
+    }
+    r.solids.push(Solid { lo: v3(1.27, 2.0, 3.47), hi: v3(4.8, TOP, 3.73), slick: true, hidden: true })
+    r.solids.push(Solid { lo: v3(1.27, 2.0, 3.73), hi: v3(1.53, TOP, 7.0), slick: true, hidden: true })
+    // Glass in front and the ceiling: nothing leaves the room.
+    r.solids.push(Solid { lo: v3(-16.0, 0.7, 7.0), hi: v3(16.0, TOP + 1.0, 8.5), slick: true, hidden: true })
+    r.solids.push(Solid { lo: v3(-16.0, TOP, -8.5), hi: v3(16.0, TOP + 1.5, 8.5), style: STYLE_WALL, hidden: true })
+    r.pack()
+    r
+}
+
+pub fn level_openings() -> Vec<Opening> {
+    let out: Vec<Opening> = []
+    out.push(Opening { at: v3((DRAIN_X0 + DRAIN_X1) * 0.5, DRAIN_H, (DRAIN_Z0 + DRAIN_Z1) * 0.5), axis: v3(0.0, -1.0, 0.0), wide: (DRAIN_X1 - DRAIN_X0) * 0.5, high: (DRAIN_Z1 - DRAIN_Z0) * 0.5, sink: true })
+    out.push(Opening { at: v3(DOOR_X, 0.11, 0.0), axis: v3(1.0, 0.0, 0.0), wide: 5.0, high: 0.03 })
+    out.push(Opening { at: v3(BOX_X0 + 0.1, 0.32, 3.1), axis: v3(1.0, 0.0, 0.0), wide: 0.09, high: 0.09 })
+    out.push(Opening { at: v3(JAR_X, JAR_H, JAR_Z), axis: v3(1.0, 0.0, 0.0), wide: JAR_R, high: 0.0, pot: true })
+    out
+}

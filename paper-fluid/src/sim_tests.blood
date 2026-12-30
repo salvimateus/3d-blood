@@ -1,0 +1,147 @@
+namespace fluid
+
+fn settings(dt: f32, method: u32) -> [f32; 24] {
+    let input: [f32; 24] = [0.0; 24]
+    input[16] = dt
+    input[17] = method.to_f32()
+    input[19] = 1.0
+    input
+}
+
+/// A closed tank of still water with the given toys and no scene content.
+fn tank(depth: f32, method: u32) -> Sim {
+    let s = Sim.new(CAPACITY)
+    let input = settings(1.0 / 30.0, method)
+    s.apply_settings(input)
+    s.last_dt = s.dt
+    build_static(mut s)
+    stamp_bodies(mut s)
+    let edge = DX * 0.04
+    s.fill(v3(edge, edge, edge), v3(LX - edge, depth, LZ - edge))
+    s
+}
+
+fn run(mut s: Sim, steps: u32, method: u32) {
+    let input = settings(1.0 / 30.0, method)
+    for n in 0..steps { step(mut s, input) }
+}
+
+fn finite(s: Sim) -> bool {
+    for i in 0..s.n {
+        let sum = s.px[i] + s.py[i] + s.pz[i] + s.vx[i] + s.vy[i] + s.vz[i]
+        if !(sum - sum == 0.0) { return false }
+    }
+    for b in 0..s.bodies.len() {
+        let p = s.bodies[b].pos
+        let sum = p.x + p.y + p.z
+        if !(sum - sum == 0.0) { return false }
+    }
+    true
+}
+
+/// Particles outside the tank or inside an obstacle or toy.
+fn strays(s: Sim) -> u64 {
+    let count: u64 = 0
+    for i in 0..s.n {
+        let p = v3(s.px[i], s.py[i], s.pz[i])
+        if p.x < 0.0 || p.x > LX || p.y < 0.0 || p.y > LY || p.z < 0.0 || p.z > LZ { count += 1; continue }
+        if static_distance(s.obstacles.view_of(), p) < -0.002 { count += 1; continue }
+        for b in 0..s.bodies.len() {
+            let body = s.bodies[b]
+            if body_sdf(body.kind, body.q.inverse_rotate(p.sub(body.pos))) < -0.008 { count += 1; break }
+        }
+    }
+    count
+}
+
+test "pressure at rest is hydrostatic" {
+    let s = tank(0.5, ST_FLIP)
+    run(mut s, 30, ST_FLIP)
+    // p = q rho dx / dt
+    let i: u64 = NX / 2
+    let k: u64 = NZ / 2
+    let low = s.q[i + SY * 1 + SZ * k] * RHO * DX / s.dt
+    let high = s.q[i + SY * 5 + SZ * k] * RHO * DX / s.dt
+    let slope = (low - high) / (4.0 * DX)
+    let expected = RHO * GRAVITY
+    dbg("pressure gradient ${slope} Pa/m, expected ${expected}; bottom ${low} Pa; div max ${s.divergence_max} mean ${s.divergence_mean} iterations ${s.iterations}")
+    assert std.f32.abs(slope - expected) < 0.12 * expected
+    assert finite(s)
+}
+
+test "a closed tank keeps its volume and particles" {
+    let s = tank(0.5, ST_FLIP)
+    let count = s.n
+    run(mut s, 90, ST_FLIP)
+    let start = s.volume_start
+    let loss = 100.0 * (start - s.volume) / start
+    dbg("particles ${count}, volume ${start} -> ${s.volume} m3, loss ${loss} percent")
+    assert s.n == count
+    assert std.f32.abs(loss) < 4.0
+    assert strays(s) == 0
+}
+
+/// Depth of the box centre under the mean surface after it settles.
+fn draft(density: f32) -> f32 {
+    let s = tank(0.5, ST_FLIP)
+    s.n = 0
+    s.bodies.push(Body.new(CRATE, v3(1.5, 0.52, 0.875), 0.0))
+    let side = 2.0 * CRATE_HALF
+    s.bodies[0].mass = density * side * side * side
+    let k = 12.0 / (s.bodies[0].mass * 2.0 * side * side)
+    s.bodies[0].inv_inertia = v3(k, k, k)
+    stamp_bodies(mut s)
+    let edge = DX * 0.04
+    s.fill(v3(edge, edge, edge), v3(LX - edge, 0.5, LZ - edge))
+    let input = settings(1.0 / 30.0, ST_FLIP)
+    let sum = 0.0
+    for n in 0..210 {
+        step(mut s, input)
+        if n >= 120 {
+            // Surface height far from the box: highest particle in a column at the left.
+            let top = 0.0
+            for i in 0..s.n {
+                if std.f32.abs(s.px[i] - 0.5) < 0.1 && std.f32.abs(s.pz[i] - 0.875) < 0.1 { top = std.f32.max(top, s.py[i]) }
+            }
+            sum += top + DX * 0.25 - s.bodies[0].pos.y
+        }
+    }
+    assert strays(s) == 0
+    sum / 90.0
+}
+
+@timeout(ms: 900000)
+test "a floating box sits at the depth of its density" {
+    let light = draft(300.0)
+    let heavy = draft(700.0)
+    // Archimedes: the centre is (ratio - 1/2) * side below the surface.
+    let side = 2.0 * CRATE_HALF
+    let a = (0.3 - 0.5) * side
+    let b = (0.7 - 0.5) * side
+    dbg("draft of centre: 300 kg/m3 ${light} (theory ${a}), 700 kg/m3 ${heavy} (theory ${b})")
+    assert std.f32.abs(light - a) < 0.035
+    assert std.f32.abs(heavy - b) < 0.035
+}
+
+test "a stress run stays finite and contained" {
+    for scene in 0..4 {
+        let s = Sim.new(CAPACITY)
+        let input = settings(1.0 / 20.0, ST_FLIP)
+        s.apply_settings(input)
+        load_scene(mut s, scene.to_u32(), 0.45, false)
+        input[0] = 1.0
+        input[1] = 0.6
+        input[2] = 1.0
+        input[3] = 1.0
+        input[7] = 1.0
+        for n in 0..60 {
+            input[5] = if n % 20 < 10 { 1.0 } else { 0.0 }
+            input[6] = if n % 10 < 5 { 1.0 } else { 0.0 }
+            step(mut s, input)
+        }
+        let bad = strays(s)
+        dbg("scene ${scene}: particles ${s.n}, strays ${bad}, cfl ${s.cfl}, iterations ${s.iterations}, energy ${s.kinetic + s.potential}")
+        assert finite(s)
+        assert bad * 1000 < s.n
+    }
+}

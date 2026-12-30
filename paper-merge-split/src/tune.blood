@@ -1,0 +1,46 @@
+/// Game feel and visual parameters.
+namespace grains
+
+pub const CAPACITY: u64 = 40000
+pub const FRAME_STEP: f32 = 1.0 / 60.0
+pub const GAME_SUBSTEPS: u64 = 2
+pub const PLATFORM: f32 = 9.0
+
+pub const DRIVE_SPEED: f32 = 3.2
+pub const DRIVE_ACCEL: f32 = 6.0
+pub const BRAKE_ACCEL: f32 = 16.0
+pub const TURN_RATE: f32 = 2.1
+/// Grains against the blade that halve the speed.
+pub const HEAVY_LOAD: f32 = 420.0
+pub const HORN_RADIUS: f32 = 3.2
+pub const HORN_PUSH: f32 = 6.0
+pub const HORN_WAIT: f32 = 0.7
+pub const POUR_GRAINS: u32 = 150
+
+pub const CASTLE_GOAL: u32 = 1000
+/// Candies of one color that its hole needs, and how many there are.
+pub const CANDY_GOAL: u32 = 27
+pub const CANDY_PER_COLOR: u32 = 48
+pub const TIDE_LEFT: u32 = 150
+pub const TIDE_SECONDS: f32 = 100.0
+
+pub const SAND_R: f32 = 0.072
+pub const CANDY_R: f32 = 0.128
+pub const POPCORN_R: f32 = 0.115
+/// The smallest radius sets the speed limit of a step.
+pub const SMALLEST_R: f32 = 0.065
+
+/// The default view: behind the machine and to one side.
+pub const CAMERA_SIDE: f32 = 0.72
+pub const CAMERA_PITCH: f32 = 0.47
+pub const CAMERA_DISTANCE: f32 = 9.2
+
+pub const CAMERA_AHEAD: V3 = V3 { x: 0.0, y: 0.3, z: 1.7 }
+/// How far from the water the sand is still wet.
+pub const WET_REACH: f32 = 2.2
+
+pub const MOLD_X: f32 = 0.0
+pub const MOLD_Z: f32 = -3.2
+pub const MOLD_HALF: f32 = 1.6
+
+pub const TRACK_SIDE: u64 = 256

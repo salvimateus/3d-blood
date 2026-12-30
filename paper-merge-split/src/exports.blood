@@ -1,0 +1,91 @@
+/// The functions that JavaScript calls. The game lives in a Blood box behind a handle.
+namespace grains
+
+@export("grains_new")
+pub fn grains_new() -> u64 {
+    std.hot.box_new<Game>(Game.new())
+}
+
+/// Lengths of the buffers that the page allocates.
+@export("grains_sizes")
+pub fn grains_sizes(mut out: [u32]) {
+    if out.len() < 12 { return }
+    out[0] = CAPACITY.to_u32()
+    out[1] = INPUTS.to_u32()
+    out[2] = UNIFORMS.to_u32() * 4
+    out[3] = PART_FLOATS.to_u32()
+    out[4] = DRAW_FLOATS.to_u32() * DRAWS.to_u32()
+    out[5] = PUFF_FLOATS.to_u32() * PUFFS.to_u32()
+    out[6] = HUD_FLOATS.to_u32()
+    out[7] = TRACK_SIDE.to_u32()
+    out[8] = MESHES
+    out[9] = VERTEX_FLOATS.to_u32()
+    out[10] = SURFACE_SIDE.to_u32()
+}
+
+/// Writes a mesh and returns its number of floats; an empty buffer only measures.
+@export("grains_mesh")
+pub fn grains_mesh(id: u32, mut out: [f32]) -> u32 {
+    let m: Vec<f32> = []
+    build_mesh(mut m, id)
+    if out.len() >= m.len() {
+        for i in 0..m.len() { out[i] = m[i] }
+    }
+    m.len().to_u32()
+}
+
+@export("grains_load")
+pub fn grains_load(handle: u64, stage: u32, extra: u32) {
+    let g = std.hot.box_take<Game>(handle)
+    g.grains = extra
+    g.load(stage)
+    g.before = g.dozer
+    g.world.keep()
+    std.hot.box_put<Game>(handle, move g)
+}
+
+/// For measurements only: without sleep every grain costs its full price.
+@export("grains_sleep")
+pub fn grains_sleep(handle: u64, on: u32) {
+    let g = std.hot.box_take<Game>(handle)
+    g.world.sleeping = on != 0
+    if on == 0 {
+        for i in 0..g.world.n {
+            if (g.world.flags[i] & F_DEAD) == 0 { g.world.wake(i) }
+        }
+    }
+    std.hot.box_put<Game>(handle, move g)
+}
+
+/// One animation frame: rules and physics, then everything that the frame draws.
+@export("grains_frame")
+pub fn grains_frame(handle: u64, input: [f32], mut u: [f32], mut parts: [f32], mut draws: [f32], mut puffs: [f32], mut tracks: [u8], mut hud: [f32], mut surface: [f32]) {
+    if input.len() < INPUTS || u.len() < UNIFORMS * 4 || hud.len() < HUD_FLOATS { return }
+    let g = std.hot.box_take<Game>(handle)
+    g.advance(input)
+    g.write(input, mut u, mut parts, mut draws, mut puffs, mut tracks, mut hud, mut surface)
+    std.hot.box_put<Game>(handle, move g)
+}
+
+/// Anchor: the compiler only keeps in the .wasm what the root can reach.
+@export("grains_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let sizes: [u32; 12] = [0; 12]
+        let input: [f32; 24] = [0.0; 24]
+        let u: [f32; 320] = [0.0; 320]
+        let small: [f32; 36] = [0.0; 36]
+        let parts: [f32; 16] = [0.0; 16]
+        let draws: [f32; 16] = [0.0; 16]
+        let puffs: [f32; 16] = [0.0; 16]
+        let tracks: [u8; 16] = [0; 16]
+        let surface: [f32; 16] = [0.0; 16]
+        grains_sizes(mut sizes)
+        let handle = grains_new()
+        grains_load(handle, 0, 0)
+        grains_sleep(handle, 1)
+        grains_frame(handle, input, mut u, mut parts, mut draws, mut puffs, mut tracks, mut small, mut surface)
+        return grains_mesh(0, mut parts) + sizes[0]
+    }
+    0
+}

@@ -1,0 +1,797 @@
+/// State of one game and its fixed time step.
+namespace slime
+
+pub const EVENT_STEP: u32 = 1
+pub const EVENT_JUMP: u32 = 2
+pub const EVENT_LAND: u32 = 3
+pub const EVENT_GULP: u32 = 4
+pub const EVENT_DRIP: u32 = 5
+pub const EVENT_SPIT: u32 = 6
+pub const EVENT_SWITCH: u32 = 7
+pub const EVENT_GATE: u32 = 8
+pub const EVENT_STICK: u32 = 9
+pub const EVENT_WIN: u32 = 10
+pub const EVENT_CHECKPOINT: u32 = 11
+pub const EVENT_DASH: u32 = 12
+pub const EVENT_BUMP: u32 = 13
+pub const EVENT_BURN: u32 = 14
+pub const EVENT_RESPAWN: u32 = 15
+
+pub const HINT_BIG: u32 = 1
+pub const HINT_KEY: u32 = 2
+pub const HINT_MAGNET: u32 = 3
+pub const HINT_INK: u32 = 4
+pub const HINT_BATTERY: u32 = 5
+pub const HINT_GATE: u32 = 6
+pub const HINT_SALT: u32 = 7
+pub const HINT_KEYS: u32 = 8
+pub const HINT_SIZE: u32 = 9
+
+/// One frame of player input, already in game terms.
+@derive(Copy)
+pub struct Input {
+    move_x: f32 = 0.0
+    move_y: f32 = 0.0
+    look_x: f32 = 0.0
+    look_y: f32 = 0.0
+    zoom: f32 = 0.0
+    jump: bool = false
+    dash: bool = false
+    aim: bool = false
+    spit: bool = false
+    flat: bool = false
+}
+
+@derive(Copy)
+pub struct Stamp {
+    x: f32
+    y: f32
+    radius: f32
+    color: V3
+    thickness: f32
+}
+
+@derive(Copy)
+pub struct Event {
+    kind: u32
+    value: f32
+}
+
+/// What a checkpoint keeps.
+pub struct Save {
+    things: Vec<Thing>
+    order: Vec<u32>
+    at: V3
+    switched: bool
+    stage: u32
+}
+
+pub struct Game {
+    goo: Goo
+    room: Room
+    shapes: Shapes
+    things: Vec<Thing>
+    /// Things inside the body, oldest first.
+    order: Vec<u32>
+    stamps: Vec<Stamp>
+    events: Vec<Event>
+    save: Save
+    /// Thing of each lump of the last step.
+    lumped: Vec<u32>
+    input: Input
+    time: f32 = 0.0
+    accumulator: f32 = 0.0
+    seed: u32 = 12345
+    radius: f32 = 0.7
+    yaw: f32 = 0.0
+    pitch: f32 = 0.6
+    zoom: f32 = 1.0
+    target: V3 = V3 {}
+    switched: bool = false
+    gate_open: f32 = 0.0
+    won: bool = false
+    /// Time of the pour into the drain, zero while the game goes on, and time since the win.
+    ending: f32 = 0.0
+    after: f32 = 0.0
+    /// How far the front of the drain box has sunk.
+    front: f32 = 0.0
+    /// Size that the body keeps in the free mode, and the particles that are down the drain.
+    free_radius: f32 = 0.0
+    gone: Vec<u8> = []
+    stage: u32 = 0
+    hint: u32 = 0
+    hint_time: f32 = 0.0
+    dash_rest: f32 = 0.0
+    burn: f32 = 0.0
+    airborne: f32 = 0.0
+    step_meter: f32 = 0.0
+    /// How far each eye stalk is out, and where its tip is.
+    stalk: f32 = 0.0
+    eyes: [V3; 2]
+    stalks: bool = true
+    aim_at: V3 = V3 {}
+}
+
+pub const START: V3 = V3 { x: -11.6, y: 0.6, z: 2.0 }
+
+@overflow(wrap)
+fn next_seed(s: u32) -> u32 { s * 1664525 + 1013904223 }
+
+fn Game.random(mut g: Game) -> f32 {
+    g.seed = next_seed(g.seed)
+    (g.seed >> 8).to_f32() / 16777216.0
+}
+
+fn remove_at(mut list: Vec<u32>, at: u64) {
+    for i in at..list.len() - 1 { list[i] = list[i + 1] }
+    list.truncate(list.len() - 1)
+}
+
+fn spawn(mut things: Vec<Thing>, kind: u32, x: f32, y: f32, z: f32, turn: f32) {
+    let at = v3(x, y + kind_floor(kind) + 0.005, z)
+    let q = Quat {}.plus(v3(0.0, turn, 0.0))
+    things.push(Thing { kind, p: at, q, prev: at, prev_q: q })
+}
+
+pub fn starting_things() -> Vec<Thing> {
+    let t: Vec<Thing> = []
+    spawn(mut t, MARBLE, -11.5, 0.0, 0.2, 0.0)
+    spawn(mut t, BUTTON, -10.3, 0.0, 1.2, 0.8)
+    spawn(mut t, COIN, -12.6, 0.0, 0.6, 1.4)
+    spawn(mut t, COIN, -9.0, 0.0, 2.6, 1.1)
+    spawn(mut t, DIE, -9.2, 0.0, -1.2, 0.5)
+    spawn(mut t, MARBLE, -7.4, 0.0, 1.4, 0.0)
+    spawn(mut t, BUTTON, -12.0, 0.0, -3.6, 2.0)
+    spawn(mut t, COIN, -7.6, 0.0, -1.8, 0.7)
+    spawn(mut t, CHERRY, -8.4, 1.4, -4.6, 0.0)
+    spawn(mut t, CHERRY, -6.8, 0.0, 4.6, 0.0)
+    spawn(mut t, COIN, -9.65, 0.75, -4.5, 0.2)
+    // The second room.
+    spawn(mut t, COIN, -3.4, 0.0, 1.4, 0.0)
+    spawn(mut t, COIN, -1.0, 0.0, 0.4, 1.6)
+    spawn(mut t, DIE, -1.9, 0.8, -3.9, 0.7)
+    spawn(mut t, PENCIL, -2.8, 0.0, -1.4, 0.9)
+    spawn(mut t, DUCK, 2.8, 0.0, -4.4, 3.4)
+    spawn(mut t, MAGNET, -3.4, 0.0, -5.4, 0.0)
+    spawn(mut t, INK, 0.2, 0.0, 2.4, 0.0)
+    spawn(mut t, CHERRY, 2.6, 0.0, 5.0, 0.0)
+    spawn(mut t, CHERRY, 3.8, 0.0, 6.0, 0.0)
+    spawn(mut t, KEY, 3.4, 0.0, 4.8, 0.6)
+    // The third room.
+    spawn(mut t, KEY, JAR_X, 0.12, JAR_Z, 1.2)
+    spawn(mut t, KEY, 13.0, 0.0, 3.1, 2.2)
+    spawn(mut t, BATTERY, 6.6, 0.0, -1.6, 0.0)
+    spawn(mut t, CHERRY, 8.6, 0.0, -0.8, 0.0)
+    spawn(mut t, BUTTON, 6.4, 0.0, 0.6, 0.0)
+    spawn(mut t, COIN, 13.0, 0.0, -1.0, 1.0)
+    spawn(mut t, PLANT, 13.0, 0.0, -5.6, 0.0)
+    t
+}
+
+pub fn Game.new(count: u64) -> Game {
+    let things = starting_things()
+    let goo = Goo.new(count, R0, START)
+    goo.openings = level_openings()
+    goo.floor = v3(-14.0, 0.0, -7.0)
+    goo.roof = v3(14.0, TOP, 7.0)
+    let gone: Vec<u8> = Vec.filled<u8>(count, 0)
+    let save = Save { things: things.clone(), order: [], at: START, switched: false, stage: 0 }
+    Game {
+        goo, room: level_room(), shapes: Shapes.new(), things, order: [], stamps: [], events: [], save, lumped: [],
+        input: Input {}, gone: move gone, target: START, radius: R0, eyes: [V3 {}; 2]
+    }
+}
+
+pub fn Game.emit(mut g: Game, kind: u32, value: f32) {
+    if g.events.len() < 32 { g.events.push(Event { kind, value }) }
+}
+
+fn Game.say(mut g: Game, hint: u32, time: f32) {
+    g.hint = hint
+    g.hint_time = time
+}
+
+pub fn Game.holds(g: Game, kind: u32) -> u32 {
+    let count: u32 = 0
+    for i in 0..g.order.len() {
+        if g.things[g.order[i].to_u64()].kind == kind { count += 1 }
+    }
+    count
+}
+
+pub fn Game.full_radius(g: Game) -> f32 {
+    if g.ending > 0.0 { return g.free_radius }
+    let volume = R0 * R0 * R0
+    for i in 0..g.order.len() { volume += kind_gain(g.things[g.order[i].to_u64()].kind) }
+    let full = std.f32.min(R_MAX, std.f32.pow(volume, 0.33333334))
+    if g.won { std.f32.max(full, g.free_radius) } else { full }
+}
+
+/// Mass of one particle.
+fn Game.grain(g: Game) -> f32 { DENSITY * g.radius * g.radius * g.radius / g.goo.n.to_f32() }
+
+pub fn Game.checkpoint(mut g: Game) {
+    let c = g.goo.center
+    g.save = Save { things: g.things.clone(), order: g.order.clone(), at: v3(c.x, std.f32.max(c.y, 0.6), c.z), switched: g.switched, stage: g.stage }
+    g.emit(EVENT_CHECKPOINT, 0.0)
+}
+
+fn Game.set_doors(mut g: Game) {
+    g.room.solids[SOLID_GATE].lo.y = 0.0 - g.gate_open * TOP
+    g.room.solids[SOLID_GATE].hi.y = TOP - g.gate_open * (TOP - 0.02)
+    g.room.solids[SOLID_FRONT].lo.y = 0.0 - g.front * DRAIN_H
+    g.room.solids[SOLID_FRONT].hi.y = DRAIN_H - g.front * (DRAIN_H - 0.02)
+    g.room.solids[SOLID_SWITCH].hi.z = if g.switched { -6.9 } else { -6.7 }
+}
+
+/// Puts the body back together at a place.
+pub fn Game.place(mut g: Game, at: V3) {
+    g.goo.place(g.radius, at)
+    g.target = at
+    for i in 0..g.order.len() { g.things[g.order[i].to_u64()].p = at }
+}
+
+pub fn Game.restore(mut g: Game) {
+    g.things = g.save.things.clone()
+    g.order = g.save.order.clone()
+    g.switched = g.save.switched
+    g.stage = g.save.stage
+    g.gate_open = if g.switched { 1.0 } else { 0.0 }
+    g.set_doors()
+    g.burn = 0.0
+    g.ending = 0.0
+    g.goo.draining = false
+    for i in 0..g.goo.n { g.gone[i] = 0 }
+    g.radius = g.full_radius()
+    g.place(g.save.at)
+    g.emit(EVENT_RESPAWN, 0.0)
+}
+
+pub fn Game.tint(g: Game) -> V3 {
+    let tint = v3(0.34, 0.5, 0.1)
+    for i in 0..g.order.len() {
+        if g.things[g.order[i].to_u64()].kind == INK { tint = v3(0.36, 0.14, 0.46) }
+    }
+    tint
+}
+
+/// Gives the body the balls of the things that it touches or holds.
+fn Game.lay_lumps(mut g: Game) {
+    g.goo.lumps.clear()
+    g.lumped.clear()
+    let reach = g.goo.spread * 3.0 + 1.0
+    for i in 0..g.things.len() {
+        let t = g.things[i]
+        if t.state != FREE && t.state != INSIDE { continue }
+        if t.p.sub(g.goo.center).length() > reach { continue }
+        let size = kind_radius(t.kind)
+        g.goo.lumps.push(Lump { at: t.p, r: size * (if t.state == INSIDE { 0.75 } else { 0.62 }) })
+        g.lumped.push(i.to_u32())
+    }
+}
+
+/// Particle of the body nearest to a point.
+fn Game.nearest(g: Game, p: V3) -> u64 {
+    let best: u64 = g.goo.main
+    let gap: f32 = 1000000.0
+    for i in 0..g.goo.n {
+        let d = load3(g.goo.x, i).sub(p)
+        let r2 = d.dot(d)
+        if r2 < gap {
+            gap = r2
+            best = i
+        }
+    }
+    best
+}
+
+pub fn Game.take_in(mut g: Game, index: u64) {
+    let thing = g.things[index]
+    g.things[index].state = INSIDE
+    g.things[index].flung = false
+    g.order.push(index.to_u32())
+    g.emit(EVENT_GULP, kind_radius(thing.kind))
+    if thing.kind == KEY { g.say(HINT_KEY, 3.0) }
+    else if thing.kind == MAGNET { g.say(HINT_MAGNET, 3.0) }
+    else if thing.kind == INK { g.say(HINT_INK, 3.0) }
+    else if thing.kind == BATTERY { g.say(HINT_BATTERY, 3.0) }
+}
+
+/// Things outside: the body pushes them, they stick to it, and a hard hit drives them in.
+fn Game.meet(mut g: Game, h: f32) {
+    let grain = g.grain()
+    for n in 0..g.lumped.len() {
+        let index = g.lumped[n].to_u64()
+        let lump = g.goo.lumps[n]
+        let thing = g.things[index]
+        if thing.state != FREE { continue }
+        let weight = kind_gain(thing.kind) * DENSITY
+        let size = kind_radius(thing.kind)
+        // The reaction of the particles that the thing displaced.
+        let push = lump.push.scale(grain / (grain * 12.0 + weight))
+        let length = push.length()
+        if length > 0.05 { push = push.scale(0.05 / length) }
+        thing.p = thing.p.add(push)
+        thing.v = thing.v.add(push.scale(0.5 / h))
+        g.things[index] = thing
+        if lump.touching < 4 || thing.cooldown > 0.0 { continue }
+        if size > g.radius * SWALLOW_SIZE {
+            if g.hint_time <= 0.0 {
+                g.say(HINT_BIG, 2.5)
+                g.emit(EVENT_BUMP, size)
+            }
+            continue
+        }
+        let toward = thing.p.sub(g.goo.center).unit()
+        // A lunge or a fall drives it in.
+        if g.dash_rest > 0.4 || g.goo.velocity.sub(thing.v).dot(toward) > SWALLOW_SPEED {
+            g.take_in(index)
+            continue
+        }
+        g.things[index].state = STUCK
+        g.things[index].timer = 0.0
+        g.things[index].hold = g.nearest(thing.p).to_u32()
+        g.emit(EVENT_STICK, size)
+    }
+}
+
+/// A stuck thing rides on the body and sinks; a thing inside drifts in it.
+fn Game.carry(mut g: Game, h: f32) {
+    for index in 0..g.things.len() {
+        let thing = g.things[index]
+        if thing.state != STUCK { continue }
+        thing.timer += h
+        let hold = thing.hold.to_u64()
+        let at = load3(g.goo.x, hold)
+        let gap = at.sub(thing.p)
+        // It hangs on its particle and is drawn toward the middle.
+        thing.v = thing.v.add(load3(g.goo.v, hold).sub(thing.v).scale(std.f32.min(1.0, 14.0 * h)))
+        thing.v = thing.v.add(gap.scale(22.0 * h))
+        thing.v = thing.v.add(g.goo.center.sub(thing.p).scale(7.0 * h * std.f32.min(1.0, thing.timer)))
+        thing.p = thing.p.add(thing.v.scale(h))
+        if gap.length() > kind_radius(thing.kind) + g.goo.h * 3.0 { thing.hold = g.nearest(thing.p).to_u32() }
+        g.things[index] = thing
+        let deep = thing.p.sub(g.goo.center).length() < std.f32.max(g.goo.spread * 0.75, kind_radius(thing.kind))
+        if thing.timer > 1.6 || (thing.timer > 0.6 && deep) { g.take_in(index) }
+    }
+    let count = g.order.len()
+    let body = g.goo.velocity
+    for n in 0..count {
+        let index = g.order[n].to_u64()
+        let thing = g.things[index]
+        let size = kind_radius(thing.kind) * 0.7
+        // Each thing has its own place in the mass.
+        let a = n.to_f32() * 2.39996
+        let level = 0.5 - (n.to_f32() + 0.5) / std.f32.max(1.0, count.to_f32())
+        let ring = if count < 2 { 0.0 } else { g.goo.spread * 0.75 * std.f32.sqrt(std.f32.max(0.1, 1.0 - 4.0 * level * level)) }
+        let home = g.goo.center.add(v3(std.f32.cos(a) * ring, level * 0.2 + std.f32.sin(g.time * 1.3 + a) * 0.03, std.f32.sin(a) * ring))
+        thing.v = thing.v.add(home.sub(thing.p).scale(14.0 * h))
+        thing.v = thing.v.add(body.sub(thing.v).scale(std.f32.min(1.0, 5.0 * h)))
+        for m in 0..count {
+            if m == n { continue }
+            let other = g.things[g.order[m].to_u64()]
+            let d = thing.p.sub(other.p)
+            let gap = d.length()
+            let want = size + kind_radius(other.kind) * 0.7
+            if gap < want && gap > 0.0001 { thing.v = thing.v.add(d.scale((want - gap) / gap * 20.0 * h)) }
+        }
+        thing.p = thing.p.add(thing.v.scale(h))
+        let out = thing.p.sub(g.goo.center)
+        let distance = out.length()
+        let most = std.f32.max(0.12, g.goo.spread * 1.15 - size * 0.5)
+        if distance > most {
+            let dir = out.scale(1.0 / distance)
+            thing.p = g.goo.center.add(dir.scale(most))
+            let leaving = thing.v.sub(body).dot(dir)
+            if leaving > 0.0 { thing.v = thing.v.sub(dir.scale(leaving)) }
+        }
+        thing.p.y = std.f32.max(thing.p.y, size * 0.4)
+        let drift = thing.v.sub(body)
+        thing.w = thing.w.scale(1.0 - 1.5 * h).add(v3(drift.z, 0.15, 0.0 - drift.x).scale(1.5 * h))
+        let speed = thing.w.length()
+        if speed > 0.0001 { thing.q = thing.q.plus(thing.w.scale(h)) }
+        if !finite(thing.p.x + thing.p.y + thing.p.z) {
+            thing.p = g.goo.center
+            thing.v = V3 {}
+        }
+        g.things[index] = thing
+    }
+}
+
+/// The thing that the next spit throws: the last one swallowed, keys only when nothing else is left.
+pub fn Game.next_spit(g: Game) -> (bool, u64) {
+    let n = g.order.len()
+    for back in 0..n {
+        let slot = n - 1 - back
+        if g.things[g.order[slot].to_u64()].kind != KEY { return (true, slot) }
+    }
+    if n > 0 { return (true, n - 1) }
+    (false, 0)
+}
+
+/// Launch velocity that reaches a point with a given speed, or the steepest useful one.
+pub fn ballistic(from: V3, to: V3, speed: f32) -> V3 {
+    let d = to.sub(from)
+    let flat = std.f32.sqrt(d.x * d.x + d.z * d.z)
+    if flat < 0.05 { return v3(0.0, if d.y > 0.0 { speed } else { 0.0 - speed }, 0.0) }
+    let s2 = speed * speed
+    let under = s2 * s2 - FALL * (FALL * flat * flat + 2.0 * d.y * s2)
+    let slope: f32 = if under > 0.0 { (s2 - std.f32.sqrt(under)) / (FALL * flat) } else { 1.0 }
+    let cos = 1.0 / std.f32.sqrt(1.0 + slope * slope)
+    v3(d.x / flat * speed * cos, speed * cos * slope, d.z / flat * speed * cos)
+}
+
+pub fn Game.spit(mut g: Game, aim: V3) -> bool {
+    let (any, slot) = g.next_spit()
+    if !any { return false }
+    let index = g.order[slot].to_u64()
+    let thing = g.things[index]
+    let size = kind_radius(thing.kind)
+    let c = g.goo.center
+    let flat = v3(aim.x - c.x, 0.0, aim.z - c.z).unit()
+    let front = g.goo.spread * 1.5 + size * 0.5
+    let from = v3(c.x + flat.x * front, std.f32.max(c.y + 0.35, size), c.z + flat.z * front)
+    let out = ballistic(from, aim, SPIT_SPEED)
+    // What the thing gains, the body loses.
+    let recoil = out.sub(thing.v).scale(0.0 - kind_gain(thing.kind) * DENSITY / (g.grain() * g.goo.n.to_f32()))
+    for i in 0..g.goo.n {
+        let slower = load3(g.goo.v, i).add(recoil)
+        store3(mut g.goo.v, i, slower)
+    }
+    thing.p = from
+    thing.prev = from
+    thing.v = out
+    thing.w = v3(flat.z * 9.0, 2.0, 0.0 - flat.x * 9.0)
+    thing.state = FREE
+    thing.cooldown = 0.7
+    thing.flung = true
+    g.things[index] = thing
+    remove_at(mut g.order, slot)
+    g.emit(EVENT_SPIT, size)
+    true
+}
+
+fn Game.fly_things(mut g: Game, h: f32) {
+    let magnet = g.holds(MAGNET) > 0
+    for index in 0..g.things.len() {
+        let thing = g.things[index]
+        if thing.state != FREE { continue }
+        thing.cooldown -= h
+        if magnet && kind_metal(thing.kind) && thing.cooldown <= 0.0 {
+            let pull = g.goo.center.sub(thing.p)
+            let gap = pull.length()
+            if gap < 3.5 && gap > 0.01 { thing.v = thing.v.add(pull.scale(22.0 * h / gap)) }
+        }
+        let resting = thing.v.dot(thing.v) < 0.04 && thing.w.dot(thing.w) < 0.1 && thing.p.y - kind_floor(thing.kind) < 0.02
+        if !resting {
+            let before = thing.v.length()
+            let (impact, solid, _face) = thing.fly(g.shapes, g.room, h)
+            if thing.flung && solid == SOLID_SWITCH.to_u32() && before > 3.0 && !g.switched {
+                g.switched = true
+                g.emit(EVENT_SWITCH, 0.0)
+                g.emit(EVENT_GATE, 0.0)
+                g.say(HINT_GATE, 3.0)
+            }
+            if impact > 2.5 && thing.flung { g.emit(EVENT_DRIP, kind_radius(thing.kind)) }
+            if impact > 1.0 && thing.cooldown < 0.0 { thing.flung = false }
+        }
+        g.things[index] = thing
+    }
+    separate(mut g.things, g.shapes)
+}
+
+/// Goo on every surface that the body touches now.
+fn Game.paint(mut g: Game) {
+    let keys: [u32; 12] = [0; 12]
+    let sums: [V3; 12] = [V3 {}; 12]
+    let squares: [f32; 12] = [0.0; 12]
+    let counts: [u32; 12] = [0; 12]
+    let used: u64 = 0
+    let close = g.goo.s * 0.7
+    for i in 0..g.goo.n {
+        if g.goo.cd[i] > close { continue }
+        let key = g.goo.cs[i]
+        let at: u64 = 0
+        while at < used && keys[at] != key { at += 1 }
+        if at == 12 { continue }
+        if at == used {
+            keys[at] = key
+            used += 1
+        }
+        let p = load3(g.goo.x, i)
+        sums[at] = sums[at].add(p)
+        squares[at] += p.dot(p)
+        counts[at] += 1
+    }
+    let color = g.tint()
+    let inked = g.holds(INK) > 0
+    for at in 0..used {
+        if counts[at] < 8 { continue }
+        let solid = keys[at] / 8
+        let face = keys[at] % 8
+        let inverse = 1.0 / counts[at].to_f32()
+        let middle = sums[at].scale(inverse)
+        let spread = std.f32.sqrt(std.f32.max(0.0, squares[at] * inverse - middle.dot(middle)))
+        let along = middle.x * 2.3 + middle.z * 1.9 + middle.y * 2.1
+        let size = clampf(spread * 0.95, g.goo.s * 2.0, g.radius * 1.2) * (1.0 + 0.16 * std.f32.sin(along) + 0.09 * std.f32.sin(along * 2.7))
+        // Ink stays for long: a thread of fixed width, whatever the size of the body.
+        if inked { size = 0.07 }
+        let (found, x, y) = g.room.atlas(solid, face, middle)
+        if !found { continue }
+        g.room.cover_disc(solid, face, middle, size * 0.9)
+        if g.stamps.len() < 200 { g.stamps.push(Stamp { x, y, radius: size * TEXELS, color, thickness: if inked { 0.45 } else { 0.92 } }) }
+        // Splashes beside the path.
+        if !inked && g.random() < 0.03 && g.goo.velocity.length() > 0.7 && face == 2 {
+            let a = g.random() * 6.2831853
+            let beside = middle.add(v3(std.f32.cos(a), 0.0, std.f32.sin(a)).scale(size + 0.05 + g.random() * 0.2))
+            let (there, sx, sy) = g.room.atlas(solid, face, beside)
+            if there { g.stamps.push(Stamp { x: sx, y: sy, radius: (0.04 + g.random() * 0.07) * TEXELS, color, thickness: 0.92 }) }
+        }
+    }
+}
+
+pub fn inside_room(p: V3) -> bool { std.f32.abs(p.x) <= 14.1 && std.f32.abs(p.z) <= 7.1 && p.y >= -0.3 && p.y <= TOP + 0.1 }
+
+/// Particles under the floor grate.
+pub fn Game.under_grate(g: Game) -> u64 {
+    let count: u64 = 0
+    for i in 0..g.goo.n {
+        let p = load3(g.goo.x, i)
+        if p.x > DRAIN_X0 && p.x < DRAIN_X1 && p.z < DRAIN_Z1 && p.y < DRAIN_H - 0.14 { count += 1 }
+    }
+    count
+}
+
+/// Switch, gate, salt and drain.
+fn Game.rules(mut g: Game, h: f32) {
+    if g.switched && g.gate_open < 1.0 {
+        g.gate_open = std.f32.min(1.0, g.gate_open + h * 0.45)
+        g.set_doors()
+    }
+    let burnt: u64 = 0
+    for i in 0..g.goo.n {
+        let x = g.goo.x[i * 3]
+        if x > SALT_X0 && x < SALT_X1 && g.goo.x[i * 3 + 1] < 0.2 { burnt += 1 }
+    }
+    g.burn = if burnt > g.goo.n / 16 { g.burn + h } else { 0.0 }
+    if burnt > g.goo.n / 80 && !g.won && g.ending == 0.0 { g.say(HINT_SALT, 2.0) }
+    if g.burn > 0.5 && !g.won && g.ending == 0.0 {
+        g.emit(EVENT_BURN, 1.0)
+        g.restore()
+        g.say(HINT_SALT, 3.0)
+        return
+    }
+    let under = g.under_grate()
+    if !g.won && g.ending == 0.0 && under > g.goo.n * 2 / 5 {
+        if g.holds(KEY) < 3 { g.say(HINT_KEYS, 1.0) }
+        else if g.radius < DRAIN_RADIUS { g.say(HINT_SIZE, 1.0) }
+        else {
+            g.begin_ending()
+        }
+    }
+    let x = g.goo.center.x
+    let stage: u32 = if x > 11.9 && g.switched { 3 } else if g.switched && x > 5.8 { 2 } else if g.switched { 1 } else if x > DOOR_X + 0.6 { 1 } else { 0 }
+    if stage > g.stage && g.goo.stuck > 0.05 && burnt == 0 && g.ending == 0.0 {
+        g.stage = stage
+        g.checkpoint()
+    }
+}
+
+fn Game.watch_the_drain(mut g: Game, h: f32) {
+    let sum = V3 {}
+    let count: f32 = 0.0
+    for i in 0..g.goo.n {
+        let p = load3(g.goo.x, i)
+        if g.gone[i] != 0 || p.y < DRAIN_H - 0.1 { continue }
+        sum = sum.add(p)
+        count += 1.0
+    }
+    let high = count > g.goo.n.to_f32() * 0.06
+    g.stalk = 1.0
+    for side in 0..2 {
+        let sign: f32 = if side == 0 { 0.14 } else { -0.14 }
+        let eye = g.eyes[side]
+        if high {
+            let goal = sum.scale(1.0 / count).add(v3(sign, 0.4, 0.0))
+            eye = eye.add(goal.sub(eye).scale(std.f32.min(1.0, h * 5.0)))
+        } else {
+            eye = eye.add(v3((8.415 + sign - eye.x) * 3.0 * h, 0.0 - 0.9 * h, 0.0))
+        }
+        g.eyes[side] = eye
+        if eye.y < -0.1 { continue }
+        for k in 0..6 { g.goo.beads.push(Lump { at: eye.sub(v3(sign * k.to_f32() * 0.05, k.to_f32() * 0.06, 0.0)), r: g.goo.s * (1.2 + 0.16 * k.to_f32()) }) }
+    }
+}
+
+/// Eye stalks that rise from the front of the mass and draw back when something is near.
+fn Game.look(mut g: Game, h: f32) {
+    g.goo.beads.clear()
+    if !g.stalks { return }
+    if g.ending > 0.0 {
+        g.watch_the_drain(h)
+        return
+    }
+    let c = g.goo.center
+    let heading = g.goo.heading
+    let across = v3(0.0 - heading.z, 0.0, heading.x)
+    let n = if g.goo.stuck > 0.02 { g.goo.up } else { v3(0.0, 1.0, 0.0) }
+    let root = g.goo.parent[g.goo.main]
+    let front = V3 {}
+    let best: f32 = -1000.0
+    for i in 0..g.goo.n {
+        if g.goo.parent[i] != root || g.goo.nears[i] < 6 { continue }
+        let d = load3(g.goo.x, i).sub(c)
+        let score = d.dot(heading) * 0.8 + d.dot(n)
+        if score > best {
+            best = score
+            front = load3(g.goo.x, i)
+        }
+    }
+    let size = g.radius
+    let goal = front.add(n.scale(size * 0.55)).add(heading.scale(size * 0.35))
+    let blocked = false
+    let near = g.room.near(goal.sub(v3(0.15, 0.15, 0.15)), goal.add(v3(0.15, 0.15, 0.15)))
+    for k in 0..near.len() {
+        if g.room.solids[near[k].to_u64()].probe(goal).distance < 0.12 { blocked = true }
+    }
+    for i in 0..g.things.len() {
+        if g.things[i].state == FREE && g.things[i].p.sub(goal).length() < kind_radius(g.things[i].kind) + 0.2 { blocked = true }
+    }
+    let out: f32 = if blocked { 0.12 } else { 0.8 + 0.2 * std.f32.sin(g.time * 0.9) }
+    g.stalk += (out - g.stalk) * std.f32.min(1.0, h * (if blocked { 16.0 } else { 2.2 }))
+    for side in 0..2 {
+        let sign: f32 = if side == 0 { 1.0 } else { -1.0 }
+        let foot = front.add(across.scale(sign * size * 0.16)).sub(n.scale(size * 0.1))
+        let sway = std.f32.sin(g.time * 1.7 + sign * 1.3) * 0.08
+        let tip = foot.add(n.scale(size * 0.75 * g.stalk)).add(heading.scale(size * 0.35 * g.stalk)).add(across.scale(sign * size * (0.18 + sway) * g.stalk))
+        // The eye follows its stalk with some weight.
+        let eye = g.eyes[side]
+        if eye.sub(tip).length() > 1.5 { eye = tip }
+        eye = eye.add(tip.sub(eye).scale(std.f32.min(1.0, h * 14.0)))
+        g.eyes[side] = eye
+        for k in 0..9 {
+            let t = k.to_f32() / 8.0
+            let bend = foot.add(n.scale(eye.sub(foot).length() * 0.6))
+            let p = foot.scale((1.0 - t) * (1.0 - t)).add(bend.scale(2.0 * t * (1.0 - t))).add(eye.scale(t * t))
+            g.goo.beads.push(Lump { at: p, r: g.goo.s * (2.1 - 1.0 * t) })
+        }
+    }
+}
+
+/// One fixed time step.
+pub fn Game.step(mut g: Game, h: f32) {
+    g.time += h
+    let input = g.input
+    let forward = v3(0.0 - std.f32.sin(g.yaw), 0.0, 0.0 - std.f32.cos(g.yaw))
+    let right = v3(std.f32.cos(g.yaw), 0.0, 0.0 - std.f32.sin(g.yaw))
+    let wish = right.scale(input.move_x).add(forward.scale(input.move_y))
+    g.dash_rest -= h
+    let dash = input.dash && g.dash_rest <= 0.0
+    if dash {
+        g.dash_rest = 0.8
+        g.emit(EVENT_DASH, g.radius)
+    }
+    if input.jump && g.goo.stuck > 0.02 && g.goo.free_time <= 0.0 { g.emit(EVENT_JUMP, g.radius) }
+    // Own goo is faster, weight is slower.
+    let speed = 1.0 / (1.0 + 0.45 * std.f32.max(0.0, g.radius - R0))
+    let drive = Drive { move_x: wish.x, move_z: wish.z, jump: input.jump, squeeze: input.flat, dash, speed }
+    g.input.jump = false
+    g.input.dash = false
+    for i in 0..g.things.len() {
+        g.things[i].prev = g.things[i].p
+        g.things[i].prev_q = g.things[i].q
+    }
+    if g.ending == 0.0 { g.lay_lumps() } else {
+        g.goo.lumps.clear()
+        g.lumped.clear()
+    }
+    g.goo.step(g.room, drive, h)
+    g.meet(h)
+    g.carry(h)
+    g.fly_things(h)
+    g.rules(h)
+    g.finish(h)
+    g.set_doors()
+    if g.ending == 0.0 { g.paint() }
+    g.look(h)
+    let want = g.full_radius()
+    g.radius += (want - g.radius) * std.f32.min(1.0, h * 3.0)
+    g.goo.resize(g.radius)
+    g.hint_time -= h
+    if g.goo.stuck < 0.01 { g.airborne += h } else {
+        if g.airborne > 0.25 { g.emit(EVENT_LAND, g.airborne * 10.0) }
+        g.airborne = 0.0
+    }
+    g.step_meter += g.goo.velocity.length() * h
+    if g.step_meter > 0.9 * g.radius && g.goo.stuck > 0.05 {
+        g.step_meter = 0.0
+        g.emit(EVENT_STEP, g.radius)
+    }
+    if !finite(g.goo.center.x + g.goo.center.y + g.goo.center.z) || (g.ending == 0.0 && !inside_room(g.goo.center)) { g.restore() }
+}
+
+pub fn Game.camera_distance(g: Game) -> f32 { if g.ending > 0.0 { 4.8 } else { (4.6 + g.radius * 2.4) * g.zoom } }
+
+pub fn Game.eye(g: Game) -> V3 {
+    let distance = g.camera_distance()
+    let cp = std.f32.cos(g.pitch)
+    let e = g.target.add(v3(std.f32.sin(g.yaw) * cp, std.f32.sin(g.pitch), std.f32.cos(g.yaw) * cp).scale(distance))
+    v3(clampf(e.x, -13.6, 13.6), clampf(e.y, 0.3, TOP - 0.3), clampf(e.z, -6.6, 13.0))
+}
+
+/// Distance along a ray to the first solid.
+pub fn Game.cast(g: Game, origin: V3, dir: V3, far: f32) -> f32 {
+    let t: f32 = 0.0
+    for _i in 0..70 {
+        let p = origin.add(dir.scale(t))
+        let step: f32 = 3.0
+        for s in 0..g.room.solids.len() {
+            if g.room.solids[s].hidden { continue }
+            step = std.f32.min(step, g.room.solids[s].probe(p).distance)
+        }
+        if step < 0.02 { break }
+        t += step
+        if t > far { return far }
+    }
+    t
+}
+
+/// One display frame: look, fixed steps and the camera.
+pub fn Game.frame(mut g: Game, dt: f32, input: Input) {
+    let dt = clampf(dt, 0.0, 0.05)
+    g.yaw -= input.look_x
+    g.pitch = clampf(g.pitch + input.look_y, 0.05, 1.35)
+    g.zoom = clampf(g.zoom * (1.0 + input.zoom), 0.5, 1.6)
+    // Presses wait for the next step, held buttons follow the frame.
+    let jump = g.input.jump || input.jump
+    let dash = g.input.dash || input.dash
+    g.input = input
+    g.input.jump = jump
+    g.input.dash = dash
+    let forward = v3(0.0 - std.f32.sin(g.yaw), 0.0, 0.0 - std.f32.cos(g.yaw))
+    if input.aim {
+        let eye = g.eye()
+        let ray = g.target.sub(eye).unit()
+        let dir = ray.add(v3(0.0, 0.2, 0.0)).unit()
+        let start = g.camera_distance() * 0.8
+        g.aim_at = eye.add(dir.scale(start + g.cast(eye.add(dir.scale(start)), dir, 25.0)))
+    } else {
+        g.aim_at = g.goo.center.add(forward.scale(3.5)).add(v3(0.0, 0.6, 0.0))
+    }
+    if input.spit { let _ = g.spit(g.aim_at) }
+    g.accumulator += dt
+    let steps: u32 = 0
+    while g.accumulator >= STEP && steps < 2 {
+        g.step(STEP)
+        g.accumulator -= STEP
+        steps += 1
+    }
+    if steps == 2 { g.accumulator = 0.0 }
+    let aimed: f32 = if input.aim { 1.2 } else { 0.0 }
+    let goal = g.goo.center.add(v3(0.0, 0.15 + aimed, 0.0)).add(v3(g.goo.velocity.x, 0.0, g.goo.velocity.z).scale(0.2))
+    if g.ending > 0.0 {
+        // The camera turns to the front of the drain.
+        let turn = std.f32.min(1.0, dt * 3.0)
+        g.yaw += (0.0 - g.yaw) * turn
+        g.pitch += (0.36 - g.pitch) * turn
+        goal = v3(8.2, 0.8, -5.6)
+    }
+    g.target = g.target.add(goal.sub(g.target).scale(std.f32.min(1.0, dt * 6.0)))
+}
+
+/// Puts the first `count` free things inside at once, for tests and pictures.
+pub fn Game.fill(mut g: Game, count: u64) {
+    let taken: u64 = 0
+    for i in 0..g.things.len() {
+        if taken >= count { break }
+        let kind = g.things[i].kind
+        if g.things[i].state != FREE || kind == KEY || kind == PLANT || kind == PENCIL || kind == DUCK { continue }
+        g.things[i].state = INSIDE
+        g.things[i].p = g.goo.center
+        g.things[i].v = V3 {}
+        g.order.push(i.to_u32())
+        taken += 1
+    }
+    g.radius = g.full_radius()
+    g.goo.resize(g.radius)
+}

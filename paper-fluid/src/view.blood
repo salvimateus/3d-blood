@@ -1,0 +1,96 @@
+/// Camera, light and the tilt of the tank. Matrices are column major.
+namespace fluid
+
+/// out[0..16] view-projection, [16..32] light view-projection, [32..48] tank model matrix,
+/// [48..51] eye, [51..54] right, [54..57] up, [57..60] forward, [60..62] tangent of half the view,
+/// [62..65] direction to the light, [65..68] pointer ray origin, [68..71] its direction.
+pub const VIEW: u64 = 72
+
+const SUN_X: f32 = -0.42
+const SUN_Y: f32 = 0.82
+const SUN_Z: f32 = 0.38
+
+fn put(mut out: [f32], at: u64, v: V3) {
+    out[at] = v.x
+    out[at + 1] = v.y
+    out[at + 2] = v.z
+}
+
+/// view-projection for an eye with the given basis; `sx` and `sy` scale x and y.
+fn perspective(mut out: [f32], at: u64, eye: V3, r: V3, u: V3, f: V3, sx: f32, sy: f32) {
+    let near: f32 = 0.1
+    let far: f32 = 40.0
+    let a = (far + near) / (far - near)
+    let b = -2.0 * far * near / (far - near)
+    let m: [f32; 16] = [
+        r.x * sx, u.x * sy, f.x * a, f.x,
+        r.y * sx, u.y * sy, f.y * a, f.y,
+        r.z * sx, u.z * sy, f.z * a, f.z,
+        0.0 - r.dot(eye) * sx, 0.0 - u.dot(eye) * sy, b - f.dot(eye) * a, 0.0 - f.dot(eye),
+    ]
+    for i in 0..16 { out[at + i] = m[i] }
+}
+
+/// input: yaw, pitch, zoom, aspect, tilt x, tilt z, pointer x and y in clip space, shake.
+pub fn camera(input: [f32], mut out: [f32]) {
+    let yaw = input[0]
+    let pitch = clampf(input[1], 0.08, 1.5)
+    let aspect = std.f32.max(input[3], 0.2)
+    let tan_y: f32 = 0.33
+    let tan_x = tan_y * aspect
+    // Far enough that the table and its toys fit both ways.
+    let across = (LX * 0.5 + 0.2) / tan_x + 0.5
+    let upward = (LZ * 0.5 * std.f32.sin(pitch) + 0.62) / tan_y + 0.6
+    // With the drain open the camera steps back to take in the jet and the tub.
+    let focus = smooth01(input[9])
+    let dist = std.f32.max(across, upward) * input[2] * (1.0 + 0.22 * focus)
+    let target = v3(0.12 * focus, 0.26 - 0.6 * focus, 0.05 + 0.55 * focus)
+    let back = v3(std.f32.sin(yaw) * std.f32.cos(pitch), std.f32.sin(pitch), std.f32.cos(yaw) * std.f32.cos(pitch))
+    let eye = target.add(back.scale(dist))
+    eye.x += std.f32.sin(input[8] * 61.0) * std.f32.min(input[8], 1.0) * 0.004
+    let f = target.sub(eye).unit()
+    let r = f.cross(v3(0.0, 1.0, 0.0)).unit()
+    let u = r.cross(f)
+    perspective(mut out, 0, eye, r, u, f, 1.0 / tan_x, 1.0 / tan_y)
+
+    let sun = v3(SUN_X, SUN_Y, SUN_Z).unit()
+    let lf = sun.scale(-1.0)
+    let lr = lf.cross(v3(0.0, 0.0, -1.0)).unit()
+    let lu = lr.cross(lf)
+    // Orthographic light that covers the tank.
+    let reach: f32 = 2.2
+    let m: [f32; 16] = [
+        lr.x / reach, lu.x / reach, lf.x / 6.0, 0.0,
+        lr.y / reach, lu.y / reach, lf.y / 6.0, 0.0,
+        lr.z / reach, lu.z / reach, lf.z / 6.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    for i in 0..16 { out[16 + i] = m[i] }
+
+    // Gravity (sin x, -.., sin z) in the tank frame means the tank is turned this way in the room.
+    let turn = Q.axis(v3(1.0, 0.0, 0.0), input[5]).mul(Q.axis(v3(0.0, 0.0, 1.0), 0.0 - input[4]))
+    let ax = turn.rotate(v3(1.0, 0.0, 0.0))
+    let ay = turn.rotate(v3(0.0, 1.0, 0.0))
+    let az = turn.rotate(v3(0.0, 0.0, 1.0))
+    // A tilted tank is lifted off the table by its lowest edge.
+    let lift = std.f32.abs(std.f32.sin(input[4])) * LX * 0.5 + std.f32.abs(std.f32.sin(input[5])) * LZ * 0.5
+    let t: [f32; 16] = [
+        ax.x, ax.y, ax.z, 0.0,
+        ay.x, ay.y, ay.z, 0.0,
+        az.x, az.y, az.z, 0.0,
+        0.0, lift, 0.0, 1.0,
+    ]
+    for i in 0..16 { out[32 + i] = t[i] }
+
+    put(mut out, 48, eye)
+    put(mut out, 51, r)
+    put(mut out, 54, u)
+    put(mut out, 57, f)
+    out[60] = tan_x
+    out[61] = tan_y
+    put(mut out, 62, sun)
+    let dir = f.add(r.scale(input[6] * tan_x)).add(u.scale(input[7] * tan_y)).unit()
+    // The pointer ray in tank coordinates, where the tank spans 0..LX and 0..LZ.
+    put(mut out, 65, turn.inverse_rotate(eye.sub(v3(0.0, lift, 0.0))).add(v3(LX * 0.5, 0.0, LZ * 0.5)))
+    put(mut out, 68, turn.inverse_rotate(dir))
+}

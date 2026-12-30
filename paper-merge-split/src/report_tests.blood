@@ -1,0 +1,20 @@
+namespace grains
+
+fn row(name: str, mode: u32, stiffness: f32, scene: u32, speed: f32) {
+    let r = measure_impact(scene, mode, stiffness, speed, LAB_SUBSTEPS, 0.45)
+    let _ = dbg("$name scene=$scene speed=$speed overlap=${r.overlap} crossed=${r.crossed} momentum=${r.momentum} energy=${r.energy} broken=${r.broken} spike=${r.spike}")
+}
+
+/// Table of the impacts. Run with --dev --engine native --show-output to print it.
+@tag("report")
+test "impact table" {
+    for scene in [LAB_WALL, LAB_GROUPS, LAB_FRACTURE, LAB_SOLIDS] {
+        for speed in [2.0f32, 6.0, 8.0, 14.0, 24.0] {
+            row("merge-split", MERGE, 0.6, scene, speed)
+            row("penalty-weak", PENALTY, 0.15, scene, speed)
+            row("penalty-medium", PENALTY, 0.5, scene, speed)
+            row("penalty-strong", PENALTY, 1.2, scene, speed)
+            row("pbd", PBD, 0.6, scene, speed)
+        }
+    }
+}

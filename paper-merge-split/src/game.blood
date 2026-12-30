@@ -1,0 +1,700 @@
+/// The bulldozer, the stages and their rules, and the camera.
+namespace grains
+
+pub const STAGE_CASTLE: u32 = 0
+pub const STAGE_CANDY: u32 = 1
+pub const STAGE_TIDE: u32 = 2
+pub const STAGE_FREE: u32 = 3
+pub const STAGE_LAB: u32 = 4
+
+pub const PLAYING: u32 = 0
+pub const WON: u32 = 1
+pub const LOST: u32 = 2
+
+// Slots of the input buffer.
+pub const I_DT: u64 = 0
+pub const I_ASPECT: u64 = 1
+pub const I_STEER: u64 = 2
+pub const I_THROTTLE: u64 = 3
+pub const I_CAM_X: u64 = 4
+pub const I_CAM_Y: u64 = 5
+pub const I_RT: u64 = 6
+pub const I_LT: u64 = 7
+pub const I_HORN: u64 = 8
+pub const I_POUR: u64 = 9
+pub const I_BRAKE: u64 = 10
+pub const I_METHOD: u64 = 11
+pub const I_PAUSE: u64 = 12
+pub const I_REDUCED: u64 = 13
+pub const I_ZOOM: u64 = 14
+pub const I_DRAG_X: u64 = 15
+pub const I_DRAG_Y: u64 = 16
+pub const I_SCENE: u64 = 17
+pub const I_SPEED: u64 = 18
+pub const I_SLOW: u64 = 19
+pub const INPUTS: u64 = 24
+
+@derive(Copy)
+pub struct Dozer {
+    x: f32 = 0.0
+    z: f32 = 5.5
+    yaw: f32 = 3.14159265
+    speed: f32 = 0.0
+    turn: f32 = 0.0
+    /// Blade height, 0 on the ground and 1 fully up.
+    lift: f32 = 0.0
+    load: f32 = 0.0
+    roll: f32 = 0.0
+    shake: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Camera {
+    /// The yaw of the machine at the start, plus `CAMERA_SIDE`.
+    yaw: f32 = 3.8616
+    pitch: f32 = CAMERA_PITCH
+    distance: f32 = CAMERA_DISTANCE
+    target: V3 = V3 {}
+    idle: f32 = 10.0
+    eye: V3 = V3 {}
+}
+
+@derive(Copy)
+pub struct Puff {
+    p: V3
+    v: V3
+    life: f32
+    size: f32
+}
+
+pub struct Game {
+    world: World
+    stage: u32 = 0
+    method: u32 = 0
+    dozer: Dozer = Dozer {}
+    /// The machine one tick ago, for the interpolation of the frame.
+    before: Dozer = Dozer {}
+    camera: Camera = Camera {}
+    accum: f32 = 0.0
+    clock: f32 = 0.0
+    time: f32 = 0.0
+    status: u32 = 0
+    progress: u32 = 0
+    wrong: u32 = 0
+    horn_wait: f32 = 0.0
+    horn_age: f32 = 10.0
+    /// Seconds left of the hint that the horn has no force near the mold.
+    horn_muted: f32 = 0.0
+    /// Candies of each color in their own hole.
+    sorted: [u32; 3] = [0; 3]
+    horn_at: V3 = V3 {}
+    pour_left: u32 = 0
+    pour_held: bool = false
+    castle_rise: f32 = 0.0
+    seed: u32 = 1
+    grains: u32 = 0
+    puffs: Vec<Puff>
+    tracks: Vec<u8>
+    tracks_dirty: u32 = 1
+    lab_scene: u32 = 0
+    lab_speed: f32 = 12.0
+    lab_age: f32 = 0.0
+    watch: Watch
+    // Events of the frame, for sound and vibration.
+    splashes: u32 = 0
+    dropped: u32 = 0
+    honked: u32 = 0
+    finished: u32 = 0
+}
+
+pub fn Game.new() -> Game {
+    let world = World.new(CAPACITY)
+    let watch = world.watch()
+    Game { world, puffs: [], tracks: Vec.filled(TRACK_SIDE * TRACK_SIDE, 0u8), watch }
+}
+
+fn Game.random(mut g: Game) -> f32 {
+    g.seed += 1
+    rand01(g.seed)
+}
+
+/// Grains in a jittered stack that narrows as it goes up.
+fn Game.pile(mut g: Game, center: V3, rx: f32, rz: f32, count: u32, radius: f32, kind: u32, density: f32) {
+    let gap = radius * 2.04
+    let nx = (rx * 2.0 / gap).to_u64() + 1
+    let nz = (rz * 2.0 / gap).to_u64() + 1
+    let added: u32 = 0
+    for layer in 0..24u64 {
+        if added >= count { break }
+        let shrink = 1.0 - layer.to_f32() * 0.09
+        for ix in 0..nx {
+            for iz in 0..nz {
+                if added >= count { break }
+                let x = ix.to_f32() * gap - rx + (layer % 2).to_f32() * radius
+                let z = iz.to_f32() * gap - rz + (layer % 2).to_f32() * radius
+                if absf(x) > rx * shrink || absf(z) > rz * shrink { continue }
+                let p = v3(center.x + x + (g.random() - 0.5) * radius * 1.3, radius + 0.01 + layer.to_f32() * gap * 1.12 + g.random() * radius, center.z + z + (g.random() - 0.5) * radius * 1.3)
+                let r = radius * (0.9 + g.random() * 0.2)
+                let _ = g.world.add(p, V3 {}, r, density, kind)
+                added += 1
+            }
+        }
+    }
+}
+
+/// A soft object: particles joined by springs.
+fn Game.jelly(mut g: Game, center: V3, side: u64, round: bool, body: u32) {
+    g.world.blob(center, side, 0.225, 0.115, round, V3 {}, SOFT, 260.0, 3.5, body)
+}
+
+fn candy_kind(color: u64) -> u32 { if color == 0 { CANDY } else if color == 1 { CANDY_BLUE } else { CANDY_GREEN } }
+
+/// Red on the left, blue to the right and behind, green far to the right.
+fn candy_hole(color: u64) -> Hole {
+    if color == 0 { Hole { x: -5.6, z: -3.0, r: 1.2 } }
+    else if color == 1 { Hole { x: 5.8, z: 1.4, r: 1.2 } }
+    else { Hole { x: 4.4, z: -6.0, r: 1.2 } }
+}
+
+fn candy_start(color: u64) -> V3 {
+    if color == 0 { v3(-2.0, 0.0, 0.6) }
+    else if color == 1 { v3(2.0, 0.0, 0.8) }
+    else { v3(0.0, 0.0, -2.8) }
+}
+
+fn wall(x: f32, z: f32, hx: f32, hz: f32) -> Box3 {
+    Box3 { c: v3(x, 0.24, z), half: v3(hx, 0.24, hz), velocity: V3 {}, pivot: V3 {} }
+}
+
+/// Low walls of the sand mold, open toward the player.
+fn Game.mold(mut g: Game) {
+    let t: f32 = 0.11
+    g.world.boxes.push(wall(MOLD_X, MOLD_Z - MOLD_HALF, MOLD_HALF + t, t))
+    g.world.boxes.push(wall(MOLD_X - MOLD_HALF, MOLD_Z, t, MOLD_HALF))
+    g.world.boxes.push(wall(MOLD_X + MOLD_HALF, MOLD_Z, t, MOLD_HALF))
+}
+
+pub fn Game.load(mut g: Game, stage: u32) {
+    g.stage = stage
+    g.status = PLAYING
+    g.time = 0.0
+    g.progress = 0
+    g.wrong = 0
+    g.accum = 0.0
+    g.pour_left = 0
+    g.castle_rise = 0.0
+    g.horn_age = 10.0
+    g.horn_muted = 0.0
+    g.sorted = [0; 3]
+    g.puffs.clear()
+    for i in 0..g.tracks.len() { g.tracks[i] = 0 }
+    g.tracks_dirty = 1
+    g.dozer = Dozer {}
+    g.camera = Camera {}
+    g.seed = 17
+
+    if stage == STAGE_LAB {
+        g.world.load_lab(g.lab_scene, g.lab_speed)
+        g.watch = g.world.watch()
+        g.lab_age = 0.0
+        g.camera = Camera { yaw: 2.6, pitch: 0.2, distance: 7.6, target: v3(0.0, LAB_HEIGHT - 0.1, 0.0) }
+        g.place_camera(1.0)
+        return
+    }
+
+    g.world.clear()
+    g.world.floor_half = PLATFORM
+    g.world.gravity = 14.0
+    g.world.alpha = 0.12
+    g.world.friction = 0.45
+    g.world.sleeping = true
+    g.world.supports = true
+    // Smaller meta-particles than in the lab, so that a heap still flows.
+    g.world.group_max = 20
+    if stage == STAGE_CASTLE {
+        g.mold()
+        g.pile(v3(0.0, 0.0, 1.0), 1.7, 1.0, 900, SAND_R, SAND, 1.0)
+        g.pile(v3(-4.3, 0.0, 0.0), 1.7, 1.9, 1500, SAND_R, SAND, 1.0)
+        g.pile(v3(4.3, 0.0, 0.0), 1.7, 1.9, 1500, SAND_R, SAND, 1.0)
+        g.jelly(v3(5.8, 0.6, 3.8), 5, false, 7)
+    } else if stage == STAGE_CANDY {
+        // Three colors, each with its own hole, and none of them straight ahead.
+        for k in 0..3u64 {
+            g.world.holes.push(candy_hole(k))
+            g.pile(candy_start(k), 0.75, 0.6, CANDY_PER_COLOR, CANDY_R, candy_kind(k), 0.8)
+        }
+        g.pile(v3(-6.2, 0.0, 4.8), 1.2, 1.2, 700, SAND_R, SAND, 1.0)
+        g.pile(v3(6.2, 0.0, 6.0), 1.0, 1.0, 140, POPCORN_R, POPCORN, 0.3)
+        g.jelly(v3(-3.6, 0.7, -6.4), 6, true, 7)
+    } else if stage == STAGE_TIDE {
+        g.pile(v3(0.0, 0.0, 2.0), 1.3, 0.8, 1100, SAND_R, SAND, 1.0)
+        g.pile(v3(0.2, 0.0, -1.4), 1.2, 0.7, 180, POPCORN_R, POPCORN, 0.3)
+        g.pile(v3(-0.3, 0.0, -4.4), 1.3, 0.8, 1100, SAND_R, SAND, 1.0)
+        g.pile(v3(0.5, 0.0, -6.2), 0.8, 0.5, 80, CANDY_R, CANDY, 0.8)
+        g.jelly(v3(0.0, 0.7, -2.8), 5, false, 7)
+    } else {
+        g.pile(v3(-3.0, 0.0, 0.0), 2.4, 2.4, 4500, SAND_R, SAND, 1.0)
+        g.pile(v3(3.0, 0.0, 0.0), 1.3, 1.3, 260, CANDY_R, CANDY, 0.8)
+        g.pile(v3(0.0, 0.0, -4.0), 1.6, 1.2, 330, POPCORN_R, POPCORN, 0.3)
+        g.jelly(v3(3.2, 0.7, 4.2), 5, false, 7)
+        g.jelly(v3(-3.2, 0.9, 4.2), 6, true, 8)
+        // A larger load, to measure how many grains the machine holds.
+        // It rains down as a sheet over the whole platform.
+        let columns: u32 = 76
+        for k in 0..g.grains {
+            let x = (k % columns).to_f32() * 0.22 - 8.25
+            let z = ((k / columns) % columns).to_f32() * 0.22 - 8.25
+            let y = 1.6 + (k / (columns * columns)).to_f32() * 0.24
+            let _ = g.world.add(v3(x + (g.random() - 0.5) * 0.03, y, z), V3 {}, SAND_R * (0.9 + g.random() * 0.2), 1.0, SAND)
+        }
+    }
+    g.settle()
+    g.place_camera(1.0)
+}
+
+/// Lets the stacks fall into natural heaps before the stage is shown.
+fn Game.settle(mut g: Game) {
+    let h = FRAME_STEP / GAME_SUBSTEPS.to_f32()
+    g.world.wet_line = g.water_line() + WET_REACH
+    let options = Options { h, max_speed: 0.9 * SMALLEST_R / h, relax: 0.25 }
+    let fixed = g.fixed_boxes()
+    let parts = g.dozer.parts()
+    g.world.boxes.truncate(fixed)
+    for k in 0..PARTS { g.world.boxes.push(parts[k]) }
+    // Loose and slippery while it settles, so that the heaps pack without arches.
+    let friction = g.world.friction
+    g.world.friction = 0.65
+    g.world.group_max = 8
+    // Very large loads of the free mode settle on screen instead, to start quickly.
+    let steps: u64 = if g.world.n > 7000 { 20 } else { 120 }
+    for s in 0..steps {
+        g.world.step(options)
+        if s % 2 == 0 { g.world.shade() }
+    }
+    g.world.friction = friction
+    g.world.group_max = 20
+    for k in 0..g.world.fallen.len() { g.world.fallen[k] = 0 }
+}
+
+fn Dozer.forward(d: Dozer) -> V3 { v3(std.f32.sin(d.yaw), 0.0, std.f32.cos(d.yaw)) }
+
+/// A point of the machine in the world; local z is forward and x is to its left.
+pub fn Dozer.place(d: Dozer, p: V3) -> V3 {
+    let c = std.f32.cos(d.yaw)
+    let s = std.f32.sin(d.yaw)
+    v3(d.x + p.x * c + p.z * s, p.y, d.z - p.x * s + p.z * c)
+}
+
+pub fn Dozer.blade_y(d: Dozer) -> f32 { 0.3 + d.lift * 0.95 }
+
+fn Dozer.part(d: Dozer, local: V3, half: V3, turned: f32, velocity: V3) -> Box3 {
+    Box3 {
+        c: d.place(local),
+        half,
+        cos: std.f32.cos(d.yaw + turned),
+        sin: std.f32.sin(d.yaw + turned),
+        velocity,
+        spin: d.turn,
+        pivot: v3(d.x, 0.0, d.z),
+        friction: 0.35
+    }
+}
+
+/// Boxes of the collision shape.
+pub const PARTS: u64 = 8
+const BLADE_PART: u64 = 3
+
+/// The collision shape: hull, tracks, blade with two angled wings, cab and hopper.
+pub fn Dozer.parts(d: Dozer) -> [Box3; 8] {
+    let v = d.forward().scale(d.speed)
+    let y = d.blade_y()
+    [
+        d.part(v3(0.0, 0.5, -0.2), v3(0.48, 0.32, 0.68), 0.0, v),
+        d.part(v3(0.62, 0.23, -0.12), v3(0.17, 0.23, 0.86), 0.0, v),
+        d.part(v3(-0.62, 0.23, -0.12), v3(0.17, 0.23, 0.86), 0.0, v),
+        // As deep as the curved plate that is drawn, lips included.
+        d.part(v3(0.0, y + 0.07, 1.13), v3(0.86, 0.39, 0.09), 0.0, v),
+        d.part(v3(0.96, y + 0.07, 1.22), v3(0.18, 0.39, 0.08), -0.6, v),
+        d.part(v3(-0.96, y + 0.07, 1.22), v3(0.18, 0.39, 0.08), 0.6, v),
+        d.part(v3(0.0, 1.07, -0.43), v3(0.4, 0.27, 0.42), 0.0, v),
+        d.part(v3(0.0, 0.74, -0.93), v3(0.25, 0.17, 0.23), 0.0, v)
+    ]
+}
+
+/// What the sand surface is cut by: the walls, the machine and the room between its tracks.
+pub fn Game.solids(g: Game, d: Dozer) -> Vec<Box3> {
+    let solids: Vec<Box3> = []
+    for k in 0..g.fixed_boxes() { solids.push(g.world.boxes[k]) }
+    let parts = d.parts()
+    for k in 0..PARTS { solids.push(parts[k]) }
+    solids.push(d.part(v3(0.0, 0.3, 0.0), v3(0.8, 0.3, 1.04), 0.0, V3 {}))
+    solids
+}
+
+fn Game.blocked(g: Game, d: Dozer, fixed: u64) -> bool {
+    // Three points of the blade, then the footprint of the tracks and of the hull.
+    let points: [(f32, f32); 10] = [(0.95, 1.2), (-0.95, 1.2), (0.0, 1.2), (0.7, -0.9), (-0.7, -0.9), (0.0, -0.9), (0.7, 0.55), (-0.7, 0.55), (0.0, 0.55), (0.0, -0.2)]
+    for i in 0..10u64 {
+        let at = points[i]
+        let p = d.place(v3(at.0, 0.25, at.1))
+        if absf(p.x) > PLATFORM - 0.1 || absf(p.z) > PLATFORM - 0.1 { return true }
+        for k in 0..fixed {
+            if box_touch(g.world.boxes[k], p, 0.05).depth > 0.0 && (i >= 3 || d.lift < 0.5) { return true }
+        }
+        for k in 0..g.world.holes.len() {
+            let h = g.world.holes[k]
+            // The machine bridges a hole with its blade but not with its tracks.
+            if i >= 3 && (p.x - h.x) * (p.x - h.x) + (p.z - h.z) * (p.z - h.z) < h.r * h.r { return true }
+        }
+    }
+    false
+}
+
+fn approach(x: f32, goal: f32, step: f32) -> f32 {
+    if x < goal { minf(x + step, goal) } else { maxf(x - step, goal) }
+}
+
+fn Game.drive(mut g: Game, input: [f32], h: f32) {
+    let d = g.dozer
+    let heavy = 1.0 / (1.0 + d.load / HEAVY_LOAD)
+    let brake = input[I_BRAKE] > 0.5
+    let goal = if brake { 0.0 } else { clampf(input[I_THROTTLE], -1.0, 1.0) * DRIVE_SPEED * heavy }
+    d.speed = approach(d.speed, goal, h * (if brake { BRAKE_ACCEL } else { DRIVE_ACCEL }))
+    // Positive steer turns right, which is a negative rotation about the vertical.
+    let steer = 0.0 - clampf(input[I_STEER], -1.0, 1.0)
+    d.turn = approach(d.turn, steer * TURN_RATE * (0.55 + 0.45 * heavy), h * 9.0)
+    d.lift = clampf(d.lift + (input[I_RT] - input[I_LT]) * h * 1.6, 0.0, 1.0)
+    let next = d
+    next.yaw += d.turn * h
+    next.x += std.f32.sin(next.yaw) * d.speed * h
+    next.z += std.f32.cos(next.yaw) * d.speed * h
+    let fixed = g.fixed_boxes()
+    if g.blocked(next, fixed) && !g.blocked(d, fixed) {
+        d.speed = 0.0
+        d.turn *= 0.3
+    } else {
+        d.x = next.x
+        d.z = next.z
+        d.yaw = next.yaw
+    }
+    d.roll += d.speed * h
+    g.dozer = d
+}
+
+fn Game.fixed_boxes(g: Game) -> u64 { if g.stage == STAGE_CASTLE { 3 } else { 0 } }
+
+fn Game.puff(mut g: Game, p: V3, v: V3, size: f32) {
+    if g.puffs.len() < 220 { g.puffs.push(Puff { p, v, life: 1.0, size }) }
+}
+
+/// Whether the blast would reach the mold, and so throw its sand out.
+fn Game.horn_reaches_mold(g: Game, at: V3) -> bool {
+    if g.stage != STAGE_CASTLE { return false }
+    let near = v3(clampf(at.x, MOLD_X - MOLD_HALF, MOLD_X + MOLD_HALF), at.y, clampf(at.z, MOLD_Z - MOLD_HALF, MOLD_Z + MOLD_HALF))
+    let gap = near.sub(at)
+    if gap.len() < 0.6 { return true }
+    gap.len() < HORN_RADIUS && gap.unit().dot(g.dozer.forward()) > -0.2
+}
+
+fn Game.honk(mut g: Game) {
+    g.horn_wait = HORN_WAIT
+    g.horn_age = 0.0
+    g.honked = 1
+    g.horn_at = g.dozer.place(v3(0.0, 0.3, 1.5))
+    let at = g.horn_at
+    // Near the mold the horn only sounds.
+    let muted = g.horn_reaches_mold(at)
+    if muted { g.horn_muted = 2.5 }
+    for i in 0..g.world.n {
+        if muted || (g.world.flags[i] & F_DEAD) != 0 { continue }
+        let d = g.world.position(i).sub(at)
+        let l = d.len()
+        // Only ahead of the blade.
+        if l > HORN_RADIUS || d.dot(g.dozer.forward()) < -0.2 { continue }
+        let force = 1.0 - l / HORN_RADIUS
+        let push = d.unit().scale(HORN_PUSH * force)
+        g.world.wake(i)
+        g.world.vx[i] += push.x
+        g.world.vy[i] += push.y + 2.0 * force
+        g.world.vz[i] += push.z
+    }
+    for k in 0..26u32 {
+        let a = k.to_f32() * 0.2417
+        let dir = v3(std.f32.sin(a), 0.1, std.f32.cos(a))
+        g.puff(at.add(dir.scale(0.4)), dir.scale(3.5), 0.3)
+    }
+}
+
+/// The hopper drops a load ahead of the machine.
+fn Game.pour(mut g: Game) {
+    let batch = std.num.min(g.pour_left, 3)
+    let at = g.dozer.place(v3(0.0, 3.0, 2.3))
+    for _k in 0..batch {
+        if g.world.n >= CAPACITY && g.world.free.len() == 0 { break }
+        let pick = g.random()
+        let kind = if g.stage == STAGE_CASTLE || pick < 0.6 { SAND } else if pick < 0.82 { CANDY } else { POPCORN }
+        let r = if kind == SAND { SAND_R } else if kind == CANDY { CANDY_R } else { POPCORN_R }
+        let p = at.add(v3((g.random() - 0.5) * 0.7, g.random() * 0.4, (g.random() - 0.5) * 0.7))
+        let _ = g.world.add(p, v3(0.0, -2.0, 0.0), r * (0.9 + g.random() * 0.15), if kind == POPCORN { 0.3 } else { 1.0 }, kind)
+    }
+    g.pour_left -= batch
+    g.dropped += batch
+}
+
+fn Game.leave_tracks(mut g: Game) {
+    if absf(g.dozer.speed) + absf(g.dozer.turn) < 0.1 { return }
+    let scale = TRACK_SIDE.to_f32() / (PLATFORM * 2.0)
+    let tread = (std.f32.sin(g.dozer.roll * 28.0) * 0.5 + 0.5) * 90.0 + 160.0
+    for side in [-0.62f32, 0.62] {
+        for k in 0..9u64 {
+            for m in 0..4u64 {
+                let p = g.dozer.place(v3(side - 0.13 + k.to_f32() * 0.032, 0.0, -0.7 - m.to_f32() * 0.05))
+                let tx = ((p.x + PLATFORM) * scale).to_u64()
+                let tz = ((p.z + PLATFORM) * scale).to_u64()
+                if p.x + PLATFORM < 0.0 || p.z + PLATFORM < 0.0 || tx >= TRACK_SIDE || tz >= TRACK_SIDE { continue }
+                let at = tz * TRACK_SIDE + tx
+                let value = tread.to_u8()
+                g.tracks[at] = value
+            }
+        }
+    }
+    g.tracks_dirty = 1
+    if absf(g.dozer.speed) > 1.0 && g.random() < 0.35 {
+        let p = g.dozer.place(v3(if g.random() < 0.5 { -0.62 } else { 0.62 }, 0.1, -1.0))
+        g.puff(p, v3((g.random() - 0.5) * 0.6, 0.5 + g.random() * 0.4, (g.random() - 0.5) * 0.6), 0.22)
+    }
+}
+
+/// One fixed step of 1/60 s of a game stage.
+fn Game.tick(mut g: Game, input: [f32]) {
+    let h = FRAME_STEP / GAME_SUBSTEPS.to_f32()
+    let fixed = g.fixed_boxes()
+    g.horn_wait = maxf(0.0, g.horn_wait - FRAME_STEP)
+    g.horn_age += FRAME_STEP
+    g.horn_muted = maxf(0.0, g.horn_muted - FRAME_STEP)
+    if input[I_HORN] > 0.5 && g.horn_wait <= 0.0 { g.honk() }
+    let pour = input[I_POUR] > 0.5
+    if pour && !g.pour_held { g.pour_left += POUR_GRAINS }
+    g.pour_held = pour
+    g.pour()
+
+    g.world.wet_line = g.water_line() + WET_REACH
+
+    let touching: u32 = 0
+    let options = Options { mode: g.method, h, stiffness: 0.5, max_speed: 0.9 * SMALLEST_R / h, relax: if g.method == MERGE { 0.25 } else { 0.0 } }
+    for _s in 0..GAME_SUBSTEPS {
+        g.drive(input, h)
+        let parts = g.dozer.parts()
+        g.world.boxes.truncate(fixed)
+        for k in 0..PARTS { g.world.boxes.push(parts[k]) }
+        if absf(g.dozer.speed) + absf(g.dozer.turn) > 0.02 || input[I_RT] + input[I_LT] > 0.05 {
+            for k in 0..PARTS { g.world.wake_near(parts[k], 0.06) }
+        }
+        g.world.step(options)
+    }
+    let parts = g.dozer.parts()
+    for i in 0..g.world.n {
+        if (g.world.flags[i] & F_DEAD) != 0 { continue }
+        if absf(g.world.px[i] - g.dozer.x) > 2.2 || absf(g.world.pz[i] - g.dozer.z) > 2.2 { continue }
+        if box_touch(parts[BLADE_PART],g.world.position(i), g.world.radius[i] + 0.05).depth > 0.0 { touching += 1 }
+    }
+    g.dozer.load += (touching.to_f32() - g.dozer.load) * 0.15
+    g.leave_tracks()
+    g.rules()
+}
+
+fn Game.rules(mut g: Game) {
+    // What fell: by hole and by kind.
+    let fell: u32 = 0
+    let back: [u32; 3] = [0; 3]
+    for k in 0..g.world.fallen.len() {
+        let count = g.world.fallen[k]
+        if count == 0 { continue }
+        fell += count
+        g.world.fallen[k] = 0
+        if g.stage != STAGE_CANDY { continue }
+        for color in 0..3u64 {
+            if k % 8 != candy_kind(color).to_u64() { continue }
+            if k / 8 == color {
+                g.sorted[color] += count
+            } else {
+                g.wrong += count
+                back[color] += count
+            }
+        }
+    }
+    // A candy that went the wrong way comes back, so that the goal stays in reach.
+    for color in 0..3u64 {
+        for _k in 0..back[color] {
+            let p = candy_start(color).add(v3((g.random() - 0.5) * 0.8, 2.2 + g.random(), (g.random() - 0.5) * 0.8))
+            let _ = g.world.add(p, V3 {}, CANDY_R, 0.8, candy_kind(color))
+        }
+    }
+    g.splashes += fell
+    if g.status != PLAYING { return }
+    g.time += FRAME_STEP
+
+    if g.stage == STAGE_CASTLE {
+        let inside: u32 = 0
+        for i in 0..g.world.n {
+            if (g.world.flags[i] & F_DEAD) != 0 || g.world.kind[i] != SAND { continue }
+            if absf(g.world.px[i] - MOLD_X) < MOLD_HALF && absf(g.world.pz[i] - MOLD_Z) < MOLD_HALF && g.world.py[i] < 2.0 { inside += 1 }
+        }
+        g.progress = inside
+        if inside >= CASTLE_GOAL { g.win() }
+    } else if g.stage == STAGE_CANDY {
+        let done: u32 = 0
+        let total: u32 = 0
+        for color in 0..3u64 {
+            total += std.num.min(g.sorted[color], CANDY_GOAL)
+            if g.sorted[color] >= CANDY_GOAL { done += 1 }
+        }
+        g.progress = total
+        if done == 3 { g.win() }
+    } else if g.stage == STAGE_TIDE {
+        let left: u32 = 0
+        for i in 0..g.world.n {
+            if (g.world.flags[i] & F_DEAD) != 0 { continue }
+            if absf(g.world.px[i]) < 1.5 && g.world.pz[i] > -7.0 && g.world.pz[i] < 3.5 && g.world.py[i] > -0.2 { left += 1 }
+        }
+        g.progress = left
+        if left <= TIDE_LEFT { g.win() }
+        else if g.time >= TIDE_SECONDS {
+            g.status = LOST
+            g.finished = LOST
+        }
+    } else {
+        g.progress += fell
+    }
+}
+
+fn Game.win(mut g: Game) {
+    g.status = WON
+    g.finished = WON
+}
+
+/// Where the tide is: water covers the platform below this z.
+pub fn Game.water_line(g: Game) -> f32 {
+    if g.stage != STAGE_TIDE { return -8.2 + std.f32.sin(g.clock * 0.8) * 0.18 }
+    let t = clampf(g.time / TIDE_SECONDS, 0.0, 1.0)
+    -8.6 + t * 12.5 + std.f32.sin(g.clock * 1.4) * 0.15
+}
+
+fn Game.in_mold(g: Game, i: u64) -> bool {
+    absf(g.world.px[i] - MOLD_X) < MOLD_HALF && absf(g.world.pz[i] - MOLD_Z) < MOLD_HALF && g.world.py[i] < 2.5
+}
+
+/// The mold is lifted and shows the castle that the sand became.
+fn Game.raise_castle(mut g: Game, dt: f32) {
+    let was = g.castle_rise
+    g.castle_rise = minf(1.0, g.castle_rise + dt * 0.4)
+    if was == 0.0 {
+        for i in 0..g.world.n {
+            if (g.world.flags[i] & F_DEAD) != 0 || g.world.kind[i] != SAND || !g.in_mold(i) { continue }
+            g.world.flags[i] = F_DEAD
+            g.world.py[i] = -1000.0
+            g.world.free.push(i.to_u32())
+        }
+    }
+    if was < 0.6 && g.random() < 0.8 {
+        let side = if g.random() < 0.5 { -1.0 } else { 1.0 }
+        g.puff(v3(MOLD_X + side * 1.6, 0.2, MOLD_Z + (g.random() - 0.5) * 3.2), v3(side * 0.5, 0.6, 0.0), 0.4)
+        g.puff(v3(MOLD_X + (g.random() - 0.5) * 3.2, 0.2, MOLD_Z + side * 1.6), v3(0.0, 0.6, side * 0.5), 0.4)
+    }
+}
+
+/// The lab runs one impact in slow motion and measures it.
+fn Game.lab_tick(mut g: Game, slow: bool) {
+    let h = FRAME_STEP / LAB_SUBSTEPS.to_f32()
+    let steps: u64 = if slow { 2 } else { LAB_SUBSTEPS }
+    let options = Options { mode: g.method, h, stiffness: 0.5, max_speed: 200.0 }
+    for _s in 0..steps {
+        if g.lab_age > 1.6 { return }
+        g.world.step(options)
+        g.lab_age += h
+        // Past the impact the sheet only flaps; the measure covers the collision.
+        if g.lab_age <= 0.45 { g.watch.measure(mut g.world, g.world.step_count % 8 == 0) }
+    }
+}
+
+fn Game.place_camera(mut g: Game, blend: f32) {
+    let c = g.camera
+    if g.stage != STAGE_LAB {
+        // After the win the castle takes the center of the view.
+        let ahead = if g.stage == STAGE_CASTLE && g.status == WON { v3(MOLD_X, 0.9, MOLD_Z) } else { g.dozer.place(CAMERA_AHEAD) }
+        c.target = c.target.add(ahead.sub(c.target).scale(if g.status == WON { minf(blend, 0.04) } else { blend }))
+    }
+    let out = v3(std.f32.sin(c.yaw), 0.0, std.f32.cos(c.yaw)).scale(0.0 - std.f32.cos(c.pitch))
+    let eye = c.target.add(v3(out.x, std.f32.sin(c.pitch), out.z).scale(c.distance))
+    c.eye = eye
+    g.camera = c
+}
+
+fn Game.move_camera(mut g: Game, input: [f32], dt: f32) {
+    let c = g.camera
+    let turn = input[I_CAM_X] * dt * 2.4 + input[I_DRAG_X]
+    let tilt = input[I_CAM_Y] * dt * 1.5 + input[I_DRAG_Y]
+    c.yaw -= turn
+    c.pitch = clampf(c.pitch + tilt, 0.12, 1.35)
+    c.distance = clampf(c.distance * (1.0 + input[I_ZOOM]), 4.0, 22.0)
+    c.idle = if absf(turn) + absf(tilt) > 0.0005 { 0.0 } else { c.idle + dt }
+    // Drifts back to the three-quarter view while the machine drives.
+    if g.stage != STAGE_LAB && c.idle > 2.5 && absf(g.dozer.speed) > 0.6 && input[I_REDUCED] < 0.5 {
+        let diff = g.dozer.yaw + CAMERA_SIDE - c.yaw
+        let wrapped = std.f32.atan2(std.f32.sin(diff), std.f32.cos(diff))
+        c.yaw += wrapped * minf(1.0, dt * 0.8)
+    }
+    g.camera = c
+    g.place_camera(minf(1.0, dt * 6.0))
+}
+
+/// Advances the game by the elapsed time of one frame.
+pub fn Game.advance(mut g: Game, input: [f32]) {
+    let dt = clampf(input[I_DT], 0.0, 0.1)
+    g.honked = 0
+    g.splashes = 0
+    g.dropped = 0
+    g.finished = 0
+    let method = input[I_METHOD].to_u64().to_u32()
+    let scene = input[I_SCENE].to_u64().to_u32()
+    let speed = input[I_SPEED]
+    if g.stage == STAGE_LAB && (method != g.method || scene != g.lab_scene || absf(speed - g.lab_speed) > 0.1) {
+        g.method = method
+        g.lab_scene = scene
+        g.lab_speed = speed
+        g.load(STAGE_LAB)
+    }
+    g.method = method
+    g.lab_scene = scene
+    g.lab_speed = speed
+    if input[I_PAUSE] < 0.5 {
+        g.clock += dt
+        g.accum = minf(g.accum + dt, FRAME_STEP * 2.5)
+        while g.accum >= FRAME_STEP {
+            g.before = g.dozer
+            g.world.keep()
+            if g.stage == STAGE_LAB { g.lab_tick(input[I_SLOW] > 0.5) } else {
+                g.tick(input)
+                g.world.shade()
+            }
+            if g.status == WON && g.stage == STAGE_CASTLE { g.raise_castle(FRAME_STEP) }
+            g.accum -= FRAME_STEP
+        }
+        let i: u64 = 0
+        while i < g.puffs.len() {
+            let p = g.puffs[i]
+            p.life -= dt * 1.5
+            p.p = p.p.add(p.v.scale(dt))
+            p.v = p.v.scale(maxf(0.0, 1.0 - dt * 2.5))
+            p.size += dt * 0.35
+            if p.life <= 0.0 {
+                g.puffs[i] = g.puffs[g.puffs.len() - 1]
+                g.puffs.truncate(g.puffs.len() - 1)
+            } else {
+                g.puffs[i] = p
+                i += 1
+            }
+        }
+    }
+    g.move_camera(input, dt)
+}

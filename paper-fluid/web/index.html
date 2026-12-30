@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Um rebocador de brinquedo num aquário com água simulada em 3D.">
+<title>Aquário do rebocador</title>
+<style>
+@layer reset, base, components;
+@layer reset {
+  :where(*, *::before, *::after) { box-sizing: border-box; margin: 0; padding: 0; }
+}
+@layer base {
+  :root { color-scheme: dark; --ink: oklch(96% 0.01 80); --card: oklch(22% 0.02 60 / 0.86); --line: oklch(100% 0 0 / 0.14); --accent: oklch(84% 0.11 200); }
+  html, body { height: 100%; overflow: hidden; background: oklch(30% 0.02 60); }
+  body { font: 0.8125rem/1.4 system-ui, sans-serif; color: var(--ink); }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+  button, select, input { font: inherit; color: inherit; }
+  button, select { background: oklch(30% 0.02 60 / 0.92); border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.3rem 0.6rem; cursor: pointer; }
+  button[aria-pressed="true"] { background: var(--accent); color: oklch(20% 0.03 220); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  input[type="range"] { accent-color: var(--accent); width: 100%; }
+}
+@layer components {
+  h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  [role="status"] { position: fixed; inset: 0; display: grid; place-content: center; font-size: 1rem; }
+  [hidden] { display: none !important; }
+  .card { position: fixed; background: var(--card); border: 1px solid var(--line); border-radius: 0.75rem; padding: 0.6rem 0.75rem; contain: layout style; }
+  #bar { top: 0.5rem; right: 0.5rem; display: flex; gap: 0.4rem; position: fixed; }
+  #panel { top: 3rem; right: 0.5rem; width: min(15rem, calc(100vw - 1rem)); max-height: calc(100dvh - 4rem); overflow: auto; display: grid; gap: 0.45rem; }
+  #panel label { display: grid; grid-template-columns: 6rem minmax(0, 1fr); align-items: center; gap: 0.5rem; }
+  #panel label > * { min-width: 0; width: 100%; }
+  #stats { top: 0.5rem; left: 0.5rem; font-variant-numeric: tabular-nums; white-space: pre; line-height: 1.45; font-size: 0.75rem; }
+  #goal { top: 0.5rem; left: 50%; translate: -50% 0; font-size: 0.95rem; white-space: nowrap; }
+  #hint { bottom: 0.5rem; left: 50%; translate: -50% 0; width: max-content; max-width: calc(100vw - 1rem); text-align: center; }
+  #touch { position: fixed; inset: auto 0 0 0; display: flex; justify-content: space-between; align-items: end; padding: 0.6rem; gap: 0.5rem; pointer-events: none; }
+  #stick { width: 7rem; aspect-ratio: 1; border-radius: 50%; border: 2px solid var(--line); background: oklch(20% 0.02 60 / 0.4); pointer-events: auto; touch-action: none; display: grid; place-items: center; flex: none; }
+  #knob { width: 2.75rem; aspect-ratio: 1; border-radius: 50%; background: var(--accent); }
+  #actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.4rem; pointer-events: auto; }
+  #actions button { min-height: 2.75rem; min-width: 4rem; touch-action: none; user-select: none; }
+}
+@media (max-width: 40rem) {
+  @layer components {
+    #stats { display: none; }
+    #goal { top: 3rem; }
+    #hint { display: none; }
+    #stick { width: 5.5rem; }
+    #actions button { min-width: 2.9rem; font-size: 0.625rem; padding: 0.1rem; }
+  }
+}
+@media (max-height: 30rem) {
+  @layer components {
+    #stats, #hint { display: none; }
+    #goal { top: 3rem; }
+    #stick { width: 5.5rem; }
+    #actions button { min-height: 2.5rem; }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+}
+</style>
+</head>
+<body>
+<main>
+<h1>Aquário do rebocador</h1>
+<canvas aria-label="Aquário com água, um rebocador de brinquedo, patos, caixas, barris e uma bola de metal" tabindex="0"></canvas>
+<p role="status">Preparando a água…</p>
+<div id="bar">
+  <button id="pause" type="button" aria-pressed="false">Pausar</button>
+  <button id="mute" type="button" aria-pressed="false">Som: ligado</button>
+  <button id="menu" type="button" aria-expanded="false" aria-controls="panel">Ajustes</button>
+</div>
+<section id="panel" class="card" aria-label="Ajustes" hidden>
+  <label>Cena <select id="scene"><option value="0">Piscina calma</option><option value="1">Represa</option><option value="2">Mar agitado</option><option value="3">Cachoeira</option></select></label>
+  <label>Modo <select id="mode"><option value="0">Livre</option><option value="1">Missão dos patos</option></select></label>
+  <label>Água <input id="depth" type="range" min="0.3" max="0.6" step="0.05" value="0.45"></label>
+  <label>Líquido <select id="liquid"><option value="water">Água</option><option value="oil">Óleo</option><option value="honey">Mel</option></select></label>
+  <label>Gravidade <input id="gravity" type="range" min="0.2" max="1.6" step="0.1" value="1"></label>
+  <label>Câmera lenta <input id="slow" type="range" min="0.2" max="1" step="0.1" value="1"></label>
+  <label>Passo <select id="rate"><option value="30">1/30 s</option><option value="20">1/20 s</option><option value="15">1/15 s</option><option value="10">1/10 s</option></select></label>
+  <label>Comparar método <select id="method"><option value="0">ST-FLIP (artigo)</option><option value="1">FLIP padrão</option><option value="2">APIC</option></select></label>
+  <label>Partículas <button id="points" type="button" aria-pressed="false">Ver partículas</button></label>
+  <button id="reset" type="button">Reiniciar cena</button>
+</section>
+<output id="stats" class="card" aria-label="Dados da simulação"></output>
+<p id="goal" class="card" aria-live="polite" hidden></p>
+<p id="hint" class="card"></p>
+<div id="touch" hidden>
+  <div id="stick" aria-label="Alavanca do barco"><div id="knob"></div></div>
+  <div id="actions">
+    <button type="button" data-hold="cannon">Canhão</button>
+    <button type="button" data-hold="tilt">Inclinar</button>
+    <button type="button" data-press="wave">Onda</button>
+    <button type="button" data-press="drop">Soltar</button>
+    <button type="button" data-press="gate">Represa</button>
+    <button type="button" data-press="drain">Ralo</button>
+    <button type="button" data-press="pump">Bomba</button>
+    <button type="button" data-press="reset">Reiniciar</button>
+  </div>
+</div>
+</main>
+<!--SCRIPT-->
+</body>
+</html>

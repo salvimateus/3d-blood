@@ -1,0 +1,185 @@
+/// An empty room that proves the body: a grate, a jar, a keyhole, a post and a gap below a door.
+namespace slime
+
+pub const GOO_COUNT: u64 = 4000
+pub const GOO_STEP: f32 = 0.00833333
+
+pub const CASE_FREE: u32 = 0
+pub const CASE_GRATE: u32 = 1
+pub const CASE_JAR: u32 = 2
+pub const CASE_KEYHOLE: u32 = 3
+pub const CASE_DOOR: u32 = 4
+pub const CASE_DRIP: u32 = 5
+pub const CASE_POST: u32 = 6
+pub const CASE_FLOOR: u32 = 7
+pub const LAB_TABLE: f32 = 1.3
+
+pub const LAB_GRATE_X: f32 = -2.2
+pub const LAB_JAR_X: f32 = 0.7
+pub const LAB_JAR_R: f32 = 0.98
+pub const LAB_KEY_X: f32 = 3.4
+pub const LAB_DOOR_X: f32 = -5.0
+
+fn plate(x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32, style: u32) -> Solid {
+    Solid { lo: v3(x0, y0, z0), hi: v3(x1, y1, z1), style, paint: 63 }
+}
+
+pub fn lab_room() -> Room {
+    let r = Room { solids: [], patches: [], patch_of: [], cover: [] }
+    r.solids.push(Solid { lo: v3(-8.0, -1.0, -3.0), hi: v3(7.0, 0.0, 3.0), style: STYLE_WOOD, paint: 4 })
+    r.solids.push(Solid { lo: v3(-8.0, 0.0, -4.0), hi: v3(7.0, 4.0, -3.0), style: STYLE_WALL, paint: 16 })
+    r.solids.push(Solid { lo: v3(-9.0, 0.0, -3.0), hi: v3(-8.0, 4.0, 3.0), style: STYLE_WALL, paint: 1 })
+    r.solids.push(Solid { lo: v3(7.0, 0.0, -3.0), hi: v3(8.0, 4.0, 3.0), style: STYLE_WALL, paint: 2 })
+    r.solids.push(Solid { lo: v3(-8.0, 0.0, 3.0), hi: v3(7.0, 4.0, 4.0), slick: true, hidden: true })
+    r.solids.push(Solid { lo: v3(-8.0, 4.0, -3.0), hi: v3(7.0, 5.0, 3.0), style: STYLE_WALL, hidden: true })
+    // The grate: bars with gaps of a few particles, and a rail on top.
+    for i in 0..13 {
+        let z = -2.95 + i.to_f32() * 0.48
+        r.solids.push(Solid { kind: POST, lo: v3(LAB_GRATE_X - 0.13, 0.0, z), hi: v3(LAB_GRATE_X + 0.13, 1.3, z + 0.26), style: STYLE_BAR, slick: true, soft: true })
+    }
+    // A grate to fall through, on a frame above the floor.
+    for i in 0..7 {
+        let x = 3.9 + i.to_f32() * 0.38
+        r.solids.push(Solid { lo: v3(x, LAB_TABLE - 0.1, 1.0), hi: v3(x + 0.16, LAB_TABLE, 3.0), style: STYLE_GATE, slick: true, soft: true })
+    }
+    r.solids.push(Solid { lo: v3(LAB_GRATE_X - 0.05, 1.3, -3.0), hi: v3(LAB_GRATE_X + 0.05, 4.0, 3.0), slick: true, hidden: true })
+    r.solids.push(Solid { kind: VASE, lo: v3(LAB_JAR_X - LAB_JAR_R, 0.0, 0.0 - LAB_JAR_R), hi: v3(LAB_JAR_X + LAB_JAR_R, 1.1, LAB_JAR_R), style: STYLE_JAR, hr: 0.12 })
+    // A wall with a keyhole near the floor.
+    r.solids.push(Solid { kind: PANEL, lo: v3(LAB_KEY_X - 0.1, 0.0, -3.0), hi: v3(LAB_KEY_X + 0.1, 4.0, 3.0), style: STYLE_BLOCK_BLUE, hole: v3(0.0, 0.3, 0.0), hr: 0.24 })
+    // A door with a gap below it.
+    r.solids.push(plate(LAB_DOOR_X - 0.2, LAB_DOOR_X + 0.2, 0.2, 4.0, -3.0, 3.0, STYLE_BOOKS))
+    r.solids.push(Solid { kind: POST, lo: v3(-3.9, 0.0, 0.9), hi: v3(-3.4, 2.4, 1.4), style: STYLE_BAR })
+    // A shelf to hang from.
+    r.solids.push(plate(4.5, 6.3, 2.75, 3.0, -1.6, 0.8, STYLE_BLOCK_RED))
+    r.pack()
+    r
+}
+
+fn lab_openings() -> Vec<Opening> {
+    let out: Vec<Opening> = []
+    out.push(Opening { at: v3(LAB_JAR_X, 1.1, 0.0), axis: v3(1.0, 0.0, 0.0), wide: LAB_JAR_R, high: 0.0, pot: true })
+    out.push(Opening { at: v3(LAB_KEY_X, 0.3, 0.0), axis: v3(1.0, 0.0, 0.0), wide: 0.08, high: 0.08 })
+    out.push(Opening { at: v3(LAB_DOOR_X, 0.1, 0.0), axis: v3(1.0, 0.0, 0.0), wide: 1.4, high: 0.03 })
+    out
+}
+
+pub struct Lab {
+    goo: Goo
+    room: Room
+    hull: Hull
+    camera: V3 = V3 {}
+    accumulator: f32 = 0.0
+}
+
+pub const LAB_RADIUS: f32 = 0.75
+
+/// Where each case starts.
+pub fn case_start(which: u32) -> V3 {
+    if which == CASE_GRATE { return v3(-1.15, 0.8, -1.5) }
+    if which == CASE_JAR { return v3(-1.1, 0.8, 0.0) }
+    if which == CASE_KEYHOLE { return v3(2.5, 0.8, 0.0) }
+    if which == CASE_DOOR { return v3(-3.9, 0.8, -0.8) }
+    if which == CASE_DRIP { return v3(-0.9, 3.25, 1.2) }
+    if which == CASE_POST { return v3(-3.15, 0.8, -0.2) }
+    if which == CASE_FLOOR { return v3(5.2, LAB_TABLE + 0.6, 2.0) }
+    v3(2.3, 0.6, 2.2)
+}
+
+pub fn Lab.new(which: u32) -> Lab {
+    let goo = Goo.new(GOO_COUNT, LAB_RADIUS, case_start(which))
+    let room = lab_room()
+    goo.openings = lab_openings()
+    goo.floor = v3(-8.0, 0.0, -3.0)
+    goo.roof = v3(7.0, 4.0, 3.0)
+    if which == CASE_DRIP {
+        // Thrown at the ceiling, which it then holds.
+        for i in 0..goo.n { goo.v[i * 3 + 1] = 3.0 }
+    }
+    Lab { goo, room, hull: Hull.new(), camera: case_start(which) }
+}
+
+pub fn Lab.frame(mut l: Lab, dt: f32, drive: Drive) {
+    l.accumulator += clampf(dt, 0.0, 0.05)
+    let steps: u32 = 0
+    let now = drive
+    while l.accumulator >= GOO_STEP && steps < 2 {
+        l.goo.step(l.room, now, GOO_STEP)
+        now.jump = false
+        now.dash = false
+        l.accumulator -= GOO_STEP
+        steps += 1
+    }
+    if steps == 2 { l.accumulator = 0.0 }
+    l.camera = l.camera.add(l.goo.center.sub(l.camera).scale(0.08))
+}
+
+struct LabState {
+    glass: Mesh
+    lab: Lab
+    mesh: Mesh
+    uv: Vec<f32>
+}
+
+@export("slime_lab_new")
+pub fn slime_lab_new(which: u32) -> u64 {
+    let lab = Lab.new(which)
+    let mesh = Mesh { data: [] }
+    let uv: Vec<f32> = []
+    build_room(mut mesh, mut uv, lab.room)
+    let glass = Mesh { data: [] }
+    build_glass(mut glass, lab.room)
+    std.hot.box_new(LabState { lab: move lab, mesh: move mesh, uv: move uv, glass: move glass })
+}
+
+/// `out` gets the number of room vertices; with room for them, `room` gets the static geometry.
+@export("slime_lab_room")
+pub fn slime_lab_room(handle: u64, mut room: [f32], mut uv: [f32], mut out: [u32]) {
+    if out.len() < 1 { return }
+    let s = std.hot.box_take<LabState>(handle)
+    out[0] = s.mesh.count().to_u32()
+    if out.len() >= 2 { out[1] = s.glass.count().to_u32() }
+    if room.len() >= s.mesh.data.len() + s.glass.data.len() && s.glass.data.len() > 0 {
+        for i in 0..s.glass.data.len() { room[s.mesh.data.len() + i] = s.glass.data[i] }
+    }
+    if room.len() >= s.mesh.data.len() && uv.len() >= s.uv.len() {
+        for i in 0..s.mesh.data.len() { room[i] = s.mesh.data[i] }
+        for i in 0..s.uv.len() { uv[i] = s.uv[i] }
+    }
+    std.hot.box_put(handle, move s)
+}
+
+/// One frame: input is dt, move x and z, jump, squeeze, dash. `info`: vertices, indices, center, velocity,
+/// body particles, share touching, resets.
+@export("slime_lab_frame")
+pub fn slime_lab_frame(handle: u64, input: [f32], mut verts: [f32], mut indices: [u32], mut info: [f32]) {
+    if input.len() < 6 || info.len() < 16 { return }
+    let s = std.hot.box_take<LabState>(handle)
+    s.lab.frame(input[0], Drive { move_x: input[1], move_z: input[2], jump: input[3] > 0.5, squeeze: input[4] > 0.5, dash: input[5] > 0.5 })
+    let counts: [u32; 2] = [0; 2]
+    s.lab.hull.build(s.lab.goo, mut verts, mut indices, mut counts)
+    info[0] = counts[0].to_f32()
+    info[1] = counts[1].to_f32()
+    let c = s.lab.goo.center
+    info[2] = c.x
+    info[3] = c.y
+    info[4] = c.z
+    info[5] = s.lab.camera.x
+    info[6] = s.lab.camera.y
+    info[7] = s.lab.camera.z
+    info[8] = s.lab.goo.body_count().to_f32()
+    info[9] = s.lab.goo.stuck
+    info[10] = s.lab.goo.resets.to_f32()
+    info[11] = s.lab.goo.spread
+    info[12] = s.lab.goo.low.y
+    info[13] = s.lab.goo.high.y
+    info[14] = s.lab.goo.low.x
+    info[15] = s.lab.goo.high.x
+    std.hot.box_put(handle, move s)
+}
+
+/// Column major view and projection for the lab page.
+@export("slime_lab_camera")
+pub fn slime_lab_camera(eye_x: f32, eye_y: f32, eye_z: f32, x: f32, y: f32, z: f32, aspect: f32, mut out: [f32]) {
+    if out.len() < 16 { return }
+    view_projection(v3(eye_x, eye_y, eye_z), v3(x, y, z), aspect, mut out)
+}

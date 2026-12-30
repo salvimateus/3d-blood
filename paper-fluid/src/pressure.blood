@@ -1,0 +1,510 @@
+/// Variational pressure projection (Eqs. 14 to 17) with rigid bodies in the same solve,
+/// by conjugate gradients with a modified incomplete Cholesky preconditioner.
+///
+/// The unknown is q = p dt / (rho dx), a velocity. Faces weigh alpha over phi.
+namespace fluid
+
+/// Open share of a cell, from its eight corners.
+fn open_volume(s: Sim, c: u64) -> f32 {
+    let out = 0.0
+    let all = 0.0
+    for corner in [c, c + 1, c + SY, c + SY + 1, c + SZ, c + SZ + 1, c + SZ + SY, c + SZ + SY + 1] {
+        let d = s.sdf[corner]
+        out += std.f32.max(d, 0.0)
+        all += std.f32.abs(d)
+    }
+    if all > 0.0 { out / all } else { 0.0 }
+}
+
+/// Cells with phi of at least one half are unknowns; the rest are air with q = 0.
+pub fn tag_cells(mut s: Sim) {
+    s.cells.clear()
+    for k in 0..NZ {
+        for j in 0..NY {
+            for i in 0..NX {
+                let c = i + SY * j + SZ * k
+                s.liquid[c] = 0
+                let mass = s.mc[c]
+                if mass <= 0.05 { continue }
+                let near = s.sdf[c] < 2.0 * DX
+                let open = if near { open_volume(s, c) } else { 1.0 }
+                if open < 0.08 { continue }
+                // phi = sqrt(m / (eta m0)) >= 1/2 is m >= m0 eta / 4, for the open share of the cell.
+                if mass >= PPC * ETA_PHI * 0.25 * open {
+                    s.liquid[c] = 1
+                    s.cells.push(c.to_u32())
+                }
+            }
+        }
+    }
+}
+
+/// A dry cell whose centre lies in a solid is solid, not air: were it left open with q = 0,
+/// the water around a toy would drain into it.
+fn seal_solid_cells(mut s: Sim) {
+    for k in 0..NZ {
+        for j in 0..NY {
+            for i in 0..NX {
+                let c = i + SY * j + SZ * k
+                if s.liquid[c] == 1 || s.sdf[c] > DX { continue }
+                let centre = (s.sdf[c] + s.sdf[c + 1] + s.sdf[c + SY] + s.sdf[c + SY + 1]
+                    + s.sdf[c + SZ] + s.sdf[c + SZ + 1] + s.sdf[c + SZ + SY] + s.sdf[c + SZ + SY + 1]) * 0.125
+                if centre >= 0.0 { continue }
+                s.au[c] = 0.0
+                s.au[c + 1] = 0.0
+                s.av[c] = 0.0
+                s.av[c + SY] = 0.0
+                s.aw[c] = 0.0
+                s.aw[c + SZ] = 0.0
+            }
+        }
+    }
+}
+
+/// The phase field of a face, Eq. 13 with C(x) = min(sqrt(x), 1).
+@inline fn phase(mass: f32, open: f32) -> f32 {
+    let x = mass / (ETA_PHI * PPC * std.f32.max(open, 0.25))
+    clampf(std.f32.sqrt(x), 0.2, 1.0)
+}
+
+/// Face weights from the space-time phase field: no surface is built.
+@overflow(wrap)
+pub fn phase_weights(mut s: Sim) {
+    for k in 0..NZ {
+        for j in 0..NY {
+            for i in 0..NX {
+                let c = i + SY * j + SZ * k
+                s.ku[c] = 1.0 / phase(s.mu[c], s.au[c])
+                s.kv[c] = 1.0 / phase(s.mv[c], s.av[c])
+                s.kw[c] = 1.0 / phase(s.mw[c], s.aw[c])
+            }
+        }
+    }
+    // The front wall layer holds the faces of the drain port.
+    for j in 0..NY {
+        for i in 0..NX {
+            let f = i + SY * j + SZ * NZ
+            s.kw[f] = 1.0 / phase(std.f32.max(s.mw[f], PPC * 0.5), s.aw[f])
+        }
+    }
+}
+
+/// The ghost fluid method of the compared solvers: a particle level set gives the surface.
+pub fn ghost_weights(mut s: Sim) {
+    let radius = 0.5 * DX
+    for i in 0..NODES { s.level[i] = 1.5 * DX }
+    for p in 0..s.n {
+        let ci = std.f32.max(s.px[p] / DX, 0.0).to_u64()
+        let cj = std.f32.max(s.py[p] / DX, 0.0).to_u64()
+        let ck = std.f32.max(s.pz[p] / DX, 0.0).to_u64()
+        for k in std.num.max(ck, 1) - 1..std.num.min(ck + 2, NZ) {
+            for j in std.num.max(cj, 1) - 1..std.num.min(cj + 2, NY) {
+                for i in std.num.max(ci, 1) - 1..std.num.min(ci + 2, NX) {
+                    let dx = (i.to_f32() + 0.5) * DX - s.px[p]
+                    let dy = (j.to_f32() + 0.5) * DX - s.py[p]
+                    let dz = (k.to_f32() + 0.5) * DX - s.pz[p]
+                    let d = std.f32.sqrt(dx * dx + dy * dy + dz * dz) - radius
+                    let c = i + SY * j + SZ * k
+                    if d < s.level[c] { s.level[c] = d }
+                }
+            }
+        }
+    }
+    for k in 0..NZ {
+        for j in 0..NY {
+            for i in 0..NX {
+                let c = i + SY * j + SZ * k
+                s.ku[c] = if i > 0 { ghost(s, c - 1, c) } else { 1.0 }
+                s.kv[c] = if j > 0 { ghost(s, c - SY, c) } else { 1.0 }
+                s.kw[c] = if k > 0 { ghost(s, c - SZ, c) } else { 1.0 }
+            }
+        }
+    }
+    for j in 0..NY {
+        for i in 0..NX { s.kw[i + SY * j + SZ * NZ] = 2.0 }
+    }
+}
+
+fn ghost(s: Sim, a: u64, b: u64) -> f32 {
+    if s.liquid[a] == s.liquid[b] { return 1.0 }
+    let wet = if s.liquid[a] == 1 { a } else { b }
+    let dry = if s.liquid[a] == 1 { b } else { a }
+    let inside = std.f32.min(s.level[wet], -0.001)
+    let outside = std.f32.max(s.level[dry], 0.001)
+    1.0 / clampf(inside / (inside - outside), 0.1, 1.0)
+}
+
+/// Impulse response of one body: rho dx^3 times its inverse mass matrix, applied to (force, torque).
+fn respond(body: Body, f: [f32; 6]) -> [f32; 6] {
+    if body.grounded { return [0.0; 6] }
+    let scale = RHO * DX * DX * DX
+    let linear = scale / body.mass
+    let torque = body.q.inverse_rotate(v3(f[3], f[4], f[5]))
+    let turn = body.q.rotate(torque.mul(body.inv_inertia)).scale(scale)
+    [f[0] * linear, f[1] * linear, f[2] * linear, turn.x, turn.y, turn.z]
+}
+
+/// Flux of the body motion into the cell of one coupling.
+@inline fn dot6(a: [f32; 6], b: [f32; 6]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] + a[4] * b[4] + a[5] * b[5]
+}
+
+fn velocity6(body: Body) -> [f32; 6] { [body.vel.x, body.vel.y, body.vel.z, body.omega.x, body.omega.y, body.omega.z] }
+
+/// Sum of j over the cells of a body, weighted by a cell field.
+fn gather(couples: [Couple], from: u64, to: u64, field: Vec<f32>) -> [f32; 6] {
+    let sum: [f32; 6] = [0.0; 6]
+    for e in from..to {
+        let value = field[couples[e].cell.to_u64()]
+        for d in 0..6 { sum[d] += couples[e].j[d] * value }
+    }
+    sum
+}
+
+/// applied = A * search, with the rank six term of each body.
+@overflow(wrap)
+fn apply(s: Sim, x: Vec<f32>, mut out: Vec<f32>) {
+    for n in 0..s.cells.len() {
+        let c = s.cells[n].to_u64()
+        let sum = s.diag[c] * x[c] + s.ax[c] * x[c + 1] + s.ay[c] * x[c + SY] + s.az[c] * x[c + SZ]
+        if c >= 1 { sum += s.ax[c - 1] * x[c - 1] }
+        if c >= SY { sum += s.ay[c - SY] * x[c - SY] }
+        if c >= SZ { sum += s.az[c - SZ] * x[c - SZ] }
+        out[c] = sum
+    }
+    if !s.rigid { return }
+    for b in 0..s.bodies.len() {
+        let from = s.couple_start[b]
+        let to = s.couple_start[b + 1]
+        if from == to { continue }
+        let impulse = respond(s.bodies[b], gather(s.couples.view_of(), from, to, x))
+        for e in from..to {
+            out[s.couples[e].cell.to_u64()] += dot6(s.couples[e].j, impulse)
+        }
+    }
+}
+
+/// Assembles the matrix and the right side: minus the flux of the provisional velocity and of the solids.
+fn assemble(mut s: Sim) {
+    for i in 0..NODES {
+        s.ax[i] = 0.0
+        s.ay[i] = 0.0
+        s.az[i] = 0.0
+        s.rhs[i] = 0.0
+        s.precon[i] = 0.0
+        s.search[i] = 0.0
+        if s.liquid[i] == 0 { s.q[i] = 0.0 }
+    }
+    for n in 0..s.cells.len() {
+        let c = s.cells[n].to_u64()
+        let i = c % SY
+        let j = (c / SY) % (NY + 1)
+        let k = c / SZ
+        let diag = 0.0
+        let flux = 0.0
+        for face in 0..6 {
+            let axis = face / 2
+            let high = (face & 1) == 1
+            let stride = if axis == 0 { 1 } else if axis == 1 { SY } else { SZ }
+            let f = if high { c + stride } else { c }
+            let open = if axis == 0 { s.au[f] } else if axis == 1 { s.av[f] } else { s.aw[f] }
+            // The domain boundary is closed; the guard keeps indices in range.
+            let outside = if axis == 0 { if high { i + 1 == NX } else { i == 0 } }
+                else if axis == 1 { if high { j + 1 == NY } else { j == 0 } }
+                else if high { k + 1 == NZ } else { k == 0 }
+            // The drain: beyond these faces of the front wall is air, q = 0.
+            let port = axis == 2 && high && k + 1 == NZ && open > 0.0
+            if (outside && !port) || open <= 0.0 { continue }
+            let sign = if high { 1.0 } else { -1.0 }
+            let velocity = if axis == 0 { s.u[f] } else if axis == 1 { s.v[f] } else { s.w[f] }
+            let weight = open * (if axis == 0 { s.ku[f] } else if axis == 1 { s.kv[f] } else { s.kw[f] })
+            flux += sign * open * velocity
+            diag += weight
+            if port { continue }
+            let other = if high { c + stride } else { c - stride }
+            if high && s.liquid[other] == 1 {
+                if axis == 0 { s.ax[c] = 0.0 - weight } else if axis == 1 { s.ay[c] = 0.0 - weight } else { s.az[c] = 0.0 - weight }
+            }
+        }
+        s.diag[c] = diag
+        s.rhs[c] = 0.0 - flux
+    }
+    for b in 0..s.bodies.len() {
+        let from = s.couple_start[b]
+        let to = s.couple_start[b + 1]
+        let speed = velocity6(s.bodies[b])
+        for e in from..to {
+            let c = s.couples[e].cell.to_u64()
+            s.rhs[c] -= dot6(s.couples[e].j, speed)
+            s.diag[c] += dot6(s.couples[e].j, respond(s.bodies[b], s.couples[e].j))
+        }
+    }
+}
+
+/// MIC(0), after Bridson's Fluid Simulation for Computer Graphics.
+fn factor(mut s: Sim) {
+    for n in 0..s.cells.len() {
+        let c = s.cells[n].to_u64()
+        let diag = s.diag[c]
+        if diag <= 0.000001 {
+            s.precon[c] = 0.0
+            continue
+        }
+        let e = diag
+        if c >= 1 && s.liquid[c - 1] == 1 {
+            let m = s.precon[c - 1]
+            let t = s.ax[c - 1] * m
+            e -= t * t + 0.97 * s.ax[c - 1] * (s.ay[c - 1] + s.az[c - 1]) * m * m
+        }
+        if c >= SY && s.liquid[c - SY] == 1 {
+            let m = s.precon[c - SY]
+            let t = s.ay[c - SY] * m
+            e -= t * t + 0.97 * s.ay[c - SY] * (s.ax[c - SY] + s.az[c - SY]) * m * m
+        }
+        if c >= SZ && s.liquid[c - SZ] == 1 {
+            let m = s.precon[c - SZ]
+            let t = s.az[c - SZ] * m
+            e -= t * t + 0.97 * s.az[c - SZ] * (s.ax[c - SZ] + s.ay[c - SZ]) * m * m
+        }
+        if e < 0.25 * diag { e = diag }
+        s.precon[c] = 1.0 / std.f32.sqrt(e)
+    }
+}
+
+/// aux = M^-1 residual, using `applied` as the middle vector.
+fn precondition(mut s: Sim) {
+    let count = s.cells.len()
+    for n in 0..count {
+        let c = s.cells[n].to_u64()
+        let t = s.residual[c]
+        if c >= 1 { t -= s.ax[c - 1] * s.precon[c - 1] * s.applied[c - 1] }
+        if c >= SY { t -= s.ay[c - SY] * s.precon[c - SY] * s.applied[c - SY] }
+        if c >= SZ { t -= s.az[c - SZ] * s.precon[c - SZ] * s.applied[c - SZ] }
+        s.applied[c] = t * s.precon[c]
+    }
+    for m in 0..count {
+        let c = s.cells[count - 1 - m].to_u64()
+        let p = s.precon[c]
+        let t = s.applied[c] - p * (s.ax[c] * s.aux[c + 1] + s.ay[c] * s.aux[c + SY] + s.az[c] * s.aux[c + SZ])
+        s.aux[c] = t * p
+    }
+}
+
+fn dot(cells: Vec<u32>, a: Vec<f32>, b: Vec<f32>) -> f32 {
+    let sum: f64 = 0.0
+    for n in 0..cells.len() {
+        let c = cells[n].to_u64()
+        sum += (a[c] * b[c]).to_f64()
+    }
+    sum.to_f32()
+}
+
+fn largest(cells: Vec<u32>, a: Vec<f32>) -> f32 {
+    let best = 0.0
+    for n in 0..cells.len() { best = std.f32.max(best, std.f32.abs(a[cells[n].to_u64()])) }
+    best
+}
+
+fn solve(mut s: Sim) {
+    for i in 0..NODES {
+        s.aux[i] = 0.0
+        s.applied[i] = 0.0
+    }
+    factor(mut s)
+    // Warm start from the pressure of the last step.
+    apply(s, s.q, mut s.applied)
+    let scale = largest(s.cells, s.rhs)
+    for n in 0..s.cells.len() {
+        let c = s.cells[n].to_u64()
+        s.residual[c] = s.rhs[c] - s.applied[c]
+        s.applied[c] = 0.0
+    }
+    // The volume correction needs far less accuracy than the projection.
+    let target = if s.rigid { std.f32.max(scale * CG_TOLERANCE * 10.0, 0.000001) } else { scale * 0.05 }
+    s.iterations = 0
+    if largest(s.cells, s.residual) <= target { return }
+    precondition(mut s)
+    for n in 0..s.cells.len() {
+        let c = s.cells[n].to_u64()
+        s.search[c] = s.aux[c]
+    }
+    let sigma = dot(s.cells, s.aux, s.residual)
+    while s.iterations < CG_LIMIT {
+        s.iterations += 1
+        apply(s, s.search, mut s.applied)
+        let curve = dot(s.cells, s.applied, s.search)
+        if curve <= 0.0 { break }
+        let alpha = sigma / curve
+        for n in 0..s.cells.len() {
+            let c = s.cells[n].to_u64()
+            s.q[c] += alpha * s.search[c]
+            s.residual[c] -= alpha * s.applied[c]
+        }
+        if largest(s.cells, s.residual) <= target { break }
+        for n in 0..s.cells.len() { s.applied[s.cells[n].to_u64()] = 0.0 }
+        precondition(mut s)
+        let next = dot(s.cells, s.aux, s.residual)
+        let beta = next / sigma
+        for n in 0..s.cells.len() {
+            let c = s.cells[n].to_u64()
+            s.search[c] = s.aux[c] + beta * s.search[c]
+        }
+        sigma = next
+    }
+}
+
+/// Eq. 16 on the faces of one component; closed faces take the velocity of the solid.
+@overflow(wrap)
+fn update(mut s: Sim, axis: u32) {
+    let stride = if axis == 0 { 1 } else if axis == 1 { SY } else { SZ }
+    let limit = if axis == 0 { NX } else if axis == 1 { NY } else { NZ }
+    for k in 0..=NZ {
+        for j in 0..=NY {
+            for i in 0..=NX {
+                let f = i + SY * j + SZ * k
+                let along = if axis == 0 { i } else if axis == 1 { j } else { k }
+                let outside = (axis != 0 && i == NX) || (axis != 1 && j == NY) || (axis != 2 && k == NZ)
+                let open = if outside { 0.0 } else if axis == 0 { s.au[f] } else if axis == 1 { s.av[f] } else { s.aw[f] }
+                let mass = if axis == 0 { s.mu[f] } else if axis == 1 { s.mv[f] } else { s.mw[f] }
+                let low = !outside && along > 0 && s.liquid[f - stride] == 1
+                let high = !outside && along < limit && s.liquid[f] == 1
+                let value = 0.0
+                let valid: u32 = 0
+                if axis == 2 && k == NZ && i < NX && j < NY && s.aw[f] > 0.0 {
+                    // Outflow through the port.
+                    value = s.w[f]
+                    if low { value += s.kw[f] * s.q[f - stride] }
+                    valid = 1
+                } else if !outside && open > 0.0 && along > 0 && along < limit {
+                    value = if axis == 0 { s.u[f] } else if axis == 1 { s.v[f] } else { s.w[f] }
+                    if low || high {
+                        let weight = if axis == 0 { s.ku[f] } else if axis == 1 { s.kv[f] } else { s.kw[f] }
+                        let q_low = if low { s.q[f - stride] } else { 0.0 }
+                        let q_high = if high { s.q[f] } else { 0.0 }
+                        value -= weight * (q_high - q_low)
+                        valid = 1
+                    } else if mass > 0.05 {
+                        valid = 1
+                    }
+                } else if !outside && (low || high) {
+                    let p = v3(
+                        i.to_f32() + (if axis == 0 { 0.0 } else { 0.5 }),
+                        j.to_f32() + (if axis == 1 { 0.0 } else { 0.5 }),
+                        k.to_f32() + (if axis == 2 { 0.0 } else { 0.5 }),
+                    ).scale(DX)
+                    let owner = if along == 0 || along == limit { 0 } else { s.owner[f] }
+                    let solid = solid_velocity(s, owner, p)
+                    value = if axis == 0 { solid.x } else if axis == 1 { solid.y } else { solid.z }
+                    valid = 1
+                }
+                if axis == 0 {
+                    s.u[f] = value
+                    s.valid_u[f] = valid
+                } else if axis == 1 {
+                    s.v[f] = value
+                    s.valid_v[f] = valid
+                } else {
+                    s.w[f] = value
+                    s.valid_w[f] = valid
+                }
+            }
+        }
+    }
+}
+
+/// Largest and mean flux imbalance left in the liquid cells, per second.
+fn measure(mut s: Sim) {
+    let worst = 0.0
+    let total = 0.0
+    for n in 0..s.cells.len() {
+        let c = s.cells[n].to_u64()
+        // After the solve, rhs - A q is the flux that remains.
+        let r = std.f32.abs(s.residual[c]) / DX
+        worst = std.f32.max(worst, r)
+        total += r
+    }
+    s.divergence_max = worst
+    s.divergence_mean = if s.cells.len() > 0 { total / s.cells.len().to_f32() } else { 0.0 }
+}
+
+/// Volume correction, not part of ST-FLIP: a second solve with the same matrix turns the density
+/// error into a displacement of the particles (Kugelstadt et al. 2019). Velocities do not change.
+/// The displacement of each face is left in u0, v0 and w0, which G2P no longer needs.
+pub fn density_solve(mut s: Sim) {
+    for b in 0..s.bodies.len() {
+        for e in s.couple_start[b]..s.couple_start[b + 1] {
+            let c = s.couples[e].cell.to_u64()
+            s.diag[c] -= dot6(s.couples[e].j, respond(s.bodies[b], s.couples[e].j))
+        }
+    }
+    s.rigid = false
+    for n in 0..s.cells.len() {
+        let c = s.cells[n].to_u64()
+        let open = if s.sdf[c] < 2.0 * DX { std.f32.max(open_volume(s, c), 0.3) } else { 1.0 }
+        let error = clampf(s.mc[c] / (PPC * open) - 1.0, -0.4, 1.0)
+        // Only water with water or a wall all around may draw particles in.
+        if error < 0.0 && !interior(s, c) { error = 0.0 }
+        s.rhs[c] = s.drift * error * DX
+    }
+    let pressure = s.q.clone()
+    for i in 0..NODES { s.q[i] = 0.0 }
+    let iterations = s.iterations
+    solve(mut s)
+    s.iterations = iterations
+    for k in 0..NZ {
+        for j in 0..NY {
+            for i in 0..NX {
+                let f = i + SY * j + SZ * k
+                s.u0[f] = shift(s, f, 1, i, s.au[f], s.ku[f])
+                s.v0[f] = shift(s, f, SY, j, s.av[f], s.kv[f])
+                s.w0[f] = shift(s, f, SZ, k, s.aw[f], s.kw[f])
+            }
+        }
+    }
+    // The pressure of the velocity solve warms up the next step.
+    s.q = move pressure
+    s.rigid = true
+}
+
+fn interior(s: Sim, c: u64) -> bool {
+    let i = c % SY
+    let j = (c / SY) % (NY + 1)
+    let k = c / SZ
+    // Cells at the open port are not interior: nothing may be drawn in from the hole.
+    if k + 1 == NZ && s.aw[c + SZ] > 0.0 { return false }
+    (i == 0 || s.liquid[c - 1] == 1) && (i + 1 == NX || s.liquid[c + 1] == 1)
+        && (j == 0 || s.liquid[c - SY] == 1) && (j + 1 < NY && s.liquid[c + SY] == 1)
+        && (k == 0 || s.liquid[c - SZ] == 1) && (k + 1 == NZ || s.liquid[c + SZ] == 1)
+}
+
+@inline fn shift(s: Sim, f: u64, stride: u64, along: u64, open: f32, weight: f32) -> f32 {
+    if along == 0 || open <= 0.0 { return 0.0 }
+    let low = s.liquid[f - stride] == 1
+    let high = s.liquid[f] == 1
+    if !low && !high { return 0.0 }
+    let q_low = if low { s.q[f - stride] } else { 0.0 }
+    let q_high = if high { s.q[f] } else { 0.0 }
+    clampf(0.0 - weight * (q_high - q_low), -0.3 * DX, 0.3 * DX)
+}
+
+pub fn project(mut s: Sim) {
+    tag_cells(mut s)
+    seal_solid_cells(mut s)
+    if s.method == ST_FLIP { phase_weights(mut s) } else { ghost_weights(mut s) }
+    build_couples(mut s)
+    s.rigid = true
+    assemble(mut s)
+    solve(mut s)
+    measure(mut s)
+    for b in 0..s.bodies.len() {
+        let from = s.couple_start[b]
+        let to = s.couple_start[b + 1]
+        if from == to { continue }
+        let d = respond(s.bodies[b], gather(s.couples.view_of(), from, to, s.q))
+        s.bodies[b].vel = s.bodies[b].vel.add(v3(d[0], d[1], d[2]))
+        s.bodies[b].omega = s.bodies[b].omega.add(v3(d[3], d[4], d[5]))
+    }
+    update(mut s, 0)
+    update(mut s, 1)
+    update(mut s, 2)
+}

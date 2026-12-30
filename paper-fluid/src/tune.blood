@@ -1,0 +1,34 @@
+/// Physical and visual constants.
+namespace fluid
+
+// Simulation grid: cell size and inner tank size in cells.
+pub const DX: f32 = 0.0625
+pub const NX: u64 = 48
+pub const NY: u64 = 24
+pub const NZ: u64 = 28
+pub const LX: f32 = 3.0
+pub const LY: f32 = 1.5
+pub const LZ: f32 = 1.75
+pub const SY: u64 = NX + 1
+pub const SZ: u64 = (NX + 1) * (NY + 1)
+pub const NODES: u64 = (NX + 1) * (NY + 1) * (NZ + 1)
+pub const CAPACITY: u64 = 150000
+
+pub const RHO: f32 = 1000.0
+pub const GRAVITY: f32 = 9.81
+/// Particles per cell; the reference mass m0 of Eq. 13 is this value for unit particle mass.
+pub const PPC: f32 = 8.0
+/// Interface steepness of Eq. 13.
+pub const ETA_PHI: f32 = 0.5
+/// Jitter strength of Eq. 10.
+pub const GAMMA: f32 = 1.0
+/// Share of FLIP in the particle update.
+pub const FLIP_BLEND: f32 = 0.96
+/// Share of the density error that the position correction removes each step.
+pub const DRIFT: f32 = 0.5
+pub const CG_TOLERANCE: f32 = 0.0001
+pub const CG_LIMIT: u32 = 200
+
+pub const SECONDARY: u64 = 6000
+/// Floats of the state that the page receives after each step.
+pub const HUD_EXTRA: u64 = 40

@@ -1,0 +1,185 @@
+/// Particle merging-and-splitting (Truong, Yuksel, Watcharopas, Levine, Kirby, TVCG 2021).
+/// Colliding particles merge into a meta-particle (Eq. 1 to 4), the meta-particle is integrated,
+/// and the merge tree is split in the inverse order (Eq. 8 to 16).
+namespace grains
+
+/// Static planes that one node can rest against: floor, walls, machine, sleeping grains.
+pub const PLANES: u64 = 4
+/// normal 3, boundary velocity 3, friction 1.
+pub const PLANE_FLOATS: u64 = 7
+
+@derive(Copy)
+pub struct Split {
+    a: V3
+    b: V3
+}
+
+/// Velocities of the two parts of a meta-particle. `va` and `vb` are their velocities before the merge,
+/// `after` is the meta-particle velocity at the end of the step, `n` points from a to b,
+/// `alpha` is the restitution of the stored energy.
+pub fn split_pair(va: V3, ma: f32, vb: V3, mb: f32, after: V3, n: V3, alpha: f32) -> Split {
+    let m = ma + mb
+    // Eq. 11 with Eq. 4: s^2 = alpha (mb / m)^2 |va - vb|^2.
+    let s = std.f32.sqrt(alpha) * (mb / m) * va.sub(vb).len()
+    let w0 = after.sub(va)
+    let along = n.dot(w0)
+    let disc = along * along - (w0.dot(w0) - s * s)
+    let out = if disc >= 0.0 {
+        // Eq. 13 with no orthogonal term: the smaller root makes the parts separate.
+        va.add(n.scale(along - std.f32.sqrt(disc)))
+    } else {
+        // Eq. 15 and 16: the smallest orthogonal change that reaches the sphere of valid solutions.
+        let w = w0.sub(n.scale(along))
+        let l = w.len()
+        let base = va.add(n.scale(along))
+        if l < 0.000001 { base } else { base.add(w.scale((l - s) / l)) }
+    }
+    // Eq. 8.
+    Split { a: out, b: after.scale(m / mb).sub(out.scale(ma / mb)) }
+}
+
+/// The merge tree of one time step. Nodes below `leaves` are particles.
+pub struct Tree {
+    leaves: u64 = 0
+    count: u64 = 0
+    up: Vec<u32>
+    left: Vec<u32>
+    right: Vec<u32>
+    members: Vec<u32>
+    mass: Vec<f32>
+    /// Momentum average before the integration.
+    before: Vec<V3>
+    /// Velocity after the integration of the node.
+    after: Vec<V3>
+    force: Vec<V3>
+    normal: Vec<V3>
+    plane_count: Vec<u32>
+    planes: Vec<f32>
+}
+
+pub fn Tree.new(capacity: u64) -> Tree {
+    let nodes = capacity * 2
+    Tree {
+        up: Vec.filled(nodes, 0u32),
+        left: Vec.filled(nodes, 0u32),
+        right: Vec.filled(nodes, 0u32),
+        members: Vec.filled(nodes, 1u32),
+        mass: Vec.filled(nodes, 1.0f32),
+        before: Vec.filled(nodes, V3 {}),
+        after: Vec.filled(nodes, V3 {}),
+        force: Vec.filled(nodes, V3 {}),
+        normal: Vec.filled(nodes, V3 {}),
+        plane_count: Vec.filled(nodes, 0u32),
+        planes: Vec.filled(nodes * PLANES * PLANE_FLOATS, 0.0f32)
+    }
+}
+
+pub fn Tree.reset(mut t: Tree, leaves: u64) {
+    t.leaves = leaves
+    t.count = leaves
+}
+
+pub fn Tree.leaf(mut t: Tree, i: u64, mass: f32, velocity: V3, force: V3) {
+    t.up[i] = i.to_u32()
+    t.members[i] = 1
+    t.mass[i] = mass
+    t.before[i] = velocity
+    t.force[i] = force
+    t.plane_count[i] = 0
+}
+
+/// Adds a static plane; `n` points away from the obstacle.
+pub fn Tree.plane(mut t: Tree, node: u64, n: V3, velocity: V3, friction: f32) {
+    let count = t.plane_count[node].to_u64()
+    for k in 0..count {
+        let o = (node * PLANES + k) * PLANE_FLOATS
+        let m = v3(t.planes[o], t.planes[o + 1], t.planes[o + 2])
+        if m.dot(n) > 0.95 && velocity.dot(n) <= v3(t.planes[o + 3], t.planes[o + 4], t.planes[o + 5]).dot(m) { return }
+    }
+    if count >= PLANES { return }
+    let o = (node * PLANES + count) * PLANE_FLOATS
+    t.planes[o] = n.x
+    t.planes[o + 1] = n.y
+    t.planes[o + 2] = n.z
+    t.planes[o + 3] = velocity.x
+    t.planes[o + 4] = velocity.y
+    t.planes[o + 5] = velocity.z
+    t.planes[o + 6] = friction
+    t.plane_count[node] = (count + 1).to_u32()
+}
+
+/// Integrates one node: external forces, then the static planes with Coulomb friction.
+pub fn Tree.integrate(mut t: Tree, node: u64, gravity: f32, h: f32) {
+    let v = t.before[node].add(t.force[node].scale(h / t.mass[node]))
+    v.y -= gravity * h
+    let count = t.plane_count[node].to_u64()
+    for k in 0..count {
+        let o = (node * PLANES + k) * PLANE_FLOATS
+        let n = v3(t.planes[o], t.planes[o + 1], t.planes[o + 2])
+        let w = v3(t.planes[o + 3], t.planes[o + 4], t.planes[o + 5])
+        let rel = v.sub(w)
+        let vn = rel.dot(n)
+        if vn < 0.0 {
+            let tangent = rel.sub(n.scale(vn))
+            let speed = tangent.len()
+            let keep = if speed > 0.00001 { maxf(0.0, 1.0 + t.planes[o + 6] * vn / speed) } else { 0.0 }
+            v = w.add(tangent.scale(keep))
+        }
+    }
+    t.after[node] = v
+}
+
+@inline pub fn Tree.root(mut t: Tree, i: u64) -> u64 {
+    let node = i
+    while t.up[node].to_u64() != node {
+        let above = t.up[node].to_u64()
+        t.up[node] = t.up[above]
+        node = above
+    }
+    node
+}
+
+/// Merges the meta-particles `a` and `b` (Eq. 1 to 3) and integrates the result.
+pub fn Tree.merge(mut t: Tree, a: u64, b: u64, n: V3, gravity: f32, h: f32) -> u64 {
+    let node = t.count
+    t.count += 1
+    let ma = t.mass[a]
+    let mb = t.mass[b]
+    let m = ma + mb
+    t.up[node] = node.to_u32()
+    t.up[a] = node.to_u32()
+    t.up[b] = node.to_u32()
+    t.left[node] = a.to_u32()
+    t.right[node] = b.to_u32()
+    t.members[node] = t.members[a] + t.members[b]
+    t.mass[node] = m
+    t.before[node] = t.before[a].scale(ma / m).add(t.before[b].scale(mb / m))
+    t.force[node] = t.force[a].add(t.force[b])
+    t.normal[node] = n
+    t.plane_count[node] = 0
+    t.inherit(node, a)
+    t.inherit(node, b)
+    t.integrate(node, gravity, h)
+    node
+}
+
+fn Tree.inherit(mut t: Tree, node: u64, child: u64) {
+    for k in 0..t.plane_count[child].to_u64() {
+        let o = (child * PLANES + k) * PLANE_FLOATS
+        t.plane(node, v3(t.planes[o], t.planes[o + 1], t.planes[o + 2]), v3(t.planes[o + 3], t.planes[o + 4], t.planes[o + 5]), t.planes[o + 6])
+    }
+}
+
+/// Splits every meta-particle in the inverse order of the merges. After this, `after` of a leaf is
+/// its new velocity, and the returned position step of a leaf is in `moves`.
+pub fn Tree.split(mut t: Tree, alpha: f32) {
+    let node = t.count
+    while node > t.leaves {
+        node -= 1
+        let a = t.left[node].to_u64()
+        let b = t.right[node].to_u64()
+        let r = split_pair(t.before[a], t.mass[a], t.before[b], t.mass[b], t.after[node], t.normal[node], alpha)
+        t.after[a] = r.a
+        t.after[b] = r.b
+    }
+}

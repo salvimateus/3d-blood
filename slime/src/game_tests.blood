@@ -1,0 +1,186 @@
+namespace slime
+
+const FRAME: f32 = 0.016666667
+const FEW: u64 = 2000
+
+fn run(mut g: Game, frames: u32, input: Input) {
+    for i in 0..frames {
+        let now = input
+        now.jump = input.jump && i == 0
+        now.dash = input.dash && i == 0
+        now.spit = input.spit && i == 0
+        g.frame(FRAME, now)
+    }
+}
+
+/// A game with no things, so that each test brings its own.
+fn bare(at: V3) -> Game {
+    let g = Game.new(FEW)
+    g.things.clear()
+    g.save.things.clear()
+    g.place(at)
+    g.save.at = at
+    run(mut g, 60, Input {})
+    g
+}
+
+fn momentum(g: Game) -> V3 {
+    let grain = DENSITY * g.radius * g.radius * g.radius / g.goo.n.to_f32()
+    let sum = V3 {}
+    for i in 0..g.goo.n { sum = sum.add(load3(g.goo.v, i).scale(grain)) }
+    for i in 0..g.things.len() {
+        let t = g.things[i]
+        sum = sum.add(t.v.scale(kind_gain(t.kind) * DENSITY))
+    }
+    sum
+}
+
+test "a thing touched softly sticks outside first and then sinks in" {
+    let g = bare(v3(-10.0, 0.6, 2.0))
+    spawn(mut g.things, MARBLE, -8.9, 0.0, 2.0, 0.0)
+    let stuck = false
+    for _i in 0..240 {
+        g.frame(FRAME, Input { move_x: 0.5 })
+        if g.things[0].state == STUCK { stuck = true }
+        if g.order.len() == 1 { break }
+    }
+    assert(stuck)
+    assert(g.order.len() == 1)
+    assert(g.radius > R0)
+}
+
+test "a hard hit drives the thing in at once" {
+    let g = bare(v3(-10.0, 0.6, 2.0))
+    spawn(mut g.things, MARBLE, -8.7, 0.0, 2.0, 0.0)
+    let stuck = false
+    for i in 0..90 {
+        g.frame(FRAME, Input { move_x: 1.0, dash: i == 0 })
+        if g.things[0].state == STUCK { stuck = true }
+        if g.order.len() == 1 { break }
+    }
+    assert(g.order.len() == 1)
+    assert(!stuck)
+}
+
+test "what is inside stays inside through a violent run" {
+    let g = bare(v3(-9.0, 0.6, 0.0))
+    spawn(mut g.things, DIE, 0.0, 0.0, 5.0, 0.0)
+    g.fill(1)
+    for i in 0..600 {
+        let turn: f32 = if (i / 40) % 2 == 0 { 1.0 } else { -1.0 }
+        g.frame(FRAME, Input { move_x: turn, move_y: if (i / 70) % 2 == 0 { 0.6 } else { -0.6 }, jump: i % 80 == 0, dash: i % 55 == 0 })
+        assert(g.things[0].state == INSIDE)
+        assert(g.things[0].p.sub(g.goo.center).length() < g.goo.spread * 2.0 + 0.3)
+    }
+}
+
+test "a violent run has no NaN and never leaves the room" {
+    let g = bare(v3(-9.0, 0.6, 0.0))
+    let seed: u32 = 3
+    let input = Input {}
+    for i in 0..900 {
+        if i % 30 == 0 {
+            seed = next_seed(seed)
+            let a = (seed >> 8).to_f32() / 16777216.0 * 6.2831853
+            input = Input { move_x: std.f32.cos(a), move_y: std.f32.sin(a), flat: (seed >> 3) % 7 == 0 }
+        }
+        let now = input
+        now.dash = i % 45 == 0
+        now.jump = i % 70 == 0
+        g.frame(FRAME, now)
+        if i % 30 == 0 {
+            assert(inside_room(g.goo.center))
+            for k in 0..g.goo.n * 3 { assert(finite(g.goo.x[k]) && finite(g.goo.v[k])) }
+        }
+    }
+    assert(g.goo.resets == 0)
+}
+
+test "a center outside the room returns to the checkpoint in less than a second" {
+    let g = bare(v3(-9.0, 0.6, 0.0))
+    g.goo.place(g.radius, v3(0.0, 2.0, 40.0))
+    g.goo.floor = v3(-100.0, 0.0, -100.0)
+    g.goo.roof = v3(100.0, 100.0, 100.0)
+    run(mut g, 30, Input {})
+    assert(inside_room(g.goo.center))
+}
+
+test "spit conserves momentum" {
+    let g = bare(v3(0.0, 0.6, 2.0))
+    spawn(mut g.things, DIE, 0.0, 0.0, 6.0, 0.0)
+    g.fill(1)
+    run(mut g, 60, Input {})
+    let before = momentum(g)
+    assert(g.spit(g.goo.center.add(v3(5.0, 1.0, 0.0))))
+    let after = momentum(g)
+    assert(after.sub(before).length() < 0.05)
+}
+
+test "puzzle: a thing spat at the target opens the gate" {
+    let g = bare(v3(0.0, 0.6, -2.5))
+    spawn(mut g.things, COIN, 0.0, 0.0, 5.0, 0.0)
+    g.fill(1)
+    run(mut g, 60, Input {})
+    assert(g.spit(v3(0.0, SWITCH_Y, -6.72)))
+    run(mut g, 180, Input {})
+    assert(g.switched)
+    assert(g.room.solids[SOLID_GATE].hi.y < 1.5)
+}
+
+test "salt sends the body back to the checkpoint" {
+    let g = bare(v3(8.6, 0.6, 0.0))
+    let burned = false
+    for _i in 0..240 {
+        g.frame(FRAME, Input { move_x: 1.0 })
+        for e in 0..g.events.len() {
+            if g.events[e].kind == EVENT_BURN { burned = true }
+        }
+        g.events.clear()
+        if burned { break }
+    }
+    assert(burned)
+    assert(g.goo.center.x < SALT_X0)
+}
+
+test "puzzle: three keys and enough mass drain through the floor grate" {
+    let g = bare(v3(8.2, 2.1, -5.8))
+    for i in 0..3 {
+        spawn(mut g.things, KEY, 0.0, 0.0, 5.0 + i.to_f32() * 0.3, 0.0)
+        g.take_in(i)
+    }
+    for i in 3..12 {
+        spawn(mut g.things, CHERRY, -2.0 + i.to_f32() * 0.4, 0.0, 6.0, 0.0)
+        g.take_in(i)
+    }
+    g.radius = g.full_radius()
+    g.goo.resize(g.radius)
+    assert(g.radius >= DRAIN_RADIUS)
+    for _i in 0..900 {
+        g.frame(FRAME, Input {})
+        if g.won { break }
+    }
+    assert(g.won)
+    // Nearly all of it is under the grate, the keys are too large for the bars, and no warning is left.
+    assert(g.poured() >= 0.95)
+    assert(g.things[0].state == PARKED && g.things[0].p.y > DRAIN_H - 0.05)
+    assert(g.hint_time <= 0.0)
+    assert(g.room.solids[SOLID_FRONT].hi.y < 0.2)
+    run(mut g, 300, Input {})
+    assert(g.goo.center.sub(RETURN_AT).length() < 1.5)
+    assert(g.radius >= DRAIN_RADIUS)
+}
+
+test "with ink inside, the trail is thin" {
+    let widest: [f32; 2] = [0.0, 0.0]
+    for inked in [0u64, 1] {
+        let g = bare(v3(-9.0, 0.6, 0.0))
+        if inked == 1 {
+            spawn(mut g.things, INK, 0.0, 0.0, 6.0, 0.0)
+            g.take_in(0)
+        }
+        g.stamps.clear()
+        run(mut g, 30, Input { move_x: 1.0 })
+        for i in 0..g.stamps.len() { widest[inked] = std.f32.max(widest[inked], g.stamps[i].radius) }
+    }
+    assert(widest[0] > 0.0 && widest[1] < widest[0] * 0.6)
+}

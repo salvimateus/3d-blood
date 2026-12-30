@@ -1,0 +1,231 @@
+/// The high speed impacts that show and measure what the method solves: no gravity and no floor,
+/// so momentum and energy are those of the particles alone.
+namespace grains
+
+pub const LAB_WALL: u32 = 0
+pub const LAB_GROUPS: u32 = 1
+pub const LAB_FRACTURE: u32 = 2
+pub const LAB_SOLIDS: u32 = 3
+pub const LAB_SCENES: u32 = 4
+/// Critical stretch of the brittle plate.
+pub const BRITTLE_STRETCH: f32 = 0.08
+const PLATE_SIDE: u64 = 17
+/// The ball of the fracture is this much heavier per particle.
+const HEAVY: f32 = 20.0
+pub const LAB_R: f32 = 0.1
+pub const LAB_HEIGHT: f32 = 2.6
+pub const LAB_SUBSTEPS: u64 = 8
+const WALL_SIDE: u64 = 21
+
+fn sheet(mut w: World, side: u64, spacing: f32, at: V3, k: f32) {
+    let body: u32 = 1
+    let first = w.n
+    let half = (side - 1).to_f32() * spacing * 0.5
+    for iy in 0..side {
+        for iz in 0..side {
+            let p = v3(at.x, at.y - half + iy.to_f32() * spacing, at.z - half + iz.to_f32() * spacing)
+            let i = w.add(p, V3 {}, LAB_R, 1.0, WALL)
+            w.body[i] = body
+        }
+    }
+    for iy in 0..side {
+        for iz in 0..side {
+            let i = first + iy * side + iz
+            // Bending springs keep the sheet from folding over the ball.
+            if iz + 2 < side { w.spring(i, i + 2, k * 0.5, 4.0) }
+            if iy + 2 < side { w.spring(i, i + side * 2, k * 0.5, 4.0) }
+            if iz + 1 < side { w.spring(i, i + 1, k, 6.0) }
+            if iy + 1 < side { w.spring(i, i + side, k, 6.0) }
+            if iy + 1 < side && iz + 1 < side {
+                w.spring(i, i + side + 1, k * 0.5, 4.0)
+                w.spring(i + 1, i + side, k * 0.5, 4.0)
+            }
+        }
+    }
+}
+
+/// A brittle plate of two layers that just touch; every bond breaks past the critical stretch.
+fn brittle_plate(mut w: World, spacing: f32, at: V3, k: f32) {
+    let first = w.n
+    let half = (PLATE_SIDE - 1).to_f32() * spacing * 0.5
+    for ix in 0..2u64 {
+        for iy in 0..PLATE_SIDE {
+            for iz in 0..PLATE_SIDE {
+                let p = v3(at.x + ix.to_f32() * spacing, at.y - half + iy.to_f32() * spacing, at.z - half + iz.to_f32() * spacing)
+                let i = w.add(p, V3 {}, LAB_R, 1.0, WALL)
+                w.body[i] = 1
+            }
+        }
+    }
+    let reach = spacing * 1.8
+    for i in first..w.n {
+        for j in i + 1..w.n {
+            if w.position(i).sub(w.position(j)).len() < reach {
+                w.spring(i, j, k, 6.0)
+                w.springs[w.springs.len() - 1].limit = BRITTLE_STRETCH
+            }
+        }
+    }
+}
+
+/// A block or a ball of particles, joined by springs when `k` is positive.
+pub fn World.blob(mut w: World, center: V3, half: u64, spacing: f32, radius: f32, round: bool, v: V3, kind: u32, k: f32, damping: f32, body: u32) {
+    let first = w.n
+    let edge = (half - 1).to_f32() * spacing * 0.5
+    for ix in 0..half {
+        for iy in 0..half {
+            for iz in 0..half {
+                let d = v3(ix.to_f32() * spacing - edge, iy.to_f32() * spacing - edge, iz.to_f32() * spacing - edge)
+                if round && d.len() > edge * 1.12 { continue }
+                // A touch of jitter, so that the two sides never meet perfectly aligned.
+                let j = hash32((ix * 961 + iy * 31 + iz).to_u32() + body * 100003)
+                let p = center.add(d).add(v3(rand01(j), rand01(j + 1), rand01(j + 2)).scale(0.004))
+                let i = w.add(p, v, radius, 1.0, kind)
+                w.body[i] = if k > 0.0 { body } else { 0 }
+            }
+        }
+    }
+    if k <= 0.0 { return }
+    let reach = spacing * 1.8
+    for i in first..w.n {
+        for j in i + 1..w.n {
+            if w.position(i).sub(w.position(j)).len() < reach { w.spring(i, j, k, damping) }
+        }
+    }
+}
+
+pub fn World.load_lab(mut w: World, scene: u32, speed: f32) {
+    w.clear()
+    w.floor_half = 0.0
+    w.gravity = 0.0
+    w.alpha = 1.0
+    w.sleeping = false
+    w.group_max = 64
+    w.lab_scene = scene
+    if scene == LAB_FRACTURE {
+        brittle_plate(mut w, 0.2, v3(0.0, LAB_HEIGHT, 0.0), 2500.0)
+        w.blob(v3(-2.4, LAB_HEIGHT, 0.0), 5, 0.21, LAB_R, true, v3(speed, 0.0, 0.0), BALL, 4000.0, 10.0, 2)
+        // The same particles, twenty times heavier.
+        for i in 0..w.n {
+            if w.kind[i] == BALL { w.mass[i] *= HEAVY }
+        }
+    } else if scene == LAB_SOLIDS {
+        w.blob(v3(-1.5, LAB_HEIGHT, 0.0), 6, 0.21, LAB_R, false, v3(speed * 0.5, 0.0, 0.0), BALL, 2500.0, 8.0, 2)
+        w.blob(v3(1.5, LAB_HEIGHT, 0.12), 6, 0.21, LAB_R, false, v3(speed * -0.5, 0.0, 0.0), WALL, 2500.0, 8.0, 3)
+    } else if scene == LAB_WALL {
+        // Dense enough that no grain of the ball fits through while the sheet stretches.
+        sheet(mut w, WALL_SIDE, 0.155, v3(0.0, LAB_HEIGHT, 0.0), 4000.0)
+        w.blob(v3(-2.6, LAB_HEIGHT, 0.0), 6, 0.205, LAB_R, true, v3(speed, 0.0, 0.0), BALL, 2500.0, 8.0, 2)
+    } else {
+        w.blob(v3(-1.9, LAB_HEIGHT, 0.0), 7, 0.22, LAB_R, false, v3(speed * 0.5, 0.0, 0.0), BALL, 0.0, 0.0, 2)
+        w.blob(v3(1.9, LAB_HEIGHT, 0.06), 7, 0.22, LAB_R, false, v3(speed * -0.5, 0.0, 0.0), WALL, 0.0, 0.0, 3)
+    }
+}
+
+/// Particles of the moving group that are now on the far side of the other one.
+pub fn World.crossed(w: World) -> u32 {
+    let total: u32 = 0
+    // Two loose groups: a particle crossed when it is past the middle of the other group.
+    let middle: f32 = 0.0
+    let others: f32 = 0.0
+    let loose = w.lab_scene != LAB_WALL
+    for j in 0..w.n {
+        if w.kind[j] == WALL {
+            middle += w.px[j]
+            others += 1.0
+        }
+    }
+    // A plate that breaks lets the ball through on purpose.
+    if w.lab_scene == LAB_FRACTURE { return 0 }
+    for i in 0..w.n {
+        if w.kind[i] != BALL { continue }
+        if loose {
+            if w.px[i] > middle / others { total += 1 }
+            continue
+        }
+        // Sheet: the side of the nearest wall particle, along the normal of the deformed sheet,
+        // so that a sheet that wraps around the ball is not counted as crossed.
+        let p = w.position(i)
+        let near: u64 = 0
+        let best: f32 = 1000000.0
+        for j in 0..WALL_SIDE * WALL_SIDE {
+            let d = p.sub(w.position(j))
+            if d.dot(d) < best {
+                best = d.dot(d)
+                near = j
+            }
+        }
+        if best < 0.25 && p.sub(w.position(near)).dot(w.sheet_normal(near)) > LAB_R { total += 1 }
+    }
+    total
+}
+
+/// The sheet is stored first, row by row.
+fn World.sheet_normal(w: World, i: u64) -> V3 {
+    let iy = i / WALL_SIDE
+    let iz = i % WALL_SIDE
+    let up = w.position(std.num.min(iy + 1, WALL_SIDE - 1) * WALL_SIDE + iz).sub(w.position((std.num.max(iy, 1) - 1) * WALL_SIDE + iz))
+    let side = w.position(iy * WALL_SIDE + std.num.min(iz + 1, WALL_SIDE - 1)).sub(w.position(iy * WALL_SIDE + std.num.max(iz, 1) - 1))
+    up.cross(side).unit()
+}
+
+/// What one lab run measured.
+@derive(Copy)
+pub struct Report {
+    overlap: f32 = 0.0
+    crossed: u32 = 0
+    /// Change of the total momentum over the momentum that the moving parts had.
+    momentum: f32 = 0.0
+    broken: u32 = 0
+    /// Highest particle speed over the impact speed.
+    spike: f32 = 0.0
+    /// Kinetic plus spring energy over the initial energy, at the end and at its peak.
+    energy: f32 = 1.0
+    peak_energy: f32 = 1.0
+}
+
+@derive(Copy)
+pub struct Watch {
+    p0: V3 = V3 {}
+    scale: f32 = 1.0
+    e0: f32 = 1.0
+    top: f32 = 1.0
+    report: Report = Report {}
+}
+
+pub fn World.watch(w: World) -> Watch {
+    let t = w.totals()
+    let scale: f32 = 0.000001
+    let top: f32 = 0.000001
+    for i in 0..w.n {
+        scale += w.mass[i] * w.velocity(i).len()
+        top = maxf(top, w.velocity(i).len())
+    }
+    Watch { p0: t.momentum, scale, e0: maxf(t.kinetic + t.spring, 0.000001), top, report: Report {} }
+}
+
+pub fn Watch.measure(mut m: Watch, mut w: World, costly: bool) {
+    let t = w.totals()
+    m.report.momentum = maxf(m.report.momentum, t.momentum.sub(m.p0).len() / m.scale)
+    m.report.energy = (t.kinetic + t.spring) / m.e0
+    m.report.peak_energy = maxf(m.report.peak_energy, m.report.energy)
+    m.report.overlap = maxf(m.report.overlap, w.max_overlap())
+    m.report.broken = w.cut.len().to_u32()
+    for i in 0..w.n { m.report.spike = maxf(m.report.spike, w.velocity(i).len() / m.top) }
+    if costly { m.report.crossed = std.num.max(m.report.crossed, w.crossed()) }
+}
+
+/// Runs one impact without drawing, for the tests and for the measured table.
+pub fn measure_impact(scene: u32, mode: u32, stiffness: f32, speed: f32, substeps: u64, seconds: f32) -> Report {
+    let w = World.new(1024)
+    w.load_lab(scene, speed)
+    let h = 1.0 / (60.0 * substeps.to_f32())
+    let o = Options { mode, h, stiffness, max_speed: 200.0 }
+    let watch = w.watch()
+    let steps = (seconds / h).to_u64()
+    for s in 0..steps {
+        w.step(o)
+        watch.measure(mut w, s % 8 == 7)
+    }
+    watch.report
+}

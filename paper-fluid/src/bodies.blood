@@ -1,0 +1,273 @@
+/// The toys as rigid bodies: contacts, drag by the water and the tug's engine.
+namespace fluid
+
+pub const BOAT_HALF_X: f32 = 0.28
+pub const BOAT_HALF_Y: f32 = 0.065
+pub const BOAT_HALF_Z: f32 = 0.13
+pub const BOAT_HULL_Y: f32 = 0.025
+pub const CRATE_HALF: f32 = 0.1
+pub const BALL_RADIUS: f32 = 0.11
+pub const BARREL_RADIUS: f32 = 0.075
+pub const BARREL_HALF: f32 = 0.1
+
+fn box_inertia(mass: f32, x: f32, y: f32, z: f32) -> V3 {
+    let k = 12.0 / mass
+    v3(k / (y * y + z * z), k / (x * x + z * z), k / (x * x + y * y))
+}
+
+pub fn Body.new(kind: u32, pos: V3, yaw: f32) -> Body {
+    let mass = match kind {
+        0 => 6.5,
+        1 => 0.7,
+        2 => 4.2,
+        3 => 17.0,
+        _ => 1.6,
+    }
+    let inertia = match kind {
+        0 => box_inertia(mass, 0.5, 0.18, 0.24),
+        1 => box_inertia(mass, 0.2, 0.16, 0.14),
+        2 => box_inertia(mass, 0.2, 0.2, 0.2),
+        3 => box_inertia(mass, 0.17, 0.17, 0.17),
+        _ => box_inertia(mass, 0.13, 0.2, 0.13),
+    }
+    Body { kind, pos, q: Q.axis(v3(0.0, 1.0, 0.0), yaw), mass, inv_inertia: inertia }
+}
+
+/// Collision sphere `i` of a body kind: offset and radius, or a zero radius past the last one.
+@derive(Copy)
+struct Ball { at: V3, r: f32 }
+
+fn sphere(kind: u32, i: u32) -> Ball {
+    match kind {
+        0 => {
+            if i < 6 {
+                let x = if i < 2 { -0.2 } else if i < 4 { 0.0 } else { 0.17 }
+                Ball { at: v3(x, 0.005, if (i & 1) == 0 { -0.055 } else { 0.055 }), r: 0.072 }
+            } else if i == 6 { Ball { at: v3(0.245, 0.03, 0.0), r: 0.035 } }
+            else if i == 7 { Ball { at: v3(-0.04, 0.11, 0.0), r: 0.065 } }
+            else { Ball { at: v3(0.0, 0.0, 0.0), r: 0.0 } }
+        },
+        1 => {
+            if i == 0 { Ball { at: v3(-0.02, -0.012, 0.0), r: 0.075 } }
+            else if i == 1 { Ball { at: v3(0.06, 0.085, 0.0), r: 0.055 } }
+            else if i == 2 { Ball { at: v3(0.04, -0.012, 0.0), r: 0.065 } }
+            else { Ball { at: v3(0.0, 0.0, 0.0), r: 0.0 } }
+        },
+        2 => {
+            if i < 8 {
+                let e = CRATE_HALF - 0.03
+                Ball { at: v3(if (i & 1) == 0 { 0.0 - e } else { e }, if (i & 2) == 0 { 0.0 - e } else { e }, if i < 4 { 0.0 - e } else { e }), r: 0.033 }
+            } else if i == 8 { Ball { at: v3(0.0, 0.0, 0.0), r: CRATE_HALF } }
+            else { Ball { at: v3(0.0, 0.0, 0.0), r: 0.0 } }
+        },
+        3 => Ball { at: v3(0.0, 0.0, 0.0), r: if i == 0 { BALL_RADIUS } else { 0.0 } },
+        _ => {
+            if i < 2 { Ball { at: v3(0.0, if i == 0 { -0.035 } else { 0.035 }, 0.0), r: BARREL_RADIUS } }
+            else { Ball { at: v3(0.0, 0.0, 0.0), r: 0.0 } }
+        },
+    }
+}
+
+fn Body.turn(b: Body, torque: V3) -> V3 { b.q.rotate(b.q.inverse_rotate(torque).mul(b.inv_inertia)) }
+
+fn Body.velocity_of(b: Body, r: V3) -> V3 { b.vel.add(b.omega.cross(r)) }
+
+/// Inverse effective mass of a body for an impulse along `n` at offset `r`.
+fn Body.give(b: Body, r: V3, n: V3) -> f32 { 1.0 / b.mass + n.dot(b.turn(r.cross(n)).cross(r)) }
+
+fn Body.push(mut b: Body, r: V3, impulse: V3) {
+    b.vel = b.vel.add(impulse.scale(1.0 / b.mass))
+    b.omega = b.omega.add(b.turn(r.cross(impulse)))
+}
+
+/// Contact of one sphere with a static surface: distance `gap` and normal `n` out of the solid.
+fn static_contact(mut b: Body, r: V3, gap: f32, n: V3) -> f32 {
+    if gap >= 0.0 { return 0.0 }
+    b.pos = b.pos.sub(n.scale(gap * 0.8))
+    let v = b.velocity_of(r)
+    let into = v.dot(n)
+    if into >= 0.0 { return 0.0 }
+    let j = (0.0 - into) * 1.25 / b.give(r, n)
+    b.push(r, n.scale(j))
+    let slide = v.sub(n.scale(into))
+    let speed = slide.length()
+    if speed > 0.001 {
+        let t = slide.scale(1.0 / speed)
+        let friction = std.f32.min(speed / b.give(r, t), j * 0.3)
+        b.push(r, t.scale(0.0 - friction))
+    }
+    0.0 - into
+}
+
+pub fn contacts(mut s: Sim) {
+    let hardest = 0.0
+    for a in 0..s.bodies.len() {
+        let b = s.bodies[a]
+        b.resting = false
+        for i in 0u32..12 {
+            let ball = sphere(b.kind, i)
+            if ball.r <= 0.0 { break }
+            let at = b.pos.add(b.q.rotate(ball.at))
+            let r = at.sub(b.pos)
+            if at.y - ball.r < 0.015 { b.resting = true }
+            hardest = std.f32.max(hardest, static_contact(mut b, r, at.y - ball.r, v3(0.0, 1.0, 0.0)))
+            hardest = std.f32.max(hardest, static_contact(mut b, r, at.x - ball.r, v3(1.0, 0.0, 0.0)))
+            hardest = std.f32.max(hardest, static_contact(mut b, r, LX - at.x - ball.r, v3(-1.0, 0.0, 0.0)))
+            hardest = std.f32.max(hardest, static_contact(mut b, r, at.z - ball.r, v3(0.0, 0.0, 1.0)))
+            hardest = std.f32.max(hardest, static_contact(mut b, r, LZ - at.z - ball.r, v3(0.0, 0.0, -1.0)))
+            for o in 0..s.obstacles.len() {
+                let solid = s.obstacles[o]
+                let d = solid.sdf(at)
+                if d >= ball.r { continue }
+                let e = 0.004
+                let n = v3(
+                    solid.sdf(at.add(v3(e, 0.0, 0.0))) - d,
+                    solid.sdf(at.add(v3(0.0, e, 0.0))) - d,
+                    solid.sdf(at.add(v3(0.0, 0.0, e))) - d,
+                ).unit()
+                hardest = std.f32.max(hardest, static_contact(mut b, r, d - ball.r, n))
+            }
+        }
+        s.bodies[a] = b
+    }
+    for a in 0..s.bodies.len() {
+        for c in a + 1..s.bodies.len() {
+            let x = s.bodies[a]
+            let y = s.bodies[c]
+            let d = y.pos.sub(x.pos)
+            let reach = body_bound(x.kind) + body_bound(y.kind)
+            if d.dot(d) > reach * reach { continue }
+            for i in 0u32..12 {
+                let p = sphere(x.kind, i)
+                if p.r <= 0.0 { break }
+                for j in 0u32..12 {
+                    let q = sphere(y.kind, j)
+                    if q.r <= 0.0 { break }
+                    let pa = x.pos.add(x.q.rotate(p.at))
+                    let pb = y.pos.add(y.q.rotate(q.at))
+                    let apart = pb.sub(pa)
+                    let dist = apart.length()
+                    let gap = dist - p.r - q.r
+                    if gap >= 0.0 || dist < 0.0001 { continue }
+                    let n = apart.scale(1.0 / dist)
+                    let share = y.mass / (x.mass + y.mass)
+                    x.pos = x.pos.add(n.scale(gap * 0.5 * share))
+                    y.pos = y.pos.sub(n.scale(gap * 0.5 * (1.0 - share)))
+                    let ra = pa.add(n.scale(p.r)).sub(x.pos)
+                    let rb = pb.sub(n.scale(q.r)).sub(y.pos)
+                    let closing = y.velocity_of(rb).sub(x.velocity_of(ra)).dot(n)
+                    if closing >= 0.0 { continue }
+                    let impulse = (0.0 - closing) * 1.2 / (x.give(ra, n) + y.give(rb, n))
+                    x.push(ra, n.scale(0.0 - impulse))
+                    y.push(rb, n.scale(impulse))
+                    hardest = std.f32.max(hardest, 0.0 - closing)
+                }
+            }
+            s.bodies[a] = x
+            s.bodies[c] = y
+        }
+    }
+    s.impact = std.f32.max(s.impact, hardest)
+}
+
+/// Drag toward the water around each toy, and the toy's wetness. It runs before the pressure
+/// solve, so that the solve sees the velocity with which the toy will move.
+pub fn water_drag(mut s: Sim) {
+    let dt = s.dt
+    for a in 0..s.bodies.len() {
+        let b = s.bodies[a]
+        let reach = body_bound(b.kind) * 0.75 + DX
+        let flow = v3(0.0, 0.0, 0.0)
+        let count: f32 = 0.0
+        for dir in 0..6 {
+            let p = if dir == 0 { b.pos.add(v3(reach, -0.02, 0.0)) }
+                else if dir == 1 { b.pos.add(v3(0.0 - reach, -0.02, 0.0)) }
+                else if dir == 2 { b.pos.add(v3(0.0, -0.02, reach)) }
+                else if dir == 3 { b.pos.add(v3(0.0, -0.02, 0.0 - reach)) }
+                else if dir == 4 { b.pos.add(v3(0.0, 0.0 - reach, 0.0)) }
+                else { b.pos.add(v3(0.0, -0.05, 0.0)) }
+            if p.x < 0.0 || p.x > LX || p.y < 0.0 || p.y > LY || p.z < 0.0 || p.z > LZ { continue }
+            if s.fill_at(p) > 0.4 {
+                flow = flow.add(velocity_at(s, p))
+                count += 1.0
+            }
+        }
+        b.wet = std.f32.min(count / 4.0, 1.0)
+        if count > 0.0 {
+            flow = flow.scale(1.0 / count)
+            let rel = flow.sub(b.vel)
+            if b.kind == BOAT {
+                // The keel: little drag ahead, much across.
+                let ahead = b.q.rotate(v3(1.0, 0.0, 0.0))
+                let along = ahead.scale(rel.dot(ahead))
+                let across = rel.sub(along)
+                b.vel = b.vel.add(along.scale(std.f32.min(0.5 * dt, 1.0) * b.wet))
+                b.vel = b.vel.add(v3(across.x, across.y * 0.35, across.z).scale(std.f32.min(3.0 * dt, 1.0) * b.wet))
+            } else if b.kind != BALL {
+                b.vel = b.vel.add(v3(rel.x, rel.y * 0.5, rel.z).scale(std.f32.min(1.8 * dt, 1.0) * b.wet))
+            } else {
+                b.vel = b.vel.add(rel.scale(std.f32.min(0.3 * dt, 1.0) * b.wet))
+            }
+            b.omega = b.omega.scale(1.0 - std.f32.min(2.2 * dt * b.wet, 0.6))
+        }
+        if b.kind == BOAT || b.kind == DUCK {
+            // A low keel weight keeps the toys upright after a wave.
+            let up = b.q.rotate(v3(0.0, 1.0, 0.0))
+            b.omega = b.omega.add(up.cross(v3(0.0, 1.0, 0.0)).scale(dt * 9.0))
+        }
+        s.bodies[a] = b
+    }
+}
+
+pub fn move_bodies(mut s: Sim) {
+    let h = s.dt * 0.25
+    for step in 0..4 {
+        for a in 0..s.bodies.len() {
+            let b = s.bodies[a]
+            let speed = b.vel.length()
+            if speed > 4.0 { b.vel = b.vel.scale(4.0 / speed) }
+            let turn = b.omega.length()
+            if turn > 12.0 { b.omega = b.omega.scale(12.0 / turn) }
+            b.pos = b.pos.add(b.vel.scale(h))
+            b.pos = v3(clampf(b.pos.x, 0.03, LX - 0.03), clampf(b.pos.y, 0.03, LY * 1.3), clampf(b.pos.z, 0.03, LZ - 0.03))
+            b.q = b.q.spin(b.omega, h)
+            s.bodies[a] = b
+        }
+        contacts(mut s)
+    }
+}
+
+/// Engine and rudder of the tug, which act only while its stern is in the water.
+pub fn drive(mut s: Sim, throttle: f32, steer: f32) {
+    if s.bodies.len() == 0 { return }
+    let dt = s.dt
+    let b = s.bodies[0]
+    let ahead = b.q.rotate(v3(1.0, 0.0, 0.0))
+    let flat = v3(ahead.x, 0.0, ahead.z).unit()
+    let stern = b.pos.sub(flat.scale(BOAT_HALF_X + DX)).add(v3(0.0, -0.03, 0.0))
+    let wet = b.wet > 0.2 && stern.x > 0.0 && stern.x < LX && stern.z > 0.0 && stern.z < LZ
+    if wet {
+        b.vel = b.vel.add(flat.scale(throttle * 3.2 * dt))
+        let along = b.vel.dot(flat)
+        let grip = std.f32.min(std.f32.abs(along) + std.f32.abs(throttle) * 0.5 + 0.15, 1.0)
+        b.omega.y -= steer * dt * 11.0 * grip * (if along < -0.05 { -1.0 } else { 1.0 })
+    }
+    s.bodies[0] = b
+    if wet && std.f32.abs(throttle) > 0.05 {
+        // Propeller wash: the water behind the stern is thrown back, which draws the wake.
+        let center = b.pos.sub(flat.scale(BOAT_HALF_X)).add(v3(0.0, -0.05, 0.0))
+        for i in 0..s.n {
+            let dx = s.px[i] - center.x
+            let dy = s.py[i] - center.y
+            let dz = s.pz[i] - center.z
+            let d2 = dx * dx + dy * dy + dz * dz
+            if d2 < 0.02 {
+                let swirl = hash(i.to_u32(), s.step_count) - 0.5
+                s.vx[i] += (0.0 - flat.x * throttle * 13.0 - flat.z * swirl * 5.0) * dt
+                s.vz[i] += (0.0 - flat.z * throttle * 13.0 + flat.x * swirl * 5.0) * dt
+                s.vy[i] += std.f32.abs(throttle) * 3.0 * dt
+                if swirl > 0.493 { s.spray(v3(s.px[i], s.py[i] + 0.05, s.pz[i]), v3(s.vx[i], 0.3, s.vz[i]), 1, 1.0 + swirl) }
+            }
+        }
+    }
+}

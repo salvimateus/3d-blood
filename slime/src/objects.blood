@@ -1,0 +1,270 @@
+/// The things that can be swallowed: rigid bodies whose shape is a small set of balls.
+namespace slime
+
+pub const COIN: u32 = 0
+pub const DIE: u32 = 1
+pub const BUTTON: u32 = 2
+pub const PENCIL: u32 = 3
+pub const DUCK: u32 = 4
+pub const CHERRY: u32 = 5
+pub const KEY: u32 = 6
+pub const CUP: u32 = 7
+pub const PLANT: u32 = 8
+pub const BATTERY: u32 = 9
+pub const MAGNET: u32 = 10
+pub const INK: u32 = 11
+pub const MARBLE: u32 = 12
+pub const KINDS: u32 = 13
+
+pub const FREE: u32 = 0
+pub const ENTERING: u32 = 1
+pub const INSIDE: u32 = 2
+/// Held still until the game releases it.
+pub const LOCKED: u32 = 3
+/// Delivered to the jar.
+pub const STORED: u32 = 4
+/// Stuck to the outside of the body and sinking into it.
+pub const STUCK: u32 = 5
+/// Left on the grate or falling through it at the end.
+pub const PARKED: u32 = 6
+
+@derive(Copy)
+pub struct Ball {
+    at: V3
+    r: f32
+}
+
+@derive(Copy)
+pub struct Thing {
+    kind: u32
+    state: u32 = 0
+    p: V3
+    q: Quat = Quat {}
+    v: V3 = V3 {}
+    w: V3 = V3 {}
+    prev: V3 = V3 {}
+    prev_q: Quat = Quat {}
+    timer: f32 = 0.0
+    /// Time during which the slime ignores it, after it was spat out.
+    cooldown: f32 = 0.0
+    /// Speed it still carries from a spit, used by the switch.
+    flung: bool = false
+    /// Particle of the body that a stuck thing hangs on.
+    hold: u32 = 0
+}
+
+/// Radius of the bounding ball.
+pub fn kind_radius(kind: u32) -> f32 {
+    let r: [f32; 13] = [0.21, 0.2, 0.19, 0.62, 0.52, 0.23, 0.36, 0.7, 0.8, 0.3, 0.33, 0.31, 0.17]
+    r[kind.to_u64()]
+}
+
+/// Volume that the slime gains, in units of R^3.
+pub fn kind_gain(kind: u32) -> f32 {
+    let g: [f32; 13] = [0.05, 0.065, 0.04, 0.13, 0.32, 0.085, 0.05, 0.45, 0.5, 0.09, 0.1, 0.09, 0.04]
+    g[kind.to_u64()]
+}
+
+pub fn kind_metal(kind: u32) -> bool { kind == COIN || kind == KEY }
+
+fn ball(x: f32, y: f32, z: f32, r: f32) -> Ball { Ball { at: v3(x, y, z), r } }
+
+/// Collision balls of each kind, in its own frame.
+pub fn kind_balls(kind: u32) -> Vec<Ball> {
+    let out: Vec<Ball> = []
+    if kind == COIN {
+        for i in 0..6 {
+            let a = i.to_f32() * 1.0472
+            out.push(ball(std.f32.cos(a) * 0.15, 0.0, std.f32.sin(a) * 0.15, 0.055))
+        }
+    } else if kind == DIE {
+        for i in 0..8 {
+            out.push(ball(((i & 1).to_f32() - 0.5) * 0.2, (((i >> 1) & 1).to_f32() - 0.5) * 0.2, (((i >> 2) & 1).to_f32() - 0.5) * 0.2, 0.055))
+        }
+    } else if kind == BUTTON {
+        for i in 0..6 {
+            let a = i.to_f32() * 1.0472
+            out.push(ball(std.f32.cos(a) * 0.13, 0.0, std.f32.sin(a) * 0.13, 0.055))
+        }
+    } else if kind == PENCIL {
+        for i in 0..9 { out.push(ball(-0.54 + i.to_f32() * 0.135, 0.0, 0.0, 0.075)) }
+    } else if kind == DUCK {
+        out.push(ball(0.0, -0.06, -0.04, 0.3))
+        out.push(ball(0.0, 0.22, 0.17, 0.2))
+        out.push(ball(0.0, -0.02, -0.24, 0.2))
+    } else if kind == CHERRY {
+        out.push(ball(0.0, -0.04, 0.0, 0.17))
+    } else if kind == KEY {
+        for i in 0..6 {
+            let a = i.to_f32() * 1.0472
+            out.push(ball(-0.2 + std.f32.cos(a) * 0.11, 0.0, std.f32.sin(a) * 0.11, 0.055))
+        }
+        for i in 0..4 { out.push(ball(-0.03 + i.to_f32() * 0.11, 0.0, 0.0, 0.05)) }
+        out.push(ball(0.28, 0.0, 0.09, 0.05))
+    } else if kind == CUP {
+        for i in 0..8 {
+            let a = i.to_f32() * 0.7854
+            out.push(ball(std.f32.cos(a) * 0.34, -0.26, std.f32.sin(a) * 0.34, 0.13))
+            out.push(ball(std.f32.cos(a) * 0.38, 0.14, std.f32.sin(a) * 0.38, 0.11))
+        }
+        out.push(ball(0.56, -0.02, 0.0, 0.09))
+    } else if kind == PLANT {
+        for i in 0..6 {
+            let a = i.to_f32() * 1.0472
+            out.push(ball(std.f32.cos(a) * 0.24, -0.42, std.f32.sin(a) * 0.24, 0.16))
+        }
+        out.push(ball(0.0, -0.15, 0.0, 0.36))
+        out.push(ball(0.0, 0.34, 0.0, 0.36))
+    } else if kind == BATTERY {
+        for i in 0..3 { out.push(ball(0.0, -0.14 + i.to_f32() * 0.14, 0.0, 0.14)) }
+    } else if kind == MAGNET {
+        for i in 0..7 {
+            let a = i.to_f32() * 0.5236
+            out.push(ball(std.f32.cos(a) * 0.22, std.f32.sin(a) * 0.22 - 0.08, 0.0, 0.09))
+        }
+    } else if kind == INK {
+        out.push(ball(0.0, -0.08, 0.0, 0.22))
+        out.push(ball(0.0, 0.18, 0.0, 0.11))
+    } else {
+        out.push(ball(0.0, 0.0, 0.0, 0.17))
+    }
+    out
+}
+
+/// Height of the lowest point of a resting thing.
+pub fn kind_floor(kind: u32) -> f32 {
+    let balls = kind_balls(kind)
+    let low: f32 = 0.0
+    for i in 0..balls.len() { low = std.f32.min(low, balls[i].at.y - balls[i].r) }
+    0.0 - low
+}
+
+/// The balls of every kind, one after the other.
+pub struct Shapes {
+    balls: Vec<Ball>
+    start: Vec<u64>
+}
+
+pub fn Shapes.new() -> Shapes {
+    let s = Shapes { balls: [], start: [0] }
+    for k in 0..KINDS {
+        let list = kind_balls(k)
+        for i in 0..list.len() { s.balls.push(list[i]) }
+        s.start.push(s.balls.len())
+    }
+    s
+}
+
+pub fn Thing.ball(t: Thing, shapes: Shapes, i: u64) -> V3 { t.p.add(t.q.rotate(shapes.balls[i].at)) }
+
+fn Thing.spin(mut t: Thing, h: f32) {
+    let speed = t.w.length()
+    if speed > 0.0001 { t.q = t.q.plus(t.w.scale(h)) }
+}
+
+/// Free flight and impulses against the room. Returns the strongest impact and the solid face that it hit.
+pub fn Thing.fly(mut t: Thing, shapes: Shapes, room: Room, h: f32) -> (f32, u32, u32) {
+    t.v.y -= FALL * h
+    t.p = t.p.add(t.v.scale(h))
+    t.spin(h)
+    let reach = kind_radius(t.kind) + 0.05
+    let near = room.near(t.p.sub(v3(reach, reach, reach)), t.p.add(v3(reach, reach, reach)))
+    let hardest: f32 = 0.0
+    let hit_solid: u32 = 4294967295
+    let hit_face: u32 = 0
+    let inertia = 2.5 / (reach * reach)
+    let goo = false
+    for k in 0..near.len() {
+        let solid = room.solids[near[k].to_u64()]
+        for b in shapes.start[t.kind.to_u64()]..shapes.start[t.kind.to_u64() + 1] {
+            let c = t.ball(shapes, b)
+            let r = shapes.balls[b].r
+            let hit = solid.probe(c)
+            let depth = r - hit.distance
+            if depth <= 0.0 { continue }
+            t.p = t.p.add(hit.n.scale(depth * 0.8))
+            let arm = c.sub(hit.n.scale(r)).sub(t.p)
+            let speed = t.v.add(t.w.cross(arm))
+            let closing = speed.dot(hit.n)
+            if closing >= 0.0 { continue }
+            if 0.0 - closing > hardest {
+                hardest = 0.0 - closing
+                hit_solid = near[k]
+                hit_face = hit.face
+            }
+            if room.painted(near[k], hit.face, c) { goo = true }
+            let bounce: f32 = if closing < -2.0 { 1.3 } else { 1.0 }
+            let turn = arm.cross(hit.n)
+            let jn = 0.0 - bounce * closing / (1.0 + turn.dot(turn) * inertia)
+            let slide = speed.sub(hit.n.scale(closing))
+            let size = slide.length()
+            let jt = V3 {}
+            if size > 0.00001 {
+                let most = std.f32.min(jn * 0.6, size / (1.0 + arm.dot(arm) * inertia))
+                jt = slide.scale(0.0 - most / size)
+            }
+            let impulse = hit.n.scale(jn).add(jt)
+            t.v = t.v.add(impulse)
+            t.w = t.w.add(arm.cross(impulse).scale(inertia))
+        }
+    }
+    // Goo holds what lies on it.
+    let keep: f32 = if goo { 0.9 } else { 0.998 }
+    if goo {
+        t.v.x *= keep
+        t.v.z *= keep
+    }
+    t.w = t.w.scale(if goo { 0.9 } else { 0.99 })
+    let speed = t.v.length()
+    if speed > 24.0 { t.v = t.v.scale(24.0 / speed) }
+    let turning = t.w.length()
+    if turning > 18.0 { t.w = t.w.scale(18.0 / turning) }
+    if !finite(speed) || !finite(t.p.x + t.p.y + t.p.z) {
+        t.v = V3 {}
+        t.w = V3 {}
+        t.p = v3(0.0, 2.0, 0.0)
+    }
+    if t.p.y < 0.02 { t.p.y = 0.02 }
+    t.p.x = clampf(t.p.x, -13.9, 13.9)
+    t.p.z = clampf(t.p.z, -6.9, 6.9)
+    (hardest, hit_solid, hit_face)
+}
+
+/// Keeps two free things apart, by their balls.
+pub fn separate(mut things: Vec<Thing>, shapes: Shapes) {
+    for i in 0..things.len() {
+        if things[i].state != FREE { continue }
+        for j in i + 1..things.len() {
+            if things[j].state != FREE { continue }
+            let a = things[i]
+            let b = things[j]
+            let reach = kind_radius(a.kind) + kind_radius(b.kind)
+            let between = b.p.sub(a.p)
+            if between.dot(between) > reach * reach { continue }
+            let push = V3 {}
+            let deepest: f32 = 0.0
+            for m in shapes.start[a.kind.to_u64()]..shapes.start[a.kind.to_u64() + 1] {
+                let ca = a.ball(shapes, m)
+                for n in shapes.start[b.kind.to_u64()]..shapes.start[b.kind.to_u64() + 1] {
+                    let d = b.ball(shapes, n).sub(ca)
+                    let depth = shapes.balls[m].r + shapes.balls[n].r - d.length()
+                    if depth > deepest {
+                        deepest = depth
+                        push = d.unit()
+                    }
+                }
+            }
+            if deepest <= 0.0 { continue }
+            let ma = kind_gain(a.kind)
+            let mb = kind_gain(b.kind)
+            let share = mb / (ma + mb)
+            things[i].p = a.p.sub(push.scale(deepest * share * 0.7))
+            things[j].p = b.p.add(push.scale(deepest * (1.0 - share) * 0.7))
+            let closing = b.v.sub(a.v).dot(push)
+            if closing < 0.0 {
+                things[i].v = a.v.add(push.scale(closing * share))
+                things[j].v = b.v.sub(push.scale(closing * (1.0 - share)))
+            }
+        }
+    }
+}

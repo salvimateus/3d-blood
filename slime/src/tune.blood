@@ -1,0 +1,24 @@
+/// Visual and feel parameters of the game.
+namespace slime
+
+pub const STEP: f32 = 0.00833333
+/// Gravity of the loose things.
+pub const FALL: f32 = 14.0
+
+/// Radius of the ball that has the volume of the body, at the start and at the largest size.
+pub const R0: f32 = 0.7
+pub const R_MAX: f32 = 1.3
+/// Radius that the drain asks for.
+pub const DRAIN_RADIUS: f32 = 1.0
+/// Mass of one unit of R^3.
+pub const DENSITY: f32 = 4.18879
+
+/// Closing speed above which a hit drives a thing into the body at once.
+pub const SWALLOW_SPEED: f32 = 3.0
+/// Largest object radius as a share of the body radius.
+pub const SWALLOW_SIZE: f32 = 0.82
+pub const SPIT_SPEED: f32 = 11.0
+
+/// Texels of the goo atlas for each unit of length.
+pub const ATLAS_SIZE: u32 = 2048
+pub const TEXELS: f32 = 40.0

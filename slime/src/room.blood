@@ -1,0 +1,267 @@
+/// The toy room on the table: its solids, and the goo atlas rectangle of every surface that can be painted.
+namespace slime
+
+pub const BOX: u32 = 0
+pub const POST: u32 = 1
+/// A wall across x with a round hole, and an open glass jar.
+pub const PANEL: u32 = 2
+pub const VASE: u32 = 3
+pub const FACE_SIDE: u32 = 6
+
+pub const STYLE_WOOD: u32 = 0
+pub const STYLE_WALL: u32 = 1
+pub const STYLE_BLOCK_RED: u32 = 2
+pub const STYLE_BLOCK_BLUE: u32 = 3
+pub const STYLE_BLOCK_YELLOW: u32 = 4
+pub const STYLE_BOOKS: u32 = 5
+pub const STYLE_SWITCH: u32 = 6
+pub const STYLE_GATE: u32 = 7
+pub const STYLE_PLATE: u32 = 8
+pub const STYLE_CAGE: u32 = 9
+pub const STYLE_JAR: u32 = 10
+pub const STYLE_BAR: u32 = 11
+
+/// A box from `lo` to `hi`, or a vertical post that fills the same bounds.
+@derive(Copy)
+pub struct Solid {
+    kind: u32 = 0
+    lo: V3
+    hi: V3
+    style: u32 = 0
+    /// Faces that can be painted, one bit each: +x, -x, +y, -y, +z, -z.
+    paint: u32 = 0
+    /// A bar lets the gel flow around it: it only resists a little.
+    soft: bool = false
+    moving: bool = false
+    /// Too glossy to climb.
+    slick: bool = false
+    /// Closes the room without being drawn.
+    hidden: bool = false
+    /// Center (y and z) and radius of the hole of a panel. The radius is the wall thickness of a jar.
+    hole: V3 = V3 {}
+    hr: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Hit {
+    distance: f32
+    n: V3
+    face: u32
+}
+
+/// Distance to a segment in the (radius, height) half plane of a jar.
+fn capsule(u: f32, v: f32, au: f32, av: f32, bu: f32, bv: f32) -> (f32, f32, f32) {
+    let du = bu - au
+    let dv = bv - av
+    let t = clampf(((u - au) * du + (v - av) * dv) / (du * du + dv * dv), 0.0, 1.0)
+    let x = u - au - du * t
+    let y = v - av - dv * t
+    let d = std.f32.sqrt(x * x + y * y)
+    if d < 0.000001 { return (0.0, 0.0, 1.0) }
+    (d, x / d, y / d)
+}
+
+pub fn Solid.probe(s: Solid, p: V3) -> Hit {
+    if s.kind == VASE {
+        let cx = (s.lo.x + s.hi.x) * 0.5
+        let cz = (s.lo.z + s.hi.z) * 0.5
+        let half = s.hr * 0.5
+        let rim = (s.hi.x - s.lo.x) * 0.5 - half
+        let dx = p.x - cx
+        let dz = p.z - cz
+        let flat = std.f32.sqrt(dx * dx + dz * dz)
+        let (wd, wu, wv) = capsule(flat, p.y - s.lo.y, rim, half, rim, s.hi.y - s.lo.y - half)
+        let (bd, bu, bv) = capsule(flat, p.y - s.lo.y, 0.0, half, rim, half)
+        let d = if wd < bd { wd } else { bd }
+        let u = if wd < bd { wu } else { bu }
+        let v = if wd < bd { wv } else { bv }
+        let ix = if flat > 0.00001 { dx / flat } else { 1.0 }
+        let iz = if flat > 0.00001 { dz / flat } else { 0.0 }
+        return Hit { distance: d - half, n: v3(ix * u, v, iz * u), face: FACE_SIDE }
+    }
+    if s.kind == PANEL {
+        let dy = p.y - s.hole.y
+        let dz = p.z - s.hole.z
+        let radial = std.f32.sqrt(dy * dy + dz * dz)
+        let inner = s.hr - radial
+        let copy = Solid { kind: BOX, ..s }
+        let whole = copy.probe(p)
+        if inner <= whole.distance { return whole }
+        // Inside the hole: the nearest wall of the tube.
+        let n = if radial > 0.00001 { v3(0.0, 0.0 - dy / radial, 0.0 - dz / radial) } else { v3(0.0, 1.0, 0.0) }
+        if whole.distance <= 0.0 { return Hit { distance: inner, n, face: FACE_SIDE } }
+        return Hit { distance: std.f32.sqrt(inner * inner + whole.distance * whole.distance), n: n.scale(inner).add(whole.n.scale(whole.distance)).unit(), face: FACE_SIDE }
+    }
+    if s.kind == POST {
+        let cx = (s.lo.x + s.hi.x) * 0.5
+        let cz = (s.lo.z + s.hi.z) * 0.5
+        let radius = (s.hi.x - s.lo.x) * 0.5
+        let dx = p.x - cx
+        let dz = p.z - cz
+        let flat = std.f32.sqrt(dx * dx + dz * dz)
+        let side = flat - radius
+        let top = p.y - s.hi.y
+        if top > 0.0 && side <= 0.0 { return Hit { distance: top, n: v3(0.0, 1.0, 0.0), face: 2 } }
+        if side < 0.0 && top < 0.0 && top > side { return Hit { distance: top, n: v3(0.0, 1.0, 0.0), face: 2 } }
+        let n = if flat > 0.00001 { v3(dx / flat, 0.0, dz / flat) } else { v3(1.0, 0.0, 0.0) }
+        if top > 0.0 {
+            let d = std.f32.sqrt(side * side + top * top)
+            return Hit { distance: d, n: v3(n.x * side / d, top / d, n.z * side / d), face: FACE_SIDE }
+        }
+        return Hit { distance: side, n, face: FACE_SIDE }
+    }
+    let q = v3(clampf(p.x, s.lo.x, s.hi.x), clampf(p.y, s.lo.y, s.hi.y), clampf(p.z, s.lo.z, s.hi.z))
+    let out = p.sub(q)
+    let d = out.length()
+    if d > 0.000001 {
+        let ax = std.f32.abs(out.x)
+        let ay = std.f32.abs(out.y)
+        let az = std.f32.abs(out.z)
+        let face: u32 = if ax >= ay && ax >= az { if out.x > 0.0 { 0 } else { 1 } } else if ay >= az { if out.y > 0.0 { 2 } else { 3 } } else { if out.z > 0.0 { 4 } else { 5 } }
+        return Hit { distance: d, n: out.scale(1.0 / d), face }
+    }
+    let gaps: [f32; 6] = [s.hi.x - p.x, p.x - s.lo.x, s.hi.y - p.y, p.y - s.lo.y, s.hi.z - p.z, p.z - s.lo.z]
+    let best: u64 = 0
+    for i in 1..6 {
+        if gaps[i] < gaps[best] { best = i }
+    }
+    Hit { distance: 0.0 - gaps[best], n: face_normal(best.to_u32()), face: best.to_u32() }
+}
+
+pub fn face_normal(face: u32) -> V3 {
+    if face == 0 { return v3(1.0, 0.0, 0.0) }
+    if face == 1 { return v3(-1.0, 0.0, 0.0) }
+    if face == 2 { return v3(0.0, 1.0, 0.0) }
+    if face == 3 { return v3(0.0, -1.0, 0.0) }
+    if face == 4 { return v3(0.0, 0.0, 1.0) }
+    v3(0.0, 0.0, -1.0)
+}
+
+/// The two coordinates of a point on a face.
+pub fn face_uv(face: u32, p: V3) -> (f32, f32) {
+    if face < 2 { return (p.z, p.y) }
+    if face < 4 { return (p.x, p.z) }
+    (p.x, p.y)
+}
+
+/// The atlas rectangle and the coarse coverage grid of one face.
+@derive(Copy)
+pub struct Patch {
+    solid: u32
+    face: u32
+    x: u32
+    y: u32
+    w: u32
+    h: u32
+    cells_w: u64
+    cells_h: u64
+    start: u64
+}
+
+pub const CELL: f32 = 0.22
+
+pub struct Room {
+    solids: Vec<Solid>
+    patches: Vec<Patch>
+    /// Patch of each solid face, or u32 max.
+    patch_of: Vec<u32>
+    cover: Vec<u32>
+    painted_cells: u64 = 0
+}
+
+/// Shelf packing of the paintable faces.
+fn Room.pack(mut r: Room) {
+    let x: u32 = 0
+    let y: u32 = 0
+    let row: u32 = 0
+    for s in 0..r.solids.len() {
+        let solid = r.solids[s]
+        for face in 0..6 {
+            if (solid.paint >> face.to_u32()) & 1 == 0 {
+                r.patch_of.push(4294967295)
+                continue
+            }
+            let (u0, v0) = face_uv(face.to_u32(), solid.lo)
+            let (u1, v1) = face_uv(face.to_u32(), solid.hi)
+            let w = std.num.min(std.f32.ceil((u1 - u0) * TEXELS).to_u32() + 2, ATLAS_SIZE)
+            let h = std.f32.ceil((v1 - v0) * TEXELS).to_u32() + 2
+            if x + w > ATLAS_SIZE {
+                x = 0
+                y += row
+                row = 0
+            }
+            if y + h > ATLAS_SIZE {
+                r.patch_of.push(4294967295)
+                continue
+            }
+            let cells_w = ((u1 - u0) / CELL).to_u64() + 1
+            let cells_h = ((v1 - v0) / CELL).to_u64() + 1
+            r.patch_of.push(r.patches.len().to_u32())
+            r.patches.push(Patch { solid: s.to_u32(), face: face.to_u32(), x, y, w, h, cells_w, cells_h, start: r.cover.len() })
+            for _i in 0..cells_w * cells_h { r.cover.push(0) }
+            x += w
+            row = std.num.max(row, h)
+        }
+    }
+}
+
+pub fn Room.near(r: Room, low: V3, high: V3) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..r.solids.len() {
+        let s = r.solids[i]
+        if s.lo.x > high.x || s.hi.x < low.x || s.lo.y > high.y || s.hi.y < low.y || s.lo.z > high.z || s.hi.z < low.z { continue }
+        out.push(i.to_u32())
+    }
+    out
+}
+
+/// Atlas position of a point on a face: (found, x, y).
+pub fn Room.atlas(r: Room, solid: u32, face: u32, p: V3) -> (bool, f32, f32) {
+    if face > 5 { return (false, 0.0, 0.0) }
+    let index = r.patch_of[solid.to_u64() * 6 + face.to_u64()]
+    if index == 4294967295 { return (false, 0.0, 0.0) }
+    let patch = r.patches[index.to_u64()]
+    let (u, v) = face_uv(face, p)
+    let (u0, v0) = face_uv(face, r.solids[solid.to_u64()].lo)
+    (true, patch.x.to_f32() + 1.0 + (u - u0) * TEXELS, patch.y.to_f32() + 1.0 + (v - v0) * TEXELS)
+}
+
+fn Room.cell(r: Room, solid: u32, face: u32, u: f32, v: f32) -> (bool, u64) {
+    if face > 5 { return (false, 0) }
+    let index = r.patch_of[solid.to_u64() * 6 + face.to_u64()]
+    if index == 4294967295 { return (false, 0) }
+    let patch = r.patches[index.to_u64()]
+    let (u0, v0) = face_uv(face, r.solids[solid.to_u64()].lo)
+    let cu = std.f32.floor((u - u0) / CELL)
+    let cv = std.f32.floor((v - v0) / CELL)
+    if cu < 0.0 || cv < 0.0 || cu.to_u64() >= patch.cells_w || cv.to_u64() >= patch.cells_h { return (false, 0) }
+    (true, patch.start + cv.to_u64() * patch.cells_w + cu.to_u64())
+}
+
+/// Marks the coverage around a point of a face.
+pub fn Room.cover_disc(mut r: Room, solid: u32, face: u32, p: V3, radius: f32) {
+    let (u, v) = face_uv(face, p)
+    let reach = (radius / CELL).to_u64() + 1
+    for j in 0..reach * 2 + 1 {
+        for i in 0..reach * 2 + 1 {
+            let cu = u + (i.to_f32() - reach.to_f32()) * CELL
+            let cv = v + (j.to_f32() - reach.to_f32()) * CELL
+            if (cu - u) * (cu - u) + (cv - v) * (cv - v) > radius * radius + 0.02 { continue }
+            let (found, at) = r.cell(solid, face, cu, cv)
+            if !found { continue }
+            if r.cover[at] == 0 { r.painted_cells += 1 }
+            r.cover[at] = 1
+        }
+    }
+}
+
+pub fn Room.painted(r: Room, solid: u32, face: u32, p: V3) -> bool {
+    let (u, v) = face_uv(face, p)
+    let (found, at) = r.cell(solid, face, u, v)
+    found && r.cover[at] != 0
+}
+
+pub fn Room.clear_paint(mut r: Room) {
+    for i in 0..r.cover.len() { r.cover[i] = 0 }
+    r.painted_cells = 0
+}

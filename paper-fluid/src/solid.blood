@@ -1,0 +1,220 @@
+/// Signed distances of obstacles and toys, and the open fractions of the grid faces (Batty et al. 2007).
+namespace fluid
+
+const FAR: f32 = 10.0
+
+@inline fn box_sdf(p: V3, half: V3) -> f32 {
+    let dx = std.f32.abs(p.x) - half.x
+    let dy = std.f32.abs(p.y) - half.y
+    let dz = std.f32.abs(p.z) - half.z
+    let outside = v3(std.f32.max(dx, 0.0), std.f32.max(dy, 0.0), std.f32.max(dz, 0.0)).length()
+    outside + std.f32.min(std.f32.max(dx, std.f32.max(dy, dz)), 0.0)
+}
+
+fn cylinder_sdf(p: V3, radius: f32, half: f32) -> f32 {
+    let r = std.f32.sqrt(p.x * p.x + p.z * p.z) - radius
+    let h = std.f32.abs(p.y) - half
+    let ox = std.f32.max(r, 0.0)
+    let oy = std.f32.max(h, 0.0)
+    std.f32.min(std.f32.max(r, h), 0.0) + std.f32.sqrt(ox * ox + oy * oy)
+}
+
+/// The tug hull in its own frame: +x is the bow, the origin is the centre of mass.
+fn hull_sdf(p: V3) -> f32 {
+    let y = p.y - BOAT_HULL_Y
+    // The sides close toward the bow and tuck in toward the keel.
+    let bow = std.f32.max(p.x - 0.05, 0.0) / (BOAT_HALF_X - 0.05)
+    let width = BOAT_HALF_Z * (1.0 - 0.75 * bow * bow) * (1.0 + 2.0 * std.f32.min(y, 0.0))
+    let deck = y - BOAT_HALF_Y
+    let keel = 0.0 - BOAT_HALF_Y + 0.6 * std.f32.max(std.f32.abs(p.x) - 0.17, 0.0) - y
+    let side = std.f32.abs(p.z) - width
+    let end = std.f32.abs(p.x) - BOAT_HALF_X
+    std.f32.max(std.f32.max(side, end), std.f32.max(deck, keel))
+}
+
+pub fn body_sdf(kind: u32, p: V3) -> f32 {
+    match kind {
+        0 => std.f32.min(hull_sdf(p), box_sdf(p.sub(v3(-0.04, 0.095, 0.0)), v3(0.09, 0.055, 0.065))),
+        1 => {
+            let b = p.sub(v3(-0.01, -0.01, 0.0))
+            let body = v3(b.x / 1.3, b.y / 0.85, b.z).length() - 0.08
+            let head = p.sub(v3(0.06, 0.085, 0.0)).length() - 0.055
+            std.f32.min(body * 0.85, head)
+        }
+        2 => box_sdf(p, v3(CRATE_HALF, CRATE_HALF, CRATE_HALF)),
+        3 => p.length() - BALL_RADIUS,
+        _ => cylinder_sdf(p, BARREL_RADIUS, BARREL_HALF),
+    }
+}
+
+pub fn body_bound(kind: u32) -> f32 {
+    match kind {
+        0 => 0.33,
+        1 => 0.16,
+        2 => CRATE_HALF * 1.75,
+        3 => BALL_RADIUS,
+        _ => 0.14,
+    }
+}
+
+pub fn Obstacle.sdf(o: Obstacle, p: V3) -> f32 {
+    let l = p.sub(o.center)
+    if o.radius > 0.0 { cylinder_sdf(l, o.radius, o.half.y) } else { box_sdf(l, o.half) }
+}
+
+pub fn static_distance(obstacles: [Obstacle], p: V3) -> f32 {
+    let best = FAR
+    for i in 0..obstacles.len() { best = std.f32.min(best, obstacles[i].sdf(p)) }
+    best
+}
+
+pub fn build_static(mut s: Sim) {
+    for k in 0..=NZ {
+        for j in 0..=NY {
+            for i in 0..=NX {
+                let p = v3(i.to_f32() * DX, j.to_f32() * DX, k.to_f32() * DX)
+                s.static_sdf[i + SY * j + SZ * k] = static_distance(s.obstacles.view_of(), p)
+            }
+        }
+    }
+}
+
+/// Range of grid nodes that a sphere can touch.
+@derive(Copy)
+struct Span { lo: u64, hi: u64 }
+
+fn span(center: f32, reach: f32, count: u64) -> Span {
+    Span {
+        lo: std.num.min(std.f32.max((center - reach) / DX, 0.0).to_u64(), count),
+        hi: std.num.min(std.f32.max((center + reach) / DX + 1.0, 0.0).to_u64(), count),
+    }
+}
+
+/// Node distances of this step: the static ones, then each body stamped over them.
+pub fn stamp_bodies(mut s: Sim) {
+    for i in 0..NODES {
+        s.sdf[i] = s.static_sdf[i]
+        s.owner[i] = 0
+    }
+    for b in 0..s.bodies.len() {
+        let body = s.bodies[b]
+        let reach = body_bound(body.kind) + DX
+        let xs = span(body.pos.x, reach, NX)
+        let ys = span(body.pos.y, reach, NY)
+        let zs = span(body.pos.z, reach, NZ)
+        for k in zs.lo..=zs.hi {
+            for j in ys.lo..=ys.hi {
+                for i in xs.lo..=xs.hi {
+                    let at = i + SY * j + SZ * k
+                    let p = v3(i.to_f32() * DX, j.to_f32() * DX, k.to_f32() * DX)
+                    let d = body_sdf(body.kind, body.q.inverse_rotate(p.sub(body.pos)))
+                    if d < s.sdf[at] {
+                        s.sdf[at] = d
+                        s.owner[at] = b.to_u32() + 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Share of a square or cube that lies outside the solid, from the distances at its corners.
+@inline fn open4(a: f32, b: f32, c: f32, d: f32) -> f32 {
+    if a > 0.0 && b > 0.0 && c > 0.0 && d > 0.0 { return 1.0 }
+    if a <= 0.0 && b <= 0.0 && c <= 0.0 && d <= 0.0 { return 0.0 }
+    let out = std.f32.max(a, 0.0) + std.f32.max(b, 0.0) + std.f32.max(c, 0.0) + std.f32.max(d, 0.0)
+    let all = std.f32.abs(a) + std.f32.abs(b) + std.f32.abs(c) + std.f32.abs(d)
+    let share = out / all
+    if share < 0.05 { 0.0 } else if share > 0.95 { 1.0 } else { share }
+}
+
+/// Domain boundaries are closed; obstacles and bodies close faces in part.
+pub fn open_fractions(mut s: Sim) {
+    for k in 0..NZ {
+        for j in 0..NY {
+            for i in 0..NX {
+                let c = i + SY * j + SZ * k
+                let a = s.sdf[c]
+                let bx = s.sdf[c + SY]
+                let cx = s.sdf[c + SZ]
+                let dx = s.sdf[c + SY + SZ]
+                s.au[c] = if i == 0 { 0.0 } else { open4(a, bx, cx, dx) }
+                s.av[c] = if j == 0 { 0.0 } else { open4(a, s.sdf[c + 1], cx, s.sdf[c + 1 + SZ]) }
+                s.aw[c] = if k == 0 { 0.0 } else { open4(a, s.sdf[c + 1], bx, s.sdf[c + 1 + SY]) }
+            }
+        }
+    }
+}
+
+/// Velocity of the solid at a point: zero for obstacles, the rigid motion for a body.
+pub fn solid_velocity(s: Sim, owner: u32, p: V3) -> V3 {
+    if owner == 0 { return v3(0.0, 0.0, 0.0) }
+    let b = s.bodies[(owner - 1).to_u64()]
+    b.vel.add(b.omega.cross(p.sub(b.pos)))
+}
+
+/// Builds, for each body, the coefficients that tie its six degrees of freedom to nearby cells.
+pub fn build_couples(mut s: Sim) {
+    s.couples.clear()
+    s.couple_start.clear()
+    for b in 0..s.bodies.len() {
+        s.couple_start.push(s.couples.len())
+        let body = s.bodies[b]
+        let reach = body_bound(body.kind) + DX
+        let xs = span(body.pos.x, reach, NX - 1)
+        let ys = span(body.pos.y, reach, NY - 1)
+        let zs = span(body.pos.z, reach, NZ - 1)
+        let tag = b.to_u32() + 1
+        for k in zs.lo..=zs.hi {
+            for j in ys.lo..=ys.hi {
+                for i in xs.lo..=xs.hi {
+                    let c = i + SY * j + SZ * k
+                    if s.liquid[c] == 0 { continue }
+                    let j6: [f32; 6] = [0.0; 6]
+                    let any = false
+                    for face in 0..6 {
+                        let axis = face / 2
+                        let high = (face & 1) == 1
+                        let stride = if axis == 0 { 1 } else if axis == 1 { SY } else { SZ }
+                        let f = if high { c + stride } else { c }
+                        // Tank walls are closed too, but they belong to no toy.
+                        let along = if axis == 0 { i } else if axis == 1 { j } else { k }
+                        let limit = if axis == 0 { NX } else if axis == 1 { NY } else { NZ }
+                        if (!high && along == 0) || (high && along + 1 == limit) { continue }
+                        let open = if axis == 0 { s.au[f] } else if axis == 1 { s.av[f] } else { s.aw[f] }
+                        if open >= 1.0 || !owns(s, f, axis.to_u32(), tag) { continue }
+                        let sign: f32 = if high { 1.0 } else { -1.0 }
+                        let normal = v3(
+                            if axis == 0 { sign } else { 0.0 },
+                            if axis == 1 { sign } else { 0.0 },
+                            if axis == 2 { sign } else { 0.0 },
+                        )
+                        let at = v3(i.to_f32() + 0.5, j.to_f32() + 0.5, k.to_f32() + 0.5).scale(DX).add(normal.scale(DX * 0.5))
+                        let weight = 1.0 - open
+                        let torque = at.sub(body.pos).cross(normal).scale(weight)
+                        j6[0] += normal.x * weight
+                        j6[1] += normal.y * weight
+                        j6[2] += normal.z * weight
+                        j6[3] += torque.x
+                        j6[4] += torque.y
+                        j6[5] += torque.z
+                        any = true
+                    }
+                    if any { s.couples.push(Couple { cell: c.to_u32(), body: b.to_u32(), j: j6 }) }
+                }
+            }
+        }
+    }
+    s.couple_start.push(s.couples.len())
+}
+
+/// Whether the closed part of a face belongs to this body.
+fn owns(s: Sim, f: u64, axis: u32, tag: u32) -> bool {
+    let s1 = if axis == 0 { SY } else { 1 }
+    let s2 = if axis == 2 { SY } else { SZ }
+    let best = f
+    for corner in [f + s1, f + s2, f + s1 + s2] {
+        if s.sdf[corner] < s.sdf[best] { best = corner }
+    }
+    s.owner[best] == tag
+}

@@ -1,0 +1,351 @@
+/// What one frame draws: particles, meshes, dust, camera matrices and the numbers of the panel.
+namespace grains
+
+pub const UNIFORMS: u64 = 80
+pub const PART_FLOATS: u64 = 9
+pub const DRAW_FLOATS: u64 = 16
+pub const DRAWS: u64 = 96
+pub const PUFF_FLOATS: u64 = 5
+pub const PUFFS: u64 = 220
+pub const HUD_FLOATS: u64 = 36
+
+fn color_of(w: World, i: u64) -> V3 {
+    let h = hash32(i.to_u32() * 7 + 3)
+    let shade = 0.88 + (h % 1000).to_f32() * 0.00024
+    let kind = w.kind[i]
+    if kind == SAND {
+        let warm = ((h >> 10) % 100).to_f32() * 0.01
+        v3(0.89 + warm * 0.06, 0.66 + warm * 0.07, 0.35 + warm * 0.08).scale(if (h >> 20) % 29 == 0 { 0.74 } else { 0.96 + (shade - 0.88) * 0.35 })
+    } else if kind == CANDY_BLUE {
+        v3(0.06, 0.42, 0.98)
+    } else if kind == CANDY_GREEN {
+        v3(0.12, 0.74, 0.22)
+    } else if kind == CANDY && w.holes.len() == 3 {
+        v3(0.95, 0.08, 0.14)
+    } else if kind == CANDY {
+        let palette: [V3; 5] = [v3(0.95, 0.13, 0.26), v3(0.10, 0.55, 0.95), v3(0.20, 0.75, 0.28), v3(0.62, 0.20, 0.85), v3(1.0, 0.42, 0.04)]
+        palette[((h >> 8) % 5).to_u64()]
+    } else if kind == POPCORN {
+        v3(1.0, 0.89, 0.62).scale(shade)
+    } else if kind == SOFT {
+        if w.body[i] % 2 == 1 { v3(0.05, 0.72, 0.68) } else { v3(1.0, 0.36, 0.42) }
+    } else if kind == BALL {
+        v3(1.0, 0.40, 0.05).scale(shade)
+    } else {
+        let row = w.rest[i]
+        let check = (((row.y + 10.0) * 2.2).to_u64() + ((row.z + 10.0) * 2.2).to_u64()) % 2
+        if check == 0 { v3(0.92, 0.94, 0.98) } else { v3(0.22, 0.45, 0.85) }
+    }
+}
+
+/// Occlusion from the grains above, kept by the grains at rest.
+pub fn World.shade(mut w: World) {
+    let above: Vec<f32> = Vec.filled(w.n, 0.0f32)
+    for c in 0..w.ca.len() {
+        let i = w.ca[c].to_u64()
+        let j = w.cb[c].to_u64()
+        let dy = (w.py[j] - w.py[i]) / (w.radius[i] + w.radius[j])
+        above[i] += if dy > 0.0 { 0.06 + dy * 0.22 } else { 0.03 }
+        above[j] += if dy < 0.0 { 0.06 - dy * 0.22 } else { 0.03 }
+    }
+    for i in 0..w.n {
+        if (w.flags[i] & (F_ASLEEP | F_DEAD)) != 0 { continue }
+        w.ao[i] += (minf(above[i], 0.72) - w.ao[i]) * 0.25
+    }
+}
+
+fn Game.parts(g: Game, mut out: [f32], alpha: f32) -> u64 {
+    let count: u64 = 0
+    let w = g.world
+    let line = g.water_line()
+    for i in 0..g.world.n {
+        if (g.world.flags[i] & F_DEAD) != 0 || (count + 1) * PART_FLOATS > out.len() { continue }
+        let o = count * PART_FLOATS
+        out[o] = g.world.ox[i] + (g.world.px[i] - g.world.ox[i]) * alpha
+        out[o + 1] = g.world.oy[i] + (g.world.py[i] - g.world.oy[i]) * alpha
+        out[o + 2] = g.world.oz[i] + (g.world.pz[i] - g.world.oz[i]) * alpha
+        out[o + 3] = g.world.radius[i]
+        let color = color_of(g.world, i)
+        // Wet near the water.
+        let wet = if g.stage != STAGE_LAB && g.world.kind[i] == SAND { clampf((line + WET_REACH - g.world.pz[i]) * 0.8, 0.0, 1.0) * clampf(1.4 - g.world.py[i] * 2.0, 0.0, 1.0) } else { 0.0 }
+        out[o + 4] = color.x * (1.0 - wet * 0.45)
+        out[o + 5] = color.y * (1.0 - wet * 0.5)
+        out[o + 6] = color.z * (1.0 - wet * 0.45)
+        let kind = g.world.kind[i]
+        let shape = if kind == CANDY_BLUE || kind == CANDY_GREEN { CANDY } else { kind }
+        out[o + 7] = shape.to_f32() + clampf(g.world.ao[i], 0.0, 0.9)
+        // Fixed for the life of the grain: it places the small grains drawn around it.
+        out[o + 8] = (hash32(i.to_u32()) % 65536).to_f32()
+        count += 1
+    }
+    count
+}
+
+fn put_draw(mut out: [f32], count: u64,mesh: u32, x: V3, y: V3, z: V3, at: V3, tint: V3) -> u64 {
+    if (count + 1) * DRAW_FLOATS > out.len() { return count }
+    let o = count * DRAW_FLOATS
+    out[o] = mesh.to_f32()
+    // Columns of the model matrix.
+    let m: [V3; 4] = [x, y, z, at]
+    for k in 0..4u64 {
+        out[o + 1 + k * 3] = m[k].x
+        out[o + 2 + k * 3] = m[k].y
+        out[o + 3 + k * 3] = m[k].z
+    }
+    out[o + 13] = tint.x
+    out[o + 14] = tint.y
+    out[o + 15] = tint.z
+    count + 1
+}
+
+const LINKS: u64 = 26
+const BELT_HALF: f32 = 0.66
+const BELT_RADIUS: f32 = 0.215
+const BELT_LENGTH: f32 = BELT_HALF * 4.0 + BELT_RADIUS * 6.2831853
+
+@derive(Copy)
+struct Shoe {
+    y: f32
+    z: f32
+    ny: f32
+    nz: f32
+}
+
+/// The point at distance `s` of the belt loop; the top run moves forward.
+fn belt(s: f32) -> Shoe {
+    let turn = BELT_RADIUS * 3.14159265
+    let t = s - std.f32.floor(s / BELT_LENGTH) * BELT_LENGTH
+    let middle: f32 = -0.12
+    let axle: f32 = 0.23
+    if t < BELT_HALF * 2.0 {
+        Shoe { y: axle + BELT_RADIUS, z: middle - BELT_HALF + t, ny: 1.0, nz: 0.0 }
+    } else if t < BELT_HALF * 2.0 + turn {
+        let a = (t - BELT_HALF * 2.0) / BELT_RADIUS
+        Shoe { y: axle + std.f32.cos(a) * BELT_RADIUS, z: middle + BELT_HALF + std.f32.sin(a) * BELT_RADIUS, ny: std.f32.cos(a), nz: std.f32.sin(a) }
+    } else if t < BELT_HALF * 4.0 + turn {
+        Shoe { y: axle - BELT_RADIUS, z: middle + BELT_HALF - (t - BELT_HALF * 2.0 - turn), ny: -1.0, nz: 0.0 }
+    } else {
+        let a = (t - BELT_HALF * 4.0 - turn) / BELT_RADIUS
+        Shoe { y: axle - std.f32.cos(a) * BELT_RADIUS, z: middle - BELT_HALF - std.f32.sin(a) * BELT_RADIUS, ny: 0.0 - std.f32.cos(a), nz: 0.0 - std.f32.sin(a) }
+    }
+}
+
+/// Stretches a unit bar from one point to another.
+fn put_bar(mut out: [f32], count: u64, mesh: u32, from: V3, to: V3, side: V3) -> u64 {
+    let along = to.sub(from)
+    let up = along.unit().cross(side).unit()
+    put_draw(mut out, count, mesh, side, up, along, from, v3(1.0, 1.0, 1.0))
+}
+
+fn Game.meshes(g: Game, mut out: [f32], d: Dozer) -> u64 {
+    if g.stage == STAGE_LAB { return 0 }
+    let white = v3(1.0, 1.0, 1.0)
+    let x = v3(1.0, 0.0, 0.0)
+    let y = v3(0.0, 1.0, 0.0)
+    let z = v3(0.0, 0.0, 1.0)
+    let c = std.f32.cos(d.yaw)
+    let s = std.f32.sin(d.yaw)
+    let dx = v3(c, 0.0, 0.0 - s)
+    let dz = v3(s, 0.0, c)
+    let bob = std.f32.sin(g.clock * 38.0) * 0.004 * (1.0 + absf(d.speed))
+    let count: u64 = 0
+    count = put_draw(mut out, count, MESH_HULL, dx, y, dz, d.place(v3(0.0, bob, 0.0)), white)
+    count = put_draw(mut out, count, MESH_BLADE, dx, y, dz, d.place(v3(0.0, d.blade_y(), 0.0)), white)
+    for side in [-1.0f32, 1.0] {
+        // Wheels turn with the distance, and the shoes of the belt run around them.
+        for k in 0..4u64 {
+            let end = k == 0 || k == 3
+            let r: f32 = if end { 0.2 } else { 0.13 }
+            let a = d.roll / r
+            let wy = v3(0.0, std.f32.cos(a) * r, 0.0).add(dz.scale(std.f32.sin(a) * r))
+            let wz = v3(0.0, 0.0 - std.f32.sin(a) * r, 0.0).add(dz.scale(std.f32.cos(a) * r))
+            let at = v3(side * 0.62, if end { 0.23 } else { 0.165 }, -0.78 + k.to_f32() * 0.44)
+            count = put_draw(mut out, count, MESH_WHEEL, dx.scale(0.21), wy, wz, d.place(at), white)
+        }
+        for k in 0..LINKS {
+            let s = belt(k.to_f32() * BELT_LENGTH / LINKS.to_f32() + d.roll)
+            let ny = y.scale(s.ny).add(dz.scale(s.nz))
+            let nz = y.scale(0.0 - s.nz).add(dz.scale(s.ny))
+            count = put_draw(mut out, count, MESH_LINK, dx, ny, nz, d.place(v3(side * 0.62, s.y, s.z)), white)
+        }
+        // Lift arms and hydraulic cylinders.
+        let lift = d.blade_y()
+        let arm_from = d.place(v3(side * 0.45, 0.5, 0.36))
+        let arm_to = d.place(v3(side * 0.45, lift - 0.02, 1.03))
+        count = put_bar(mut out, count, MESH_ARM, arm_from, arm_to, dx)
+        let ram_from = d.place(v3(side * 0.26, 0.74, 0.46))
+        let ram_to = d.place(v3(side * 0.26, lift + 0.16, 1.03))
+        count = put_bar(mut out, count, MESH_ROD, ram_from, ram_to, dx)
+    }
+    count = put_draw(mut out, count, MESH_SLAB, x, y, z, V3 {}, white)
+    if g.stage == STAGE_CASTLE {
+        // The mold goes up and away, and the castle unfolds under it.
+        let t = g.castle_rise
+        if t < 1.0 { count = put_draw(mut out, count, MESH_MOLD, x, y, z, v3(0.0, t * t * 7.0, 0.0), white) }
+        if t > 0.0 {
+            let k = minf(1.0, t * 1.8)
+            let grow = k * k * (3.0 - 2.0 * k)
+            count = put_draw(mut out, count, MESH_CASTLE, x, y.scale(0.2 + 0.8 * grow), z, v3(MOLD_X, 0.0, MOLD_Z), white)
+        }
+    } else if g.stage == STAGE_CANDY {
+        count = put_draw(mut out, count, MESH_FLAG, x, y, z, v3(-7.1, 0.0, -3.4), v3(0.9, 0.08, 0.08))
+        count = put_draw(mut out, count, MESH_FLAG, x, y, z, v3(7.3, 0.0, 1.0), v3(0.08, 0.3, 0.9))
+        count = put_draw(mut out, count, MESH_FLAG, x, y, z, v3(5.9, 0.0, -6.4), v3(0.08, 0.65, 0.18))
+    } else if g.stage == STAGE_TIDE {
+        for side in [-1.7f32, 1.7] {
+            count = put_draw(mut out, count, MESH_FLAG, x, y, z, v3(side, 0.0, -7.0), v3(0.1, 0.7, 0.2))
+            count = put_draw(mut out, count, MESH_FLAG, x, y, z, v3(side, 0.0, 3.5), v3(0.1, 0.7, 0.2))
+        }
+    }
+    count
+}
+
+fn set4(mut u: [f32], row: u64, x: f32, y: f32, z: f32, w: f32) {
+    u[row * 4] = x
+    u[row * 4 + 1] = y
+    u[row * 4 + 2] = z
+    u[row * 4 + 3] = w
+}
+
+fn Game.uniforms(g: Game, mut u: [f32], aspect: f32, eye: V3, target: V3, d: Dozer) {
+    let fw = target.sub(eye).unit()
+    let right = fw.cross(v3(0.0, 1.0, 0.0)).unit()
+    let up = right.cross(fw)
+    let fov: f32 = if aspect < 1.0 { 0.95 } else { 0.66 }
+    let fy = 1.0 / std.f32.tan(fov * 0.5)
+    let fx = fy / aspect
+    let near: f32 = 0.3
+    let far: f32 = 120.0
+    let a = (far + near) / (far - near)
+    let b = -2.0 * far * near / (far - near)
+    set4(mut u, 0, right.x * fx, up.x * fy, fw.x * a, fw.x)
+    set4(mut u, 1, right.y * fx, up.y * fy, fw.y * a, fw.y)
+    set4(mut u, 2, right.z * fx, up.z * fy, fw.z * a, fw.z)
+    set4(mut u, 3, 0.0 - right.dot(eye) * fx, 0.0 - up.dot(eye) * fy, 0.0 - fw.dot(eye) * a + b, 0.0 - fw.dot(eye))
+
+    // The sun: orthographic, over the ground around what the camera follows.
+    let sun = v3(-0.45, 0.78, 0.43).unit()
+    let side = v3(0.0, 1.0, 0.0).cross(sun).unit()
+    let top = sun.cross(side)
+    let span: f32 = if g.stage == STAGE_LAB { 4.5 } else { 11.0 }
+    let center = if g.stage == STAGE_LAB { target } else { v3(target.x * 0.7, 0.0, target.z * 0.7) }
+    let s = 1.0 / span
+    let depth: f32 = 1.0 / 30.0
+    set4(mut u, 4, side.x * s, top.x * s, 0.0 - sun.x * depth, 0.0)
+    set4(mut u, 5, side.y * s, top.y * s, 0.0 - sun.y * depth, 0.0)
+    set4(mut u, 6, side.z * s, top.z * s, 0.0 - sun.z * depth, 0.0)
+    set4(mut u, 7, 0.0 - side.dot(center) * s, 0.0 - top.dot(center) * s, sun.dot(center) * depth, 1.0)
+
+    set4(mut u, 8, eye.x, eye.y, eye.z, g.clock)
+    set4(mut u, 9, sun.x, sun.y, sun.z, aspect)
+    set4(mut u, 10, g.water_line(), g.stage.to_f32(), g.castle_rise, g.world.holes.len().to_f32())
+    for k in 0..2u64 {
+        if k < g.world.holes.len() {
+            let h = g.world.holes[k]
+            set4(mut u, 11 + k, h.x, h.z, h.r, k.to_f32())
+        } else {
+            set4(mut u, 11 + k, 0.0, 0.0, 0.0, 0.0)
+        }
+    }
+    let third = if g.world.holes.len() > 2 { g.world.holes[2] } else { Hole { x: 0.0, z: 0.0, r: 0.0 } }
+    set4(mut u, 20, third.x, third.z, third.r, 2.0)
+    set4(mut u, 13, g.horn_at.x, g.horn_at.z, g.horn_age * 9.0, maxf(0.0, 1.0 - g.horn_age * 2.6))
+    set4(mut u, 14, d.x, d.z, d.yaw, d.roll)
+    set4(mut u, 15, MOLD_X, MOLD_Z, MOLD_HALF, if g.stage == STAGE_CASTLE { 1.0 } else { 0.0 })
+    set4(mut u, 16, 1.5, -7.0, 3.5, if g.stage == STAGE_TIDE { 1.0 } else { 0.0 })
+    set4(mut u, 17, right.x, right.y, right.z, fy)
+    set4(mut u, 18, up.x, up.y, up.z, fx)
+    set4(mut u, 19, fw.x, fw.y, fw.z, span)
+}
+
+fn mix_dozer(a: Dozer, b: Dozer, t: f32) -> Dozer {
+    let d = b
+    d.x = a.x + (b.x - a.x) * t
+    d.z = a.z + (b.z - a.z) * t
+    d.yaw = a.yaw + (b.yaw - a.yaw) * t
+    d.lift = a.lift + (b.lift - a.lift) * t
+    d.roll = a.roll + (b.roll - a.roll) * t
+    d
+}
+
+/// Writes everything that the frame draws and the numbers that the page shows.
+pub fn Game.write(mut g: Game, input: [f32], mut u: [f32], mut parts: [f32], mut draws: [f32], mut puffs: [f32], mut tracks: [u8], mut hud: [f32], mut surface: [f32]) {
+    let alpha = clampf(g.accum / FRAME_STEP, 0.0, 1.0)
+    let d = mix_dozer(g.before, g.dozer, alpha)
+    let c = g.camera
+    let target = c.target
+    if g.stage != STAGE_LAB {
+        // The camera follows the machine where it is drawn.
+        if g.status != WON { target = target.add(d.place(CAMERA_AHEAD).sub(g.dozer.place(CAMERA_AHEAD))) }
+    }
+    let eye = c.eye.add(target.sub(c.target))
+    g.uniforms(mut u, maxf(input[I_ASPECT], 0.1), eye, target, d)
+    let count = g.parts(mut parts, alpha)
+    if g.stage != STAGE_LAB {
+        let solids = g.solids(d)
+        g.world.surface(solids.view_of(), mut surface)
+    }
+    let drawn = g.meshes(mut draws, d)
+    let dust = std.num.min(g.puffs.len(), puffs.len() / PUFF_FLOATS)
+    for i in 0..dust {
+        let p = g.puffs[i]
+        puffs[i * PUFF_FLOATS] = p.p.x
+        puffs[i * PUFF_FLOATS + 1] = p.p.y
+        puffs[i * PUFF_FLOATS + 2] = p.p.z
+        puffs[i * PUFF_FLOATS + 3] = p.size
+        puffs[i * PUFF_FLOATS + 4] = p.life
+    }
+    if g.tracks_dirty != 0 && tracks.len() >= g.tracks.len() {
+        for i in 0..g.tracks.len() { tracks[i] = g.tracks[i] }
+    }
+
+    // Loudness of the grains: how much they move.
+    let flow: f32 = 0.0
+    for i in 0..g.world.n {
+        if (g.world.flags[i] & (F_ASLEEP | F_DEAD)) != 0 { continue }
+        let v = g.world.vx[i] * g.world.vx[i] + g.world.vz[i] * g.world.vz[i]
+        flow += minf(v, 4.0) + minf(absf(g.world.vy[i]), 2.0) * 0.2
+    }
+    let goal: u32 = if g.stage == STAGE_CASTLE { CASTLE_GOAL } else if g.stage == STAGE_CANDY { CANDY_GOAL * 3 } else if g.stage == STAGE_TIDE { TIDE_LEFT } else { 0 }
+    hud[0] = g.stage.to_f32()
+    hud[1] = g.status.to_f32()
+    hud[2] = g.progress.to_f32()
+    hud[3] = goal.to_f32()
+    hud[4] = maxf(0.0, TIDE_SECONDS - g.time)
+    hud[5] = g.wrong.to_f32()
+    hud[6] = count.to_f32()
+    hud[7] = g.world.awake.to_f32()
+    hud[8] = count.to_f32()
+    hud[9] = drawn.to_f32()
+    hud[10] = dust.to_f32()
+    hud[11] = g.tracks_dirty.to_f32()
+    hud[12] = g.method.to_f32()
+    let report = g.watch.report
+    hud[13] = report.overlap
+    hud[14] = report.crossed.to_f32()
+    hud[15] = report.momentum
+    hud[16] = report.energy
+    hud[17] = g.lab_age
+    hud[18] = g.honked.to_f32()
+    hud[19] = g.splashes.to_f32()
+    hud[20] = g.dropped.to_f32()
+    hud[21] = g.finished.to_f32()
+    hud[22] = clampf(g.dozer.load / HEAVY_LOAD, 0.0, 1.0)
+    hud[23] = clampf(absf(g.dozer.speed) / DRIVE_SPEED + absf(g.dozer.turn) / TURN_RATE * 0.4, 0.0, 1.0)
+    hud[24] = flow
+    hud[25] = g.world.merges.to_f32()
+    hud[26] = g.world.n.to_f32()
+    hud[27] = g.dozer.lift
+    hud[28] = g.dozer.x
+    hud[29] = g.dozer.z
+    hud[30] = g.dozer.yaw
+    hud[31] = g.camera.yaw
+    if g.stage == STAGE_CANDY {
+        for color in 0..3u64 { hud[13 + color] = g.sorted[color].to_f32() }
+    }
+    hud[35] = g.horn_muted
+    hud[32] = report.broken.to_f32()
+    hud[33] = if g.world.lab_scene == LAB_FRACTURE { g.world.springs.len().to_f32() } else { 0.0 }
+    hud[34] = report.spike
+    g.tracks_dirty = 0
+}

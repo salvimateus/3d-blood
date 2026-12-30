@@ -1,0 +1,943 @@
+/// The body: particles of a viscoelastic fluid (Clavet, Beaudoin and Poulin 2005): double density relaxation,
+/// viscosity, springs with plastic rest lengths and adhesion. Lengths follow the particle spacing, so that the
+/// same number of particles makes a small or a large body.
+namespace slime
+
+pub const NEIGHBORS: u64 = 40
+pub const SPRINGS: u64 = 8
+const TABLE: u64 = 16384
+const NONE: u32 = 4294967295
+
+/// Spacing of particles to the interaction radius.
+const REACH: f32 = 2.15
+const REST: f32 = 3.6
+const STIFF: f32 = 0.045
+const STIFF_NEAR: f32 = 0.058
+const VISCOSITY: f32 = 0.028
+const SPRING: f32 = 0.012
+const YIELD: f32 = 0.04
+const PLASTIC: f32 = 0.3
+const BREAK: f32 = 2.2
+const ADHESION: f32 = 0.007
+const WEIGHT: f32 = 12.0
+const PULL_SPEED: f32 = 2.5
+const JUMP: f32 = 6.0
+
+/// What the player asks of the body.
+@derive(Copy)
+pub struct Drive {
+    move_x: f32 = 0.0
+    move_z: f32 = 0.0
+    jump: bool = false
+    squeeze: bool = false
+    dash: bool = false
+    /// Share of the full speed, below one for a heavy body.
+    speed: f32 = 1.0
+}
+
+/// A way through a wall: the gel funnels into it when the player pushes across.
+@derive(Copy)
+pub struct Opening {
+    at: V3
+    /// Direction across the wall.
+    axis: V3
+    /// Half size of the hole across the axis, sideways and in height.
+    wide: f32
+    high: f32
+    /// An open jar: at the middle of its rim, with its radius in wide.
+    pot: bool = false
+    /// A grate to drain through: at its middle, with its half sizes in wide and high (along z).
+    sink: bool = false
+}
+
+/// A strand of slime from a point, or from another particle, to a particle. It is only drawn:
+/// it thins as it stretches, sags and snaps.
+@derive(Copy)
+pub struct Thread {
+    foot: V3
+    particle: u32
+    /// The particle at the other end, or u32 max when it holds a fixed point.
+    from: u32 = 4294967295
+    age: f32
+    /// Length at which it snaps.
+    limit: f32 = 1.6
+}
+
+const THREADS: u64 = 110
+
+/// A solid ball that the particles cannot enter. `push` gathers the reaction of the body.
+@derive(Copy)
+pub struct Lump {
+    at: V3
+    r: f32
+    push: V3 = V3 {}
+    touching: u32 = 0
+}
+
+pub struct Goo {
+    n: u64
+    x: Vec<f32>
+    v: Vec<f32>
+    prev: Vec<f32>
+    /// Position of each particle in the body at birth: the veins and spots travel with it.
+    tone: Vec<f32>
+    /// Nearest surface of each particle: normal and distance.
+    cn: Vec<f32>
+    cd: Vec<f32>
+    /// Solid and face that each particle touches, as solid * 8 + face.
+    cs: Vec<u32>
+    /// Bar that each particle is next to (its number plus one), and the direction from the bar to it.
+    bar: Vec<u32>
+    side: Vec<f32>
+    /// Balls of goo that are drawn with the body but not simulated: the eye stalks.
+    beads: Vec<Lump>
+    spring: Vec<u32>
+    rest: Vec<f32>
+    near: Vec<u32>
+    nears: Vec<u32>
+    cell: Vec<u32>
+    start: Vec<u32>
+    order: Vec<u32>
+    parent: Vec<u32>
+    loose: Vec<f32>
+    /// Time left of each particle that belongs to a falling drip.
+    drip: Vec<f32>
+    drip_wait: f32 = 0.6
+    threads: Vec<Thread>
+    lumps: Vec<Lump>
+    openings: Vec<Opening>
+    /// Particle spacing and interaction radius.
+    s: f32 = 0.08
+    h: f32 = 0.17
+    center: V3 = V3 {}
+    velocity: V3 = V3 {}
+    /// Root mean square distance of the main mass from its center.
+    spread: f32 = 0.5
+    main: u64 = 0
+    /// Share of the main mass that touches a surface, and their mean normal.
+    stuck: f32 = 0.0
+    up: V3 = V3 { y: 1.0 }
+    /// Share of the body on walls or ceilings, with the middle and the normal of that patch.
+    grip: f32 = 0.0
+    anchor: V3 = V3 {}
+    out: V3 = V3 { y: -1.0 }
+    free_time: f32 = 0.0
+    heading: V3 = V3 { x: 1.0 }
+    /// Direction across the hole or gap that the body is being pushed through, or zero.
+    through: V3 = V3 {}
+    /// The mass is going down the drain: the game leads the particles, only gravity acts here.
+    draining: bool = false
+    gate: V3 = V3 {}
+    time: f32 = 0.0
+    steps: u32 = 0
+    resets: u32 = 0
+    low: V3 = V3 {}
+    high: V3 = V3 {}
+    /// The room: no particle leaves it.
+    floor: V3 = V3 { x: -100.0, y: 0.0, z: -100.0 }
+    roof: V3 = V3 { x: 100.0, y: 100.0, z: 100.0 }
+}
+
+@overflow(wrap)
+fn mix_bits(a: u32) -> u32 {
+    let x = a * 2654435761
+    (x ^ (x >> 15)) * 2246822519
+}
+
+pub fn noise01(seed: u32) -> f32 { (mix_bits(seed) >> 8).to_f32() / 16777216.0 }
+
+/// Spacing that gives `count` particles the volume of a ball of `radius`.
+pub fn spacing(radius: f32, count: u64) -> f32 { std.f32.pow(4.18879 * radius * radius * radius / count.to_f32(), 0.33333334) }
+
+pub fn Goo.new(count: u64, radius: f32, at: V3) -> Goo {
+    let g = Goo {
+        n: count, x: [], v: [], prev: [], tone: [], cn: [], cd: [], spring: [], rest: [], near: [], nears: [], cell: [], start: [], order: [], parent: [], loose: [], drip: [],
+        lumps: [], openings: [], threads: [], cs: [], beads: [], bar: [], side: []
+    }
+    for _i in 0..count * 3 {
+        g.x.push(0.0)
+        g.v.push(0.0)
+        g.prev.push(0.0)
+        g.tone.push(0.0)
+        g.cn.push(0.0)
+    }
+    for _i in 0..count * SPRINGS {
+        g.spring.push(NONE)
+        g.rest.push(1.0)
+    }
+    for _i in 0..count * NEIGHBORS { g.near.push(0) }
+    for _i in 0..count {
+        g.cd.push(9.0)
+        g.nears.push(0)
+        g.cell.push(0)
+        g.order.push(0)
+        g.parent.push(0)
+        g.loose.push(0.0)
+        g.drip.push(0.0)
+        g.cs.push(0)
+        g.bar.push(0)
+        for _k in 0..3 { g.side.push(0.0) }
+    }
+    for _i in 0..TABLE + 1 { g.start.push(0) }
+    g.place(radius, at)
+    g
+}
+
+/// Puts all particles in a relaxed ball.
+pub fn Goo.place(mut g: Goo, radius: f32, at: V3) {
+    g.s = spacing(radius, g.n)
+    g.h = g.s * REACH
+    // A cubic grid inside the ball, a little denser than needed, and jittered.
+    let step = g.s * 0.985
+    let reach = (radius * 1.3 / step).to_u64() + 1
+    let side = reach * 2 + 1
+    let i: u64 = 0
+    let grow: f32 = 1.0
+    while i < g.n {
+        i = 0
+        for k in 0..side * side * side {
+            if i >= g.n { break }
+            let p = v3((k % side).to_f32() - reach.to_f32(), (k / side % side).to_f32() - reach.to_f32(), (k / side / side).to_f32() - reach.to_f32()).scale(step)
+            if p.length() > radius * grow { continue }
+            let jitter = v3(noise01(i.to_u32() * 3) - 0.5, noise01(i.to_u32() * 3 + 1) - 0.5, noise01(i.to_u32() * 3 + 2) - 0.5).scale(g.s * 0.2)
+            store3(mut g.x, i, at.add(p).add(jitter))
+            store3(mut g.v, i, V3 {})
+            store3(mut g.tone, i, p.scale(1.0 / radius))
+            g.loose[i] = 0.0
+            g.drip[i] = 0.0
+            g.cd[i] = 9.0
+            i += 1
+        }
+        grow *= 1.04
+    }
+    for k in 0..g.spring.len() { g.spring[k] = NONE }
+    g.threads.clear()
+    g.center = at
+    g.velocity = V3 {}
+    g.spread = radius * 0.75
+    g.stuck = 0.0
+    g.up = v3(0.0, 1.0, 0.0)
+    g.free_time = 0.0
+    g.neighbors()
+}
+
+/// Changes the spacing a little: the body swells or shrinks around its center.
+pub fn Goo.resize(mut g: Goo, radius: f32) {
+    let want = spacing(radius, g.n)
+    g.s = want
+    g.h = want * REACH
+}
+
+@overflow(wrap)
+fn bucket(x: i64, y: i64, z: i64) -> u64 {
+    ((x.to_u64() * 73856093) ^ (y.to_u64() * 19349663) ^ (z.to_u64() * 83492791)) & (TABLE - 1)
+}
+
+/// Rebuilds the neighbor lists with a counting sort over a hashed grid.
+fn Goo.neighbors(mut g: Goo) {
+    let inverse = 1.0 / g.h
+    for i in 0..TABLE + 1 { g.start[i] = 0 }
+    for i in 0..g.n {
+        let p = load3(g.x, i)
+        let c = bucket(std.f32.floor(p.x * inverse).to_i64(), std.f32.floor(p.y * inverse).to_i64(), std.f32.floor(p.z * inverse).to_i64())
+        g.cell[i] = c.to_u32()
+        g.start[c] += 1
+    }
+    let total: u32 = 0
+    for c in 0..TABLE {
+        total += g.start[c]
+        g.start[c] = total
+    }
+    g.start[TABLE] = total
+    for i in 0..g.n {
+        let c = g.cell[i].to_u64()
+        g.start[c] -= 1
+        g.order[g.start[c].to_u64()] = i.to_u32()
+    }
+    for i in 0..g.n { g.nears[i] = 0 }
+    let h2 = g.h * g.h
+    for a in 0..g.n {
+        let i = g.order[a].to_u64()
+        let p = load3(g.x, i)
+        // Only the cells on the side of the particle that is near a border can hold a neighbor.
+        let lx = std.f32.floor(p.x * inverse - 0.5).to_i64()
+        let ly = std.f32.floor(p.y * inverse - 0.5).to_i64()
+        let lz = std.f32.floor(p.z * inverse - 0.5).to_i64()
+        let count = g.nears[i].to_u64()
+        for corner in 0..27 {
+            if count >= NEIGHBORS { break }
+            let cx = std.f32.floor(p.x * inverse).to_i64() + (corner % 3).to_i64() - 1
+            let cy = std.f32.floor(p.y * inverse).to_i64() + (corner / 3 % 3).to_i64() - 1
+            let cz = std.f32.floor(p.z * inverse).to_i64() + (corner / 9).to_i64() - 1
+            let c = bucket(cx, cy, cz)
+            for k in g.start[c].to_u64()..g.start[c + 1].to_u64() {
+                let j = g.order[k].to_u64()
+                if j <= i { continue }
+                let d = load3(g.x, j).sub(p)
+                if d.dot(d) >= h2 { continue }
+                let other = g.nears[j].to_u64()
+                if count >= NEIGHBORS || other >= NEIGHBORS { continue }
+                g.near[i * NEIGHBORS + count] = j.to_u32()
+                g.near[j * NEIGHBORS + other] = i.to_u32()
+                g.nears[j] += 1
+                count += 1
+            }
+        }
+        let _ = lx + ly + lz
+        g.nears[i] = count.to_u32()
+    }
+}
+
+fn find(mut parent: Vec<u32>, i: u64) -> u64 {
+    let at = i
+    while parent[at].to_u64() != at {
+        parent[at] = parent[parent[at].to_u64()]
+        at = parent[at].to_u64()
+    }
+    at
+}
+
+/// Splits the particles into connected pieces. The largest one is the body; the others crawl back to it.
+fn Goo.pieces(mut g: Goo) {
+    for i in 0..g.n { g.parent[i] = i.to_u32() }
+    let close = g.h * g.h * 0.7
+    for i in 0..g.n {
+        let p = load3(g.x, i)
+        for k in 0..g.nears[i].to_u64() {
+            let j = g.near[i * NEIGHBORS + k].to_u64()
+            if j <= i { continue }
+            let d = load3(g.x, j).sub(p)
+            if d.dot(d) > close { continue }
+            let a = find(mut g.parent, i)
+            let b = find(mut g.parent, j)
+            if a != b { g.parent[b] = a.to_u32() }
+        }
+    }
+    let size: Vec<u32> = Vec.filled<u32>(g.n, 0)
+    let best: u64 = 0
+    for i in 0..g.n {
+        let root = find(mut g.parent, i)
+        g.parent[i] = root.to_u32()
+        size[root] += 1
+        if size[root] > size[best] { best = root }
+    }
+    // Keep the old body when two halves are alike, so that control does not jump between them.
+    let former = find(mut g.parent, g.main)
+    if size[former] * 4 > size[best] * 3 { best = former }
+    for i in 0..g.n {
+        if g.parent[i].to_u64() == best {
+            g.main = i
+            break
+        }
+    }
+}
+
+/// Center, velocity, extent and grip of the body.
+fn Goo.measure(mut g: Goo) {
+    let root = g.parent[g.main]
+    let sum = V3 {}
+    let speed = V3 {}
+    let normal = V3 {}
+    let count: f32 = 0.0
+    let touching: f32 = 0.0
+    let side: f32 = 0.0
+    let side_normal = V3 {}
+    let side_point = V3 {}
+    let low = v3(1000.0, 1000.0, 1000.0)
+    let high = v3(-1000.0, -1000.0, -1000.0)
+    for i in 0..g.n {
+        let p = load3(g.x, i)
+        if p.y < -0.5 { continue }
+        low = low.min(p)
+        high = high.max(p)
+        if g.parent[i] != root { continue }
+        sum = sum.add(p)
+        speed = speed.add(load3(g.v, i))
+        count += 1.0
+        if g.cd[i] < g.s * 1.2 {
+            touching += 1.0
+            normal = normal.add(load3(g.cn, i))
+            if g.cn[i * 3 + 1] < 0.5 {
+                side += 1.0
+                side_normal = side_normal.add(load3(g.cn, i))
+                side_point = side_point.add(p)
+            }
+        }
+    }
+    if count < 1.0 { return }
+    g.low = low
+    g.high = high
+    g.center = sum.scale(1.0 / count)
+    g.velocity = speed.scale(1.0 / count)
+    g.stuck = touching / count
+    g.grip = side / count
+    if side > 0.0 && side_normal.length() > 0.5 {
+        g.anchor = side_point.scale(1.0 / side)
+        g.out = side_normal.unit()
+    }
+    if normal.length() > 1.0 { g.up = normal.unit() }
+    let square: f32 = 0.0
+    for i in 0..g.n {
+        if g.parent[i] != root { continue }
+        let d = load3(g.x, i).sub(g.center)
+        square += d.dot(d)
+    }
+    g.spread = std.f32.sqrt(square / count)
+}
+
+/// The wish on a surface with normal `n`: along the floor, up a wall when pushing into it, level under a ceiling.
+pub fn on_surface(wish: V3, n: V3) -> V3 {
+    let into = 0.0 - wish.dot(n)
+    let along = wish.sub(n.scale(wish.dot(n)))
+    if n.y > 0.7 || n.y < -0.7 || into <= 0.0 { return along }
+    let up = v3(0.0, 1.0, 0.0).sub(n.scale(n.y)).unit()
+    let size = wish.length()
+    // Pushing mostly into it climbs, without sliding around a round side.
+    if into > size * 0.55 { return up.scale(size).add(along.scale(0.2)) }
+    along.add(up.scale(into))
+}
+
+/// Gravity, grip and the pull of the player.
+fn Goo.forces(mut g: Goo, drive: Drive, h: f32) {
+    if g.draining {
+        for i in 0..g.n { g.v[i * 3 + 1] -= WEIGHT * h }
+        return
+    }
+    let wish = v3(drive.move_x, 0.0, drive.move_z)
+    let amount = std.f32.min(1.0, wish.length())
+    if amount > 0.1 { g.heading = wish.unit() }
+    let root = g.parent[g.main]
+    let inverse = 1.0 / std.f32.max(g.spread, g.s * 3.0)
+    let cling = g.s * 3.6
+    if drive.jump && g.free_time <= 0.0 && g.stuck > 0.02 {
+        g.free_time = 0.32
+        let away = g.up.scale(if g.up.y < -0.5 { 2.0 } else { JUMP }).add(wish.scale(2.2)).add(v3(0.0, if g.up.y < 0.5 && g.up.y > -0.5 { 3.0 } else { 0.0 }, 0.0))
+        for i in 0..g.n {
+            if g.parent[i] != root { continue }
+            // The part that holds the surface lags behind and draws strings.
+            let hold: f32 = if g.cd[i] < g.s { 0.45 } else { 1.0 }
+            if g.cd[i] < g.s && noise01(i.to_u32() + g.steps) < 0.04 {
+                let at = load3(g.x, i)
+                g.spin_thread(at.sub(load3(g.cn, i).scale(g.s * 0.5)), i)
+            }
+            let faster = load3(g.v, i).add(away.scale(hold))
+            store3(mut g.v, i, faster)
+        }
+    }
+    g.free_time -= h
+    let wave = g.time * 8.0
+    for i in 0..g.n {
+        let p = load3(g.x, i)
+        let v = load3(g.v, i)
+        let own = g.parent[i] == root
+        let d = g.cd[i]
+        let n = load3(g.cn, i)
+        let held = d < cling && g.free_time <= 0.0
+        let inside_pot = g.potted(p)
+        let pull: f32 = WEIGHT
+        if held && n.y < 0.6 && !inside_pot {
+            // Glued to a wall or a ceiling: most of the weight rests on the surface.
+            let t = clampf(d / cling, 0.0, 1.0)
+            pull *= 0.05 + 0.75 * t * t
+            v = v.sub(n.scale(7.0 * h))
+        }
+        // A part that holds a wall or a ceiling carries the body with it. A few particles at a time hang and drip.
+        g.drip[i] -= h
+        if g.drip[i] > 0.0 { pull = WEIGHT * 2.6 }
+        if own && !inside_pot && g.grip > 0.035 && g.free_time <= 0.0 && g.drip[i] <= 0.0 {
+            let off = p.sub(g.anchor).dot(g.out)
+            if off < g.spread * 1.7 {
+                pull = std.f32.min(pull, WEIGHT * 0.06)
+                v = v.sub(g.out.scale(clampf(off - g.spread * 0.35, 0.0, 0.6) * 16.0 * h))
+            }
+        }
+        v.y -= pull * h
+        if own {
+            let rel = p.sub(g.center)
+            let front = clampf(rel.dot(g.heading) * inverse * 0.55, -0.5, 1.0)
+            if amount > 0.1 {
+                if held {
+                    // The front pulls and the rest follows; a wave runs along the foot.
+                    let ripple = 1.0 + 0.45 * std.f32.sin(rel.dot(g.heading) * inverse * 5.0 - wave)
+                    let target = on_surface(wish, n).scale(PULL_SPEED * drive.speed * ripple * (if drive.squeeze { 0.8 } else { 1.0 }))
+                    let have = v.sub(n.scale(v.dot(n)))
+                    let lead = clampf(2.2 - rel.dot(g.heading) / (g.s * std.f32.pow(g.n.to_f32() * 0.2387, 0.3333333)), 0.0, 1.0)
+                    let grip = std.f32.min(1.0, (2.6 + 34.0 * std.f32.max(0.0, front) * lead) * h)
+                    v = v.add(target.sub(have).scale(grip))
+                } else {
+                    let grip = std.f32.min(1.0, (1.4 + 12.0 * std.f32.max(0.0, front)) * h)
+                    v.x += (wish.x * PULL_SPEED - v.x) * grip
+                    v.z += (wish.z * PULL_SPEED - v.z) * grip
+                }
+            }
+            if amount < 0.1 && held {
+                v.x -= g.velocity.x * 4.0 * h
+                v.z -= g.velocity.z * 4.0 * h
+            }
+            // The head rises to look around.
+            if held && n.y > 0.7 && !drive.squeeze && front > 0.55 {
+                let sway = 0.6 + 0.4 * std.f32.sin(g.time * 1.3)
+                v.y += (front - 0.55) * (if amount > 0.1 { 14.0 } else { 22.0 * sway }) * h
+            }
+            if drive.squeeze && held && n.y > 0.7 { v.y -= 16.0 * h }
+            // A slow breath.
+            let out = rel.scale(inverse)
+            v = v.add(out.scale(std.f32.sin(g.time * 1.9) * 0.55 * h))
+            // The body stays one mass: a long, low shape with a wide foot, and only what leaves it is drawn in.
+            let size = g.s * std.f32.pow(g.n.to_f32() * 0.2387, 0.3333333)
+            let along = rel.dot(g.heading)
+            let across = v3(rel.x - g.heading.x * along, 0.0, rel.z - g.heading.z * along)
+            let wide = across.length()
+            let out_long = along / (size * 1.55)
+            let out_wide = wide / (size * 1.05)
+            let out_high = rel.y / (size * 0.9)
+            let beyond = std.f32.sqrt(out_long * out_long + out_wide * out_wide + out_high * out_high)
+            if g.drip[i] <= 0.0 && beyond > 1.0 && g.through.dot(g.through) < 0.5 { v = v.sub(rel.scale((beyond - 1.0) / beyond * 34.0 * h)) }
+            if held && n.y > 0.7 {
+                // The profile of a slug: a thick head, a flat tail to a point, and a wave that runs along the back.
+                let a = along / size
+                let swell = if amount > 0.1 { 1.0 + 0.32 * std.f32.sin(a * 4.5 - wave) } else { 1.0 }
+                let cap = size * (0.16 + 0.55 * clampf((a + 1.2) * 0.55, 0.0, 1.0)) * swell
+                let height = p.y - g.low.y
+                if height > cap { v.y -= std.f32.min(height - cap, 0.5) * 55.0 * h }
+                if height > size * 0.2 && height < cap * 0.8 && a > 0.2 && amount > 0.1 { v.y += 9.0 * h }
+                let half = size * (0.3 + 0.62 * clampf((a + 1.4) * 0.5, 0.0, 1.0))
+                if wide > half { v = v.sub(across.scale((wide - half) / wide * 26.0 * h)) }
+                // The foot spreads wider than the back.
+                if d < g.s && wide > 0.001 && wide < half { v = v.add(across.scale(1.8 * h / wide)) }
+            }
+        } else {
+            // A loose piece crawls back; the longer it is away, the stronger the leash.
+            g.loose[i] += h
+            if p.sub(g.gate).dot(g.through) > 0.05 { g.loose[i] = 0.0 }
+            let back = if p.sub(g.gate).dot(g.through) > 0.05 { g.through } else { g.center.sub(p) }
+            let gap = back.length()
+            if gap > 0.001 {
+                let dir = back.scale(1.0 / gap)
+                let strong = std.f32.min(14.0, 3.0 + g.loose[i] * 3.0)
+                let target = if held { on_surface(v3(dir.x, 0.0, dir.z), n).scale(2.2) } else { dir.scale(2.2) }
+                v = v.add(target.sub(v).scale(std.f32.min(1.0, strong * h * 0.6)))
+                if !held { v.y += std.f32.max(0.0, dir.y) * strong * 2.0 * h }
+                // Too long away: it is reeled in through the air.
+                if g.loose[i] > 4.0 { v = dir.scale(3.5) }
+            }
+        }
+        if own { g.loose[i] = 0.0 }
+        store3(mut g.v, i, v)
+    }
+    g.drips(h)
+    g.funnel(wish, amount, h)
+    if drive.dash && amount > 0.1 {
+        for i in 0..g.n {
+            if g.parent[i] != root { continue }
+            let faster = load3(g.v, i).add(g.heading.scale(3.5))
+            store3(mut g.v, i, faster)
+        }
+    }
+}
+
+/// Now and then a little of what hangs lets go and draws a long string.
+fn Goo.drips(mut g: Goo, h: f32) {
+    if g.grip < 0.035 { return }
+    g.drip_wait -= h
+    if g.drip_wait > 0.0 { return }
+    let seed = g.steps
+    g.drip_wait = 0.35 + noise01(seed) * 0.7
+    let root = g.parent[g.main]
+    // The lowest of a few random particles that are off the floor.
+    let best: u64 = 0
+    let lowest: f32 = 1000.0
+    for k in 0..60 {
+        let i = (noise01(seed * 61 + k.to_u32()) * (g.n.to_f32() - 1.0)).to_u64()
+        let y = g.x[i * 3 + 1]
+        if g.parent[i] == root && g.cd[i] > g.s && y > g.floor.y + 0.6 && y < lowest {
+            lowest = y
+            best = i
+        }
+    }
+    if lowest > 999.0 { return }
+    let at = load3(g.x, best)
+    let reach = g.s * 1.8
+    g.spin_thread(at.sub(g.out.scale(g.s * 2.0)), best)
+    for i in 0..g.n {
+        let d = load3(g.x, i).sub(at)
+        if d.dot(d) < reach * reach { g.drip[i] = 2.0 }
+    }
+}
+
+/// Inside a jar the gel does not cling: it pours to the bottom and takes its shape.
+fn Goo.potted(g: Goo, p: V3) -> bool {
+    for o in 0..g.openings.len() {
+        let pot = g.openings[o]
+        if !pot.pot || p.y > pot.at.y + 0.6 { continue }
+        let x = p.x - pot.at.x
+        let z = p.z - pot.at.z
+        if x * x + z * z < pot.wide * pot.wide * 0.9 { return true }
+    }
+    false
+}
+
+fn Goo.spin_thread(mut g: Goo, foot: V3, particle: u64) {
+    if g.threads.len() < THREADS { g.threads.push(Thread { foot, particle: particle.to_u32(), age: 0.0, limit: 1.1 + noise01(particle.to_u32() + g.steps) * 1.4 }) }
+}
+
+pub fn Goo.thread_start(g: Goo, t: Thread) -> V3 { if t.from == 4294967295 { t.foot } else { load3(g.x, t.from.to_u64()) } }
+
+/// Threads that are too long or too old break.
+fn Goo.age_threads(mut g: Goo, h: f32) {
+    let kept: Vec<Thread> = []
+    for i in 0..g.threads.len() {
+        let t = g.threads[i]
+        t.age += h
+        let length = load3(g.x, t.particle.to_u64()).sub(g.thread_start(t)).length()
+        if t.age < 3.5 && length < t.limit && (t.age < 0.5 || length > g.s * 1.5) { kept.push(t) }
+    }
+    g.threads = move kept
+}
+
+/// Over a floor grate the mass lets itself sag between the slats, in ropes.
+fn Goo.sag(mut g: Goo, grate: Opening, h: f32) {
+    let d = g.center.sub(grate.at)
+    if std.f32.abs(d.x) > grate.wide + 0.3 || std.f32.abs(d.z) > grate.high + 0.3 || d.y > 1.2 || d.y < -1.0 { return }
+    g.through = v3(0.0, -1.0, 0.0)
+    g.gate = grate.at
+    for i in 0..g.n {
+        let p = load3(g.x, i).sub(grate.at)
+        if std.f32.abs(p.x) > grate.wide || std.f32.abs(p.z) > grate.high || p.y > 1.2 || p.y < -0.2 { continue }
+        let v = load3(g.v, i)
+        v.y -= 20.0 * h
+        store3(mut g.v, i, v)
+    }
+}
+
+/// Climbs over the rim of a jar: into it when the player pushes straight at it, out of it when pushing on,
+/// and after the body has left, the tail that stayed behind climbs after it.
+fn Goo.pour(mut g: Goo, pot: Opening, wish: V3, h: f32) {
+    let from = v3(g.center.x - pot.at.x, 0.0, g.center.z - pot.at.z)
+    let away = from.length()
+    if away > pot.wide + 3.0 { return }
+    let still = wish.dot(wish) < 0.01
+    let way = if still { V3 {} } else { wish.unit() }
+    let inside = away < pot.wide * 0.8 && g.center.y < pot.at.y
+    let entering = !inside && !still && way.dot(from.unit()) <= -0.8 && from.sub(way.scale(from.dot(way))).length() <= pot.wide * 0.8
+    let pull = std.f32.min(1.0, 9.0 * h)
+    let after = from.unit()
+    for i in 0..g.n {
+        let p = load3(g.x, i)
+        let rel = v3(p.x - pot.at.x, 0.0, p.z - pot.at.z)
+        let rho = rel.length()
+        if rho > pot.wide + 3.0 { continue }
+        let out = if rho > 0.001 { rel.scale(1.0 / rho) } else { v3(1.0, 0.0, 0.0) }
+        let v = load3(g.v, i)
+        let target = v
+        let left_behind = !inside && !entering && rho < pot.wide * 0.98 && p.y < pot.at.y + 0.1
+        if left_behind || (inside && !still) {
+            let side = if left_behind { after } else { way }
+            if rho > pot.wide * 1.05 || p.y > pot.at.y + 0.1 {
+                target = v3(side.x * 2.2, v.y, side.z * 2.2)
+            } else {
+                // Up the wall on the side that it leaves by.
+                let lean = rel.dot(side) / pot.wide
+                target = if lean > 0.35 { v3(side.x * 0.6, 2.4, side.z * 0.6) } else { v3(side.x * 1.8, v.y, side.z * 1.8) }
+            }
+        } else if entering || (inside && rho > pot.wide * 1.02) {
+            if p.y < pot.at.y + 0.12 && rho > pot.wide - 0.12 {
+                if rho < pot.wide + 0.28 { target = v3(out.x * -0.8, 2.4, out.z * -0.8) } else { target = v3(out.x * -2.2, v.y, out.z * -2.2) }
+            } else if p.y >= pot.at.y - 0.05 {
+                target = if rho < pot.wide * 0.9 { v3(out.x * -0.9, -2.0, out.z * -0.9) } else { v3(out.x * -1.9, v.y, out.z * -1.9) }
+            } else {
+                continue
+            }
+        } else {
+            continue
+        }
+        store3(mut g.v, i, v.add(target.sub(v).scale(pull)))
+    }
+}
+
+/// Draws the gel into a hole or a slot that the player pushes toward.
+fn Goo.funnel(mut g: Goo, wish: V3, amount: f32, h: f32) {
+    g.through = V3 {}
+    for o in 0..g.openings.len() {
+        let grate = g.openings[o]
+        if grate.sink { g.sag(grate, h) }
+        // At rest, the tail of a jar still follows the rest, into it or out of it.
+        if grate.pot && amount < 0.1 { g.pour(grate, V3 {}, h) }
+    }
+    if amount < 0.1 { return }
+    for o in 0..g.openings.len() {
+        let gate = g.openings[o]
+        if gate.sink { continue }
+        if gate.pot {
+            g.pour(gate, wish, h)
+            continue
+        }
+        let side = wish.dot(gate.axis)
+        if std.f32.abs(side) < 0.35 * amount { continue }
+        let forward: f32 = if side > 0.0 { 1.0 } else { -1.0 }
+        let axis = gate.axis.scale(forward)
+        let across = v3(0.0 - axis.z, 0.0, axis.x)
+        if g.center.sub(gate.at).length() > 4.0 { continue }
+        g.through = axis
+        g.gate = gate.at
+        for i in 0..g.n {
+            let p = load3(g.x, i)
+            let rel = p.sub(gate.at)
+            let along = rel.dot(axis)
+            let sideways = rel.dot(across)
+            if along < -3.8 || along > 0.7 || std.f32.abs(sideways) > 2.2 || std.f32.abs(rel.y) > 1.6 { continue }
+            let goal = gate.at
+                .add(across.scale(clampf(sideways, 0.0 - gate.wide, gate.wide)))
+                .add(v3(0.0, clampf(rel.y, 0.0 - gate.high, gate.high), 0.0))
+                .add(axis.scale(if along > -0.3 { 0.6 } else { 0.0 }))
+            let toward = goal.sub(p)
+            let gap = toward.length()
+            if gap < 0.001 { continue }
+            let target = toward.scale(2.4 / gap)
+            let v = load3(g.v, i)
+            store3(mut g.v, i, v.add(target.sub(v).scale(std.f32.min(1.0, 10.0 * h))))
+        }
+    }
+}
+
+/// Two particles on opposite sides of one bar do not hold each other.
+@inline fn parted(bar: [u32], side: [f32], i: u64, j: u64) -> bool {
+    bar[i] != 0 && bar[i] == bar[j] && side[i * 3] * side[j * 3] + side[i * 3 + 1] * side[j * 3 + 1] + side[i * 3 + 2] * side[j * 3 + 2] < 0.35
+}
+
+/// Viscosity, springs and the double density relaxation, all on the predicted positions.
+fn Goo.relax(mut g: Goo) {
+    let h = g.h
+    let inverse = 1.0 / h
+    for i in 0..g.n {
+        let p = load3(g.x, i)
+        let moved = p.sub(load3(g.prev, i))
+        let shift = V3 {}
+        for k in 0..g.nears[i].to_u64() {
+            let j = g.near[i * NEIGHBORS + k].to_u64()
+            if j <= i { continue }
+            let q = load3(g.x, j)
+            let d = q.sub(p)
+            let r2 = d.dot(d)
+            if r2 >= h * h || parted(g.bar, g.side, i, j) { continue }
+            let w = 1.0 - std.f32.sqrt(r2) * inverse
+            let share = q.sub(load3(g.prev, j)).sub(moved).scale(VISCOSITY * w)
+            shift = shift.add(share)
+            store3(mut g.x, j, q.sub(share))
+        }
+        store3(mut g.x, i, p.add(shift))
+    }
+    for i in 0..g.n {
+        let used: u64 = 0
+        for slot in i * SPRINGS..(i + 1) * SPRINGS {
+            let j = g.spring[slot]
+            if j == NONE { continue }
+            let other = j.to_u64()
+            let p = load3(g.x, i)
+            let d = load3(g.x, other).sub(p)
+            let length = d.length()
+            let r = length * inverse
+            let rest = g.rest[slot]
+            if r > BREAK || length < 0.00001 || parted(g.bar, g.side, i, other) {
+                // A bond that snaps leaves a strand between the two sides.
+                if r > BREAK * 0.8 && g.threads.len() < THREADS && noise01(i.to_u32() * 31 + other.to_u32()) < 0.3 {
+                    g.threads.push(Thread { foot: p, particle: j, from: i.to_u32(), age: 0.0, limit: 0.9 + noise01(j) })
+                }
+                g.spring[slot] = NONE
+                continue
+            }
+            let slack = rest * YIELD
+            if r > rest + slack { rest += PLASTIC * (r - rest - slack) } else if r < rest - slack { rest -= PLASTIC * (rest - slack - r) }
+            rest = std.f32.min(rest, 0.95)
+            g.rest[slot] = rest
+            let move_by = d.scale(SPRING * (1.0 - rest) * (rest - r) * h / length)
+            store3(mut g.x, i, p.sub(move_by))
+            let pulled = load3(g.x, other).add(move_by)
+            store3(mut g.x, other, pulled)
+            used += 1
+        }
+        if used >= SPRINGS { continue }
+        // A new bond with a close neighbor that has none yet.
+        let p = load3(g.x, i)
+        for k in 0..g.nears[i].to_u64() {
+            let j = g.near[i * NEIGHBORS + k]
+            if j.to_u64() <= i { continue }
+            let r = load3(g.x, j.to_u64()).sub(p).length() * inverse
+            if r > 0.62 || parted(g.bar, g.side, i, j.to_u64()) { continue }
+            let free: u64 = SPRINGS
+            let known = false
+            for slot in i * SPRINGS..(i + 1) * SPRINGS {
+                if g.spring[slot] == j { known = true }
+                if g.spring[slot] == NONE && free == SPRINGS { free = slot - i * SPRINGS }
+            }
+            if known || free == SPRINGS { continue }
+            g.spring[i * SPRINGS + free] = j
+            g.rest[i * SPRINGS + free] = r
+            break
+        }
+    }
+    for i in 0..g.n {
+        let p = load3(g.x, i)
+        let count = g.nears[i].to_u64()
+        let density: f32 = 0.0
+        let crowd: f32 = 0.0
+        for k in 0..count {
+            let d = load3(g.x, g.near[i * NEIGHBORS + k].to_u64()).sub(p)
+            let r2 = d.dot(d)
+            if r2 >= h * h { continue }
+            let w = 1.0 - std.f32.sqrt(r2) * inverse
+            density += w * w
+            crowd += w * w * w
+        }
+        // Thin parts are not pulled together as hard as the fluid pushes apart, so that strings survive.
+        let pressure = STIFF * (density - REST)
+        if pressure < 0.0 { pressure *= 0.2 }
+        let near = STIFF_NEAR * crowd
+        let own = V3 {}
+        for k in 0..count {
+            let j = g.near[i * NEIGHBORS + k].to_u64()
+            let q = load3(g.x, j)
+            let d = q.sub(p)
+            let r2 = d.dot(d)
+            if r2 >= h * h || r2 < 0.0000000001 { continue }
+            let r = std.f32.sqrt(r2)
+            let w = 1.0 - r * inverse
+            let held = if pressure < 0.0 && parted(g.bar, g.side, i, j) { 0.0 } else { pressure }
+            let push = d.scale(0.5 * h * (held * w + near * w * w) / r)
+            store3(mut g.x, j, q.add(push))
+            own = own.sub(push)
+        }
+        store3(mut g.x, i, p.add(own))
+    }
+}
+
+/// Keeps the particles out of the solids and the things, and glues them to what they touch.
+fn Goo.collide(mut g: Goo, room: Room) {
+    let radius = g.s * 0.5
+    let reach = g.s * 3.6
+    let margin = v3(reach, reach, reach)
+    let near = room.near(g.low.sub(margin).sub(v3(0.5, 0.5, 0.5)), g.high.add(margin).add(v3(0.5, 0.5, 0.5)))
+    for i in 0..g.n {
+        let p = load3(g.x, i)
+        let closest: f32 = 9.0
+        let was = g.cd[i]
+        let old_normal = load3(g.cn, i)
+        let normal = V3 {}
+        let bar: u32 = 0
+        let side = V3 {}
+        let glue = V3 {}
+        let touched: u32 = 0
+        for k in 0..near.len() {
+            let id = near[k].to_u64()
+            let lo = room.solids[id].lo
+            let hi = room.solids[id].hi
+            if p.x < lo.x - reach || p.x > hi.x + reach || p.y < lo.y - reach || p.y > hi.y + reach || p.z < lo.z - reach || p.z > hi.z + reach { continue }
+            let hit = room.solids[id].probe(p)
+            let gap = hit.distance - radius
+            if room.solids[id].soft && gap < g.h {
+                let mid = lo.add(hi).scale(0.5)
+                let around = if room.solids[id].kind == POST { v3(p.x - mid.x, 0.0, p.z - mid.z) } else { v3(p.x - mid.x, p.y - mid.y, 0.0) }
+                if bar == 0 || gap < g.s {
+                    bar = near[k] + 1
+                    side = around.unit()
+                }
+            }
+            if gap < 0.0 {
+                p = p.sub(hit.n.scale(gap))
+                gap = 0.0
+            }
+            if gap < closest && !room.solids[id].slick {
+                closest = gap
+                normal = hit.n
+                touched = near[k] * 8 + hit.face
+            }
+            if gap < g.s && !room.solids[id].slick {
+                let t = gap / g.s
+                glue = glue.sub(hit.n.scale(ADHESION * g.s * 2.0 * (0.35 + t) * (1.0 - t)))
+            }
+        }
+        for k in 0..g.lumps.len() {
+            let lump = g.lumps[k]
+            let d = p.sub(lump.at)
+            let reach2 = lump.r + radius
+            let r2 = d.dot(d)
+            if r2 >= reach2 * reach2 || r2 < 0.000001 { continue }
+            let r = std.f32.sqrt(r2)
+            let out = d.scale((reach2 - r) / r * 0.7)
+            p = p.add(out)
+            g.lumps[k].push = g.lumps[k].push.sub(out)
+            g.lumps[k].touching += 1
+        }
+        if g.free_time <= 0.0 { p = p.add(glue) }
+        // Sticky friction along the surface.
+        if closest < g.s * 0.6 {
+            let moved = p.sub(load3(g.prev, i))
+            let slide = moved.sub(normal.scale(moved.dot(normal)))
+            p = p.sub(slide.scale(0.085))
+        }
+        p = v3(clampf(p.x, g.floor.x + radius, g.roof.x - radius), clampf(p.y, g.floor.y + radius, g.roof.y - radius), clampf(p.z, g.floor.z + radius, g.roof.z - radius))
+        g.cd[i] = closest
+        g.bar[i] = bar
+        store3(mut g.side, i, side)
+        g.cs[i] = touched
+        if was < radius * 0.4 && closest > g.s * 0.45 && g.nears[i] < 15 && g.threads.len() < THREADS && noise01(i.to_u32() * 13 + g.steps) < 0.22 {
+            let moved = p.sub(load3(g.prev, i))
+            let foot = p.sub(old_normal.scale(was + closest + radius)).sub(moved)
+            g.spin_thread(foot, i)
+        }
+        store3(mut g.cn, i, normal)
+        store3(mut g.x, i, p)
+    }
+}
+
+/// One time step of length `h`.
+pub fn Goo.step(mut g: Goo, room: Room, drive: Drive, h: f32) {
+    if g.steps % 6 == 0 { g.pieces() }
+    g.measure()
+    g.forces(drive, h)
+    for i in 0..g.n {
+        let p = load3(g.x, i)
+        let v = load3(g.v, i)
+        store3(mut g.prev, i, p)
+        store3(mut g.x, i, p.add(v.scale(h)))
+    }
+    if g.steps % 2 == 0 { g.neighbors() }
+    g.relax()
+    g.collide(room)
+    let inverse = 1.0 / h
+    // No particle crosses more than this in one step.
+    let fastest = g.h * 0.45 * inverse
+    for i in 0..g.n {
+        let p = load3(g.x, i)
+        let v = p.sub(load3(g.prev, i)).scale(inverse)
+        let speed = v.length()
+        if speed > fastest { v = v.scale(fastest / speed) }
+        if !finite(speed) || !finite(p.x + p.y + p.z) {
+            store3(mut g.x, i, g.center)
+            v = V3 {}
+            g.resets += 1
+        }
+        store3(mut g.v, i, v)
+    }
+    g.age_threads(h)
+    // Now and then the foot leaves a strand behind.
+    if g.steps % 14 == 0 && g.velocity.length() > 0.5 {
+        let i = (noise01(g.steps) * (g.n.to_f32() - 1.0)).to_u64()
+        if g.cd[i] < g.s * 0.5 {
+            let at = load3(g.x, i)
+            g.spin_thread(at, i)
+        }
+    }
+    g.time += h
+    g.steps += 1
+}
+
+/// Particles of the body and of the loose pieces.
+pub fn Goo.body_count(g: Goo) -> u64 {
+    let root = g.parent[g.main]
+    let count: u64 = 0
+    for i in 0..g.n {
+        if g.parent[i] == root { count += 1 }
+    }
+    count
+}

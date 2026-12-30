@@ -1,0 +1,518 @@
+/// One time step, with the merging-and-splitting of the paper or with the two compared methods.
+/// The three share the grid, the springs, the static geometry and the time step.
+namespace grains
+
+pub const MERGE: u32 = 0
+pub const PENALTY: u32 = 1
+pub const PBD: u32 = 2
+
+const SLEEP_SPEED: f32 = 0.22
+const WAKE_SPEED: f32 = 0.55
+const SLEEP_STEPS: u32 = 24
+const FLOAT_CHECK: u32 = 24
+/// Closing speed below which a contact of the game counts as resting.
+const RESTING_SPEED: f32 = 0.45
+const PBD_ITERATIONS: u64 = 4
+/// Group size limits of Section 5.2.
+const N_MIN: u32 = 8
+
+@derive(Copy)
+pub struct Options {
+    mode: u32 = 0
+    h: f32 = 0.008333
+    /// Penalty stiffness as angular frequency times the step.
+    stiffness: f32 = 0.6
+    max_speed: f32 = 10.0
+    /// Fraction of a deep overlap removed by position, only for resting piles of the game.
+    relax: f32 = 0.0
+}
+
+/// Overlap depth and outward normal of a sphere against a box; depth is negative when apart.
+@derive(Copy)
+pub struct Touch {
+    depth: f32 = -1.0
+    n: V3 = V3 {}
+}
+
+pub fn box_touch(b: Box3, p: V3, radius: f32) -> Touch {
+    let d = p.sub(b.c)
+    let reach = b.half.x + b.half.z + b.half.y + radius
+    if absf(d.x) > reach || absf(d.y) > reach || absf(d.z) > reach { return Touch {} }
+    let lx = d.x * b.cos - d.z * b.sin
+    let lz = d.x * b.sin + d.z * b.cos
+    let ly = d.y
+    let qx = clampf(lx, 0.0 - b.half.x, b.half.x)
+    let qy = clampf(ly, 0.0 - b.half.y, b.half.y)
+    let qz = clampf(lz, 0.0 - b.half.z, b.half.z)
+    let n = v3(lx - qx, ly - qy, lz - qz)
+    let l = n.len()
+    let depth: f32 = 0.0
+    if l > 0.00001 {
+        depth = radius - l
+        n = n.scale(1.0 / l)
+    } else {
+        let ex = b.half.x - absf(lx)
+        let ey = b.half.y - absf(ly)
+        let ez = b.half.z - absf(lz)
+        if ex <= ey && ex <= ez {
+            n = v3(if lx < 0.0 { -1.0 } else { 1.0 }, 0.0, 0.0)
+            depth = radius + ex
+        } else if ey <= ez {
+            n = v3(0.0, if ly < 0.0 { -1.0 } else { 1.0 }, 0.0)
+            depth = radius + ey
+        } else {
+            n = v3(0.0, 0.0, if lz < 0.0 { -1.0 } else { 1.0 })
+            depth = radius + ez
+        }
+    }
+    Touch { depth, n: v3(n.x * b.cos + n.z * b.sin, n.y, n.z * b.cos - n.x * b.sin) }
+}
+
+pub fn Box3.velocity_at(b: Box3, p: V3) -> V3 {
+    let d = p.sub(b.pivot)
+    b.velocity.add(v3(d.z * b.spin, 0.0, 0.0 - d.x * b.spin))
+}
+
+fn World.over_floor(w: World, x: f32, z: f32) -> bool {
+    if absf(x) > w.floor_half || absf(z) > w.floor_half { return false }
+    for i in 0..w.holes.len() {
+        let o = w.holes[i]
+        let dx = x - o.x
+        let dz = z - o.z
+        if dx * dx + dz * dz < o.r * o.r { return false }
+    }
+    true
+}
+
+pub fn World.wet(w: World, i: u64) -> bool { w.kind[i] == SAND && w.pz[i] < w.wet_line }
+
+fn World.grip(w: World, i: u64) -> f32 { if w.wet(i) { 0.95 } else { w.friction } }
+
+/// Static planes of particle `i`; a box also wakes the grains near it.
+fn World.static_planes(mut w: World, i: u64) {
+    let p = w.position(i)
+    let r = w.radius[i]
+    if p.y < r + 0.012 && p.y > -0.3 && w.over_floor(p.x, p.z) {
+        let grip = w.grip(i)
+        w.tree.plane(i, v3(0.0, 1.0, 0.0), V3 {}, grip)
+    }
+    for k in 0..w.boxes.len() {
+        let b = w.boxes[k]
+        let t = box_touch(b, p, r + 0.012)
+        if t.depth > 0.0 { w.tree.plane(i, t.n, b.velocity_at(p), b.friction) }
+    }
+}
+
+/// Moves a particle out of the floor and of the boxes; the machine must never be crossed.
+fn World.push_out(mut w: World, i: u64) {
+    let r = w.radius[i]
+    for k in 0..w.boxes.len() {
+        let p = w.position(i)
+        let t = box_touch(w.boxes[k], p, r)
+        if t.depth > 0.0 {
+            w.px[i] += t.n.x * t.depth
+            w.py[i] += t.n.y * t.depth
+            w.pz[i] += t.n.z * t.depth
+        }
+    }
+    if w.py[i] < r && w.py[i] > -0.3 && w.over_floor(w.px[i], w.pz[i]) { w.py[i] = r }
+}
+
+/// Wakes sleeping grains that a moving box is about to reach.
+pub fn World.wake_near(mut w: World, b: Box3, margin: f32) {
+    for i in 0..w.n {
+        if (w.flags[i] & F_ASLEEP) != 0 && box_touch(b, w.position(i), w.radius[i] + margin).depth > 0.0 { w.wake(i) }
+    }
+}
+
+fn World.spring_forces(mut w: World, h: f32) {
+    for i in 0..w.n { w.force[i] = V3 {} }
+    for s in 0..w.springs.len() {
+        let e = w.springs[s]
+        let a = e.a.to_u64()
+        let b = e.b.to_u64()
+        let d = w.position(b).sub(w.position(a))
+        let l = d.len()
+        if l < 0.00001 { continue }
+        let n = d.scale(1.0 / l)
+        if e.limit > 0.0 && l - e.rest > e.limit * e.rest {
+            w.springs[s].k = 0.0
+            w.springs[s].c = 0.0
+            w.springs[s].limit = -1.0
+            let _ = w.cut.insert(pair(a, b))
+            continue
+        }
+        let reduced = w.mass[a] * w.mass[b] / (w.mass[a] + w.mass[b])
+        let f = n.scale(reduced * (e.k * (l - e.rest) + e.c * w.velocity(b).sub(w.velocity(a)).dot(n)))
+        w.force[a] = w.force[a].add(f)
+        w.force[b] = w.force[b].sub(f)
+        if (w.flags[a] & F_ASLEEP) != 0 && absf(l - e.rest) > 0.01 { w.wake(a) }
+        if (w.flags[b] & F_ASLEEP) != 0 && absf(l - e.rest) > 0.01 { w.wake(b) }
+    }
+}
+
+fn World.load_leaves(mut w: World) {
+    w.tree.reset(w.n)
+    for i in 0..w.n {
+        w.tree.leaf(i, w.mass[i], w.velocity(i), w.force[i])
+    }
+}
+
+@inline fn World.moving(w: World, i: u64) -> bool { (w.flags[i] & (F_DEAD | F_ASLEEP)) == 0 }
+
+/// A sleeping neighbor is a static plane until something hits it hard enough.
+fn World.sleeper_contact(mut w: World, i: u64, j: u64) {
+    let d = w.position(i).sub(w.position(j))
+    let n = d.unit()
+    let grip = w.grip(i)
+    w.tree.plane(i, n, V3 {}, grip)
+    if 0.0 - w.velocity(i).dot(n) > WAKE_SPEED { w.wake(j) }
+}
+
+fn World.contact_statics(mut w: World) {
+    for c in 0..w.ca.len() {
+        let i = w.ca[c].to_u64()
+        let j = w.cb[c].to_u64()
+        if (w.flags[j] & F_ASLEEP) != 0 { w.sleeper_contact(i, j) }
+    }
+}
+
+fn World.group_limit(w: World, root: u64) -> u32 {
+    N_MIN + hash32(root.to_u32() ^ (w.step_count * 7919)) % (w.group_max - N_MIN + 1)
+}
+
+/// Stages of Section 5.1: merge the pairs that approach before the integration, then
+/// the pairs that approach after it.
+fn World.merge_contacts(mut w: World, h: f32) {
+    for stage in 0..3u64 {
+        let merged = false
+        for c in 0..w.sorted_a.len() {
+            let i = w.sorted_a[c].to_u64()
+            let j = w.sorted_b[c].to_u64()
+            if !w.moving(i) || !w.moving(j) { continue }
+            let a = w.tree.root(i)
+            let b = w.tree.root(j)
+            if a == b { continue }
+            let n = w.position(j).sub(w.position(i)).unit()
+            // Rule 2 of Section 5.1.
+            let closing = if stage == 0 {
+                n.dot(w.velocity(j).sub(w.velocity(i)))
+            } else {
+                n.dot(w.tree.after[b].sub(w.tree.after[a]))
+            }
+            if closing > -0.0005 { continue }
+            // Game stages only: a slow contact on a supported grain is a support that the upper
+            // grain can slide on, so that a heap takes the slope of its friction. Merging it
+            // would hold both together and the heap would stand like a wall. Impacts merge.
+            if w.supports && closing > 0.0 - RESTING_SPEED {
+                if n.y > 0.2 && w.tree.plane_count[a] > 0 {
+                    let grip = w.grip(j)
+                    w.tree.plane(b, n, w.tree.after[a], grip)
+                    w.tree.integrate(b, w.gravity, h)
+                    continue
+                }
+                if n.y < -0.2 && w.tree.plane_count[b] > 0 {
+                    let grip = w.grip(i)
+                    w.tree.plane(a, n.scale(-1.0), w.tree.after[b], grip)
+                    w.tree.integrate(a, w.gravity, h)
+                    continue
+                }
+            }
+            if w.tree.members[a] + w.tree.members[b] > w.group_limit(a) {
+                // Over the limit, a resting group still holds the one above it.
+                if w.supports && w.tree.plane_count[a] > 0 && n.y > 0.5 {
+                    w.tree.plane(b, n, w.tree.after[a], w.friction)
+                    w.tree.integrate(b, w.gravity, h)
+                } else if w.supports && w.tree.plane_count[b] > 0 && n.y < -0.5 {
+                    w.tree.plane(a, n.scale(-1.0), w.tree.after[b], w.friction)
+                    w.tree.integrate(a, w.gravity, h)
+                }
+                continue
+            }
+            let _ = w.tree.merge(a, b, n, w.gravity, h)
+            merged = true
+        }
+        if !merged && stage > 0 { break }
+    }
+}
+
+fn World.step_merge(mut w: World, o: Options) {
+    w.build_grid()
+    w.find_contacts(0.0)
+    w.sort_contacts()
+    w.load_leaves()
+    for i in 0..w.n {
+        if w.moving(i) { w.static_planes(i) }
+    }
+    w.contact_statics()
+    for i in 0..w.n { w.tree.integrate(i, w.gravity, o.h) }
+    w.merge_contacts(o.h)
+    w.merges = (w.tree.count - w.tree.leaves).to_u32()
+
+    // The meta-particle moves as one, so its parts keep their relative positions; then it splits.
+    for i in 0..w.n {
+        if !w.moving(i) { continue }
+        let root = w.tree.root(i)
+        let v = limit(w.tree.after[root], o.max_speed)
+        w.px[i] += o.h * v.x
+        w.py[i] += o.h * v.y
+        w.pz[i] += o.h * v.z
+    }
+    w.tree.split(w.alpha)
+    let impact: f32 = 0.0
+    for i in 0..w.n {
+        if !w.moving(i) { continue }
+        let v = limit(w.tree.after[i], o.max_speed)
+        impact += absf(v.y - w.vy[i] + w.gravity * o.h) * w.mass[i]
+        w.vx[i] = v.x
+        w.vy[i] = v.y
+        w.vz[i] = v.z
+    }
+    w.impact = impact
+    if o.relax > 0.0 { w.relax_overlaps(o.relax) }
+}
+
+/// Not part of the paper: resting piles drift together under the group limit, so deep overlaps
+/// are reduced by position, without a change of velocity.
+fn World.relax_overlaps(mut w: World, amount: f32) {
+    for c in 0..w.ca.len() {
+        let i = w.ca[c].to_u64()
+        let j = w.cb[c].to_u64()
+        if w.body[i] != 0 || w.body[j] != 0 { continue }
+        let d = w.position(j).sub(w.position(i))
+        let l = d.len()
+        let deep = w.radius[i] + w.radius[j] - l - 0.2 * minf(w.radius[i], w.radius[j])
+        if deep <= 0.0 || l < 0.00001 { continue }
+        let push = d.scale(amount * deep / l)
+        let share: f32 = if (w.flags[j] & F_ASLEEP) != 0 { 1.0 } else { 0.5 }
+        w.px[i] -= push.x * share
+        w.py[i] -= push.y * share
+        w.pz[i] -= push.z * share
+        if (w.flags[j] & F_ASLEEP) == 0 {
+            w.px[j] += push.x * 0.5
+            w.py[j] += push.y * 0.5
+            w.pz[j] += push.z * 0.5
+        }
+    }
+}
+
+@inline fn limit(v: V3, max: f32) -> V3 {
+    let s = v.dot(v)
+    // NaN fails both tests and becomes zero.
+    if s <= max * max { return v }
+    if s > max * max { return v.scale(max / std.f32.sqrt(s)) }
+    V3 {}
+}
+
+fn World.step_penalty(mut w: World, o: Options) {
+    w.build_grid()
+    w.find_contacts(0.0)
+    let omega = o.stiffness / o.h
+    for c in 0..w.ca.len() {
+        let i = w.ca[c].to_u64()
+        let j = w.cb[c].to_u64()
+        let d = w.position(j).sub(w.position(i))
+        let l = d.len()
+        if l < 0.00001 { continue }
+        let n = d.scale(1.0 / l)
+        let overlap = w.radius[i] + w.radius[j] - l
+        let asleep = (w.flags[j] & F_ASLEEP) != 0
+        let reduced = if asleep { w.mass[i] } else { w.mass[i] * w.mass[j] / (w.mass[i] + w.mass[j]) }
+        let closing = w.velocity(j).sub(w.velocity(i)).dot(n)
+        let size = maxf(0.0, reduced * (omega * omega * overlap - 0.1 * omega * closing))
+        let f = n.scale(size)
+        w.force[i] = w.force[i].sub(f)
+        w.force[j] = w.force[j].add(f)
+        if asleep && 0.0 - closing > WAKE_SPEED { w.wake(j) }
+    }
+    w.load_leaves()
+    for i in 0..w.n {
+        if !w.moving(i) { continue }
+        w.static_planes(i)
+        w.tree.integrate(i, w.gravity, o.h)
+        let v = limit(w.tree.after[i], o.max_speed)
+        w.vx[i] = v.x
+        w.vy[i] = v.y
+        w.vz[i] = v.z
+        w.px[i] += o.h * v.x
+        w.py[i] += o.h * v.y
+        w.pz[i] += o.h * v.z
+    }
+}
+
+fn World.step_pbd(mut w: World, o: Options) {
+    w.load_leaves()
+    for i in 0..w.n {
+        if !w.moving(i) { continue }
+        w.static_planes(i)
+        w.tree.integrate(i, w.gravity, o.h)
+        let v = limit(w.tree.after[i], o.max_speed)
+        w.tree.before[i] = w.position(i)
+        w.px[i] += o.h * v.x
+        w.py[i] += o.h * v.y
+        w.pz[i] += o.h * v.z
+    }
+    // Contacts of the predicted positions, with room for the corrections.
+    w.build_grid()
+    w.find_contacts(0.02)
+    for _k in 0..PBD_ITERATIONS {
+        for c in 0..w.ca.len() {
+            let i = w.ca[c].to_u64()
+            let j = w.cb[c].to_u64()
+            let d = w.position(j).sub(w.position(i))
+            let l = d.len()
+            let overlap = w.radius[i] + w.radius[j] - l
+            if overlap <= 0.0 || l < 0.00001 { continue }
+            let asleep = (w.flags[j] & F_ASLEEP) != 0
+            let wi = 1.0 / w.mass[i]
+            let wj = if asleep { 0.0 } else { 1.0 / w.mass[j] }
+            let push = d.scale(overlap / (l * (wi + wj)))
+            w.px[i] -= push.x * wi
+            w.py[i] -= push.y * wi
+            w.pz[i] -= push.z * wi
+            w.px[j] += push.x * wj
+            w.py[j] += push.y * wj
+            w.pz[j] += push.z * wj
+        }
+        for i in 0..w.n {
+            if w.moving(i) { w.push_out(i) }
+        }
+    }
+    for i in 0..w.n {
+        if !w.moving(i) { continue }
+        let was = w.tree.before[i]
+        let v = limit(w.position(i).sub(was).scale(1.0 / o.h), o.max_speed)
+        w.vx[i] = v.x
+        w.vy[i] = v.y
+        w.vz[i] = v.z
+    }
+}
+
+fn World.rest_and_fall(mut w: World, o: Options) {
+    let awake: u32 = 0
+    for i in 0..w.n {
+        if (w.flags[i] & F_DEAD) != 0 { continue }
+        if w.floor_half > 0.0 && w.py[i] < -5.0 {
+            w.drop_out(i)
+            continue
+        }
+        if !w.sleeping || (w.flags[i] & F_ASLEEP) != 0 {
+            if (w.flags[i] & F_ASLEEP) == 0 { awake += 1 }
+            continue
+        }
+        awake += 1
+        let speed = w.velocity(i).len()
+        let held = w.tree.plane_count[i] > 0 || (o.mode == MERGE && w.tree.plane_count[w.tree.root(i)] > 0)
+        // Wet sand settles sooner, which leaves it standing steeper.
+        let wet = w.wet(i)
+        let rest_speed = if wet { SLEEP_SPEED * 1.8 } else { SLEEP_SPEED }
+        if speed < rest_speed && held && w.body[i] == 0 {
+            w.still[i] += 1
+            if w.still[i] > (if wet { SLEEP_STEPS / 2 } else { SLEEP_STEPS }) {
+                w.flags[i] = w.flags[i] | F_ASLEEP
+                w.vx[i] = 0.0
+                w.vy[i] = 0.0
+                w.vz[i] = 0.0
+            }
+        } else if speed > SLEEP_SPEED * 2.0 {
+            w.still[i] = 0
+        }
+    }
+    // A grain that leaves wakes what was leaning on it.
+    for c in 0..w.ca.len() {
+        let i = w.ca[c].to_u64()
+        let j = w.cb[c].to_u64()
+        if (w.flags[j] & F_ASLEEP) != 0 && w.velocity(i).dot(w.velocity(i)) > WAKE_SPEED * WAKE_SPEED * 2.0 { w.wake(j) }
+    }
+    w.awake = awake
+    if o.mode == MERGE && w.sleeping && w.step_count % FLOAT_CHECK == 0 { w.wake_floating() }
+}
+
+/// A grain that fell asleep on something that has since left must fall again.
+fn World.wake_floating(mut w: World) {
+    for i in 0..w.n {
+        if (w.flags[i] & F_ASLEEP) != 0 && !w.held_from_below(i) { w.wake(i) }
+    }
+}
+
+/// Removes a particle that left the diorama and counts where it went.
+fn World.drop_out(mut w: World, i: u64) {
+    let hole: u64 = w.holes.len()
+    for k in 0..w.holes.len() {
+        let o = w.holes[k]
+        let dx = w.px[i] - o.x
+        let dz = w.pz[i] - o.z
+        if dx * dx + dz * dz < (o.r + 0.6) * (o.r + 0.6) { hole = k }
+    }
+    let slot = std.num.min(hole, 3) * 8 + std.num.min(w.kind[i].to_u64(), 7)
+    w.fallen[slot] += 1
+    w.flags[i] = F_DEAD
+    w.py[i] = -1000.0
+    w.free.push(i.to_u32())
+}
+
+/// Remembers the positions that the next frame interpolates from.
+pub fn World.keep(mut w: World) {
+    for i in 0..w.n {
+        w.ox[i] = w.px[i]
+        w.oy[i] = w.py[i]
+        w.oz[i] = w.pz[i]
+    }
+}
+
+pub fn World.step(mut w: World, o: Options) {
+    w.step_count += 1
+    w.spring_forces(o.h)
+    if o.mode == MERGE {
+        w.step_merge(o)
+    } else if o.mode == PENALTY {
+        w.step_penalty(o)
+    } else {
+        w.step_pbd(o)
+    }
+    for i in 0..w.n {
+        if !w.moving(i) { continue }
+        w.push_out(i)
+    }
+    w.rest_and_fall(o)
+}
+
+@derive(Copy)
+pub struct Totals {
+    momentum: V3 = V3 {}
+    kinetic: f32 = 0.0
+    spring: f32 = 0.0
+}
+
+pub fn World.totals(w: World) -> Totals {
+    let t = Totals {}
+    for i in 0..w.n {
+        if (w.flags[i] & F_DEAD) != 0 { continue }
+        let v = w.velocity(i)
+        t.momentum = t.momentum.add(v.scale(w.mass[i]))
+        t.kinetic += 0.5 * w.mass[i] * v.dot(v)
+    }
+    for s in 0..w.springs.len() {
+        let e = w.springs[s]
+        let a = e.a.to_u64()
+        let b = e.b.to_u64()
+        let stretch = w.position(a).sub(w.position(b)).len() - e.rest
+        let reduced = w.mass[a] * w.mass[b] / (w.mass[a] + w.mass[b])
+        t.spring += 0.5 * reduced * e.k * stretch * stretch
+    }
+    t
+}
+
+/// Deepest overlap now, as a fraction of the sum of the radii. Rebuilds the grid.
+pub fn World.max_overlap(mut w: World) -> f32 {
+    w.build_grid()
+    w.find_contacts(0.0)
+    let worst: f32 = 0.0
+    for c in 0..w.ca.len() {
+        let i = w.ca[c].to_u64()
+        let j = w.cb[c].to_u64()
+        let sum = w.radius[i] + w.radius[j]
+        worst = maxf(worst, (sum - w.position(i).sub(w.position(j)).len()) / sum)
+    }
+    worst
+}

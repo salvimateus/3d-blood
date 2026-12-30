@@ -1,0 +1,8 @@
+/// Toy tugboat in a glass tank: ST-FLIP (Braun et al. 2026) with two-way rigid coupling in Blood.
+Package {
+    name: "fluid"
+    toolchain: "0.0.26"
+    entry: "fluid.root"
+    caps: []
+    ffi: Ffi { symbols: ["fluid_*"] }
+}

@@ -1,0 +1,118 @@
+namespace grains
+
+fn momentum(a: V3, ma: f32, b: V3, mb: f32) -> V3 { a.scale(ma).add(b.scale(mb)) }
+fn energy(a: V3, ma: f32, b: V3, mb: f32) -> f32 { 0.5 * ma * a.dot(a) + 0.5 * mb * b.dot(b) }
+
+fn random(seed: u32) -> V3 { v3(rand01(seed) * 8.0 - 4.0, rand01(seed + 1) * 8.0 - 4.0, rand01(seed + 2) * 8.0 - 4.0) }
+
+test "a merge and a split conserve momentum, and energy with alpha 1" {
+    for k in 0..400u32 {
+        let va = random(k * 17)
+        let vb = random(k * 17 + 3)
+        let n = random(k * 17 + 6).unit()
+        let ma = 0.3 + rand01(k * 17 + 9)
+        let mb = 0.3 + rand01(k * 17 + 10) * 4.0
+        let meta = momentum(va, ma, vb, mb).scale(1.0 / (ma + mb))
+        assert momentum(va, ma, vb, mb).sub(meta.scale(ma + mb)).len() < 0.001
+        // The integration changes the meta-particle velocity by any amount.
+        let after = meta.add(random(k * 17 + 11).scale(if k % 2 == 0 { 0.0 } else { 0.5 }))
+        let s = split_pair(va, ma, vb, mb, after, n, 1.0)
+        assert momentum(s.a, ma, s.b, mb).sub(after.scale(ma + mb)).len() < 0.001
+        let stored = 0.5 * ma * mb / (ma + mb) * va.sub(vb).dot(va.sub(vb))
+        let expected = 0.5 * (ma + mb) * after.dot(after) + stored
+        assert absf(energy(s.a, ma, s.b, mb) - expected) < 0.002 * (1.0 + expected)
+        // Eq. 14: the parts never approach each other.
+        assert s.b.sub(s.a).dot(n) > -0.001
+    }
+}
+
+test "a pair that collides head on separates, with and without restitution" {
+    let n = v3(1.0, 0.0, 0.0)
+    let elastic = split_pair(v3(2.0, 0.0, 0.0), 1.0, v3(-2.0, 0.0, 0.0), 1.0, V3 {}, n, 1.0)
+    assert absf(elastic.a.x + 2.0) < 0.0001 && absf(elastic.b.x - 2.0) < 0.0001
+    let inelastic = split_pair(v3(2.0, 0.0, 0.0), 1.0, v3(-2.0, 0.0, 0.0), 1.0, V3 {}, n, 0.0)
+    assert inelastic.a.len() < 0.0001 && inelastic.b.len() < 0.0001
+}
+
+test "two groups at high speed do not cross" {
+    let paper = measure_impact(LAB_GROUPS, MERGE, 0.6, 14.0, LAB_SUBSTEPS, 0.45)
+    assert paper.crossed == 0
+    assert paper.momentum < 0.001
+    assert paper.overlap < 0.35
+    let soft = measure_impact(LAB_GROUPS, PENALTY, 0.2, 14.0, LAB_SUBSTEPS, 0.45)
+    assert soft.overlap > paper.overlap
+}
+
+test "a fast ball does not pass a thin wall" {
+    let paper = measure_impact(LAB_WALL, MERGE, 0.6, 12.0, LAB_SUBSTEPS, 0.45)
+    assert paper.crossed == 0
+    assert paper.momentum < 0.002
+}
+
+test "a pile comes to rest on the floor" {
+    let w = World.new(1024)
+    for i in 0..600u32 {
+        let p = v3((i % 6).to_f32() * 0.21 + rand01(i) * 0.02, 0.12 + (i / 36).to_f32() * 0.22, ((i / 6) % 6).to_f32() * 0.21)
+        let _ = w.add(p, V3 {}, 0.1, 1.0, SAND)
+    }
+    let o = Options { relax: 0.25 }
+    for _s in 0..600 { w.step(o) }
+    let t = w.totals()
+    assert t.kinetic / w.n.to_f32() < 0.01
+    assert w.max_overlap() < 0.6
+    for i in 0..w.n { assert w.py[i] > 0.05 }
+}
+
+test "a stress run stays finite" {
+    for mode in [MERGE, PENALTY, PBD] {
+        let w = World.new(2048)
+        for i in 0..1500u32 {
+            let p = v3(rand01(i) * 3.0 - 1.5, rand01(i + 7000) * 4.0 + 0.2, rand01(i + 9000) * 3.0 - 1.5)
+            let _ = w.add(p, random(i * 3).scale(3.0), 0.09 + rand01(i + 3) * 0.04, 1.0, SAND)
+        }
+        let o = Options { mode, max_speed: 10.0, relax: 0.25 }
+        for _s in 0..240 { w.step(o) }
+        for i in 0..w.n {
+            if (w.flags[i] & F_DEAD) != 0 { continue }
+            let p = w.position(i)
+            let v = w.velocity(i)
+            assert p.x == p.x && p.y == p.y && p.z == p.z
+            assert v.len() <= 10.01
+        }
+    }
+}
+
+test "a brittle plate holds at low speed and breaks only in part at high speed" {
+    let slow = measure_impact(LAB_FRACTURE, MERGE, 0.6, 2.0, LAB_SUBSTEPS, 0.45)
+    assert slow.broken == 0
+    let w = World.new(1024)
+    w.load_lab(LAB_FRACTURE, 8.0)
+    let bonds = w.springs.len().to_u32()
+    let fast = measure_impact(LAB_FRACTURE, MERGE, 0.6, 8.0, LAB_SUBSTEPS, 0.45)
+    assert fast.broken > 0 && fast.broken < bonds / 2
+    assert fast.momentum < 0.001
+}
+
+/// Height of the highest of the grains dropped as one column.
+fn heap_top(wet_line: f32) -> f32 {
+    let w = World.new(1024)
+    w.wet_line = wet_line
+    w.friction = 0.45
+    w.alpha = 0.12
+    w.group_max = 20
+    w.supports = true
+    for i in 0..500u32 {
+        let p = v3(rand01(i) * 0.7, 0.08 + (i / 12).to_f32() * 0.15, rand01(i + 900) * 0.7)
+        let _ = w.add(p, V3 {}, SAND_R, 1.0, SAND)
+    }
+    let h = FRAME_STEP / GAME_SUBSTEPS.to_f32()
+    let o = Options { h, max_speed: 0.9 * SMALLEST_R / h, relax: 0.25 }
+    for _s in 0..400 { w.step(o) }
+    let top: f32 = 0.0
+    for i in 0..w.n { top = maxf(top, w.py[i]) }
+    top
+}
+
+test "wet sand stands higher than dry sand" {
+    assert heap_top(100.0) > heap_top(-100.0)
+}

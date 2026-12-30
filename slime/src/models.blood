@@ -1,0 +1,374 @@
+/// Procedural meshes. Each vertex is position, normal, color and shine: ten floats.
+namespace slime
+
+pub struct Mesh {
+    data: Vec<f32>
+}
+
+fn Mesh.vertex(mut m: Mesh, p: V3, n: V3, c: V3, shine: f32) {
+    let parts: [f32; 10] = [p.x, p.y, p.z, n.x, n.y, n.z, c.x, c.y, c.z, shine]
+    for i in 0..10 { m.data.push(parts[i]) }
+}
+
+pub fn Mesh.count(m: Mesh) -> u64 { m.data.len() / 10 }
+
+/// A grid of `u` by `v` quads from a function of the two parameters.
+fn Mesh.quad(mut m: Mesh, p: [V3; 4], n: [V3; 4], c: V3, shine: f32) {
+    let order: [u64; 6] = [0, 1, 2, 0, 2, 3]
+    for i in 0..6 { m.vertex(p[order[i]], n[order[i]], c, shine) }
+}
+
+fn signed_pow(x: f32, k: f32) -> f32 {
+    if x < 0.0 { 0.0 - std.f32.pow(0.0 - x, k) } else { std.f32.pow(x, k) }
+}
+
+/// Superellipsoid: `square` of 1 gives an ellipsoid, small values give a rounded box.
+pub fn Mesh.blob(mut m: Mesh, center: V3, size: V3, square: f32, c: V3, shine: f32) {
+    let rings: u64 = 12
+    let sides: u64 = 18
+    for j in 0..rings {
+        for i in 0..sides {
+            let p: [V3; 4] = [V3 {}; 4]
+            let n: [V3; 4] = [V3 {}; 4]
+            for k in 0..4 {
+                let du: u64 = if k == 1 || k == 2 { 1 } else { 0 }
+                let dv: u64 = if k >= 2 { 1 } else { 0 }
+                let a = (i + du).to_f32() / sides.to_f32() * 6.2831853
+                let b = (j + dv).to_f32() / rings.to_f32() * 3.1415927 - 1.5707963
+                let cb = std.f32.cos(b)
+                let dir = v3(cb * std.f32.cos(a), std.f32.sin(b), 0.0 - cb * std.f32.sin(a))
+                let q = v3(signed_pow(dir.x, square), signed_pow(dir.y, square), signed_pow(dir.z, square))
+                p[k] = center.add(v3(q.x * size.x, q.y * size.y, q.z * size.z))
+                let e = 2.0 - square
+                n[k] = v3(signed_pow(dir.x, e) / size.x, signed_pow(dir.y, e) / size.y, signed_pow(dir.z, e) / size.z).unit()
+            }
+            m.quad(p, n, c, shine)
+        }
+    }
+}
+
+/// Two axes that are perpendicular to `d`.
+fn basis(d: V3) -> (V3, V3) {
+    let a = if std.f32.abs(d.y) < 0.9 { d.cross(v3(0.0, 1.0, 0.0)).unit() } else { d.cross(v3(1.0, 0.0, 0.0)).unit() }
+    (a, d.cross(a))
+}
+
+/// A round bar from `a` to `b` whose radius goes from `ra` to `rb`, closed by flat caps.
+pub fn Mesh.rod(mut m: Mesh, a: V3, b: V3, ra: f32, rb: f32, sides: u64, c: V3, shine: f32) {
+    let d = b.sub(a).unit()
+    let (s, t) = basis(d)
+    let length = b.sub(a).length()
+    let lean = (ra - rb) / length
+    for i in 0..sides {
+        let u = i.to_f32() / sides.to_f32() * 6.2831853
+        let w = (i + 1).to_f32() / sides.to_f32() * 6.2831853
+        let n0 = s.scale(std.f32.cos(u)).add(t.scale(std.f32.sin(u)))
+        let n1 = s.scale(std.f32.cos(w)).add(t.scale(std.f32.sin(w)))
+        m.quad(
+            [a.add(n0.scale(ra)), a.add(n1.scale(ra)), b.add(n1.scale(rb)), b.add(n0.scale(rb))],
+            [n0.add(d.scale(lean)).unit(), n1.add(d.scale(lean)).unit(), n1.add(d.scale(lean)).unit(), n0.add(d.scale(lean)).unit()], c, shine)
+        let back = d.scale(-1.0)
+        m.vertex(a, back, c, shine)
+        m.vertex(a.add(n1.scale(ra)), back, c, shine)
+        m.vertex(a.add(n0.scale(ra)), back, c, shine)
+        m.vertex(b, d, c, shine)
+        m.vertex(b.add(n0.scale(rb)), d, c, shine)
+        m.vertex(b.add(n1.scale(rb)), d, c, shine)
+    }
+}
+
+/// A ring around `axis`, or the part of it that `arc` covers.
+pub fn Mesh.torus(mut m: Mesh, center: V3, axis: V3, start: V3, radius: f32, tube: f32, arc: f32, c: V3, shine: f32) {
+    let side = axis.cross(start)
+    let around: u64 = 24
+    let sides: u64 = 10
+    for i in 0..around {
+        for j in 0..sides {
+            let p: [V3; 4] = [V3 {}; 4]
+            let n: [V3; 4] = [V3 {}; 4]
+            for k in 0..4 {
+                let du: u64 = if k == 1 || k == 2 { 1 } else { 0 }
+                let dv: u64 = if k >= 2 { 1 } else { 0 }
+                let a = (i + du).to_f32() / around.to_f32() * arc
+                let b = (j + dv).to_f32() / sides.to_f32() * 6.2831853
+                let out = start.scale(std.f32.cos(a)).add(side.scale(std.f32.sin(a)))
+                let normal = out.scale(std.f32.cos(b)).add(axis.scale(std.f32.sin(b)))
+                p[k] = center.add(out.scale(radius)).add(normal.scale(tube))
+                n[k] = normal
+            }
+            m.quad(p, n, c, shine)
+        }
+    }
+}
+
+/// A surface of revolution around the y axis through the points (radius, height).
+pub fn Mesh.lathe(mut m: Mesh, center: V3, profile: [f32], sides: u64, c: V3, shine: f32) {
+    let count = profile.len() / 2
+    for k in 0..count - 1 {
+        let r0 = profile[k * 2]
+        let y0 = profile[k * 2 + 1]
+        let r1 = profile[k * 2 + 2]
+        let y1 = profile[k * 2 + 3]
+        let slope = v3(y1 - y0, r0 - r1, 0.0).unit()
+        for i in 0..sides {
+            let u = i.to_f32() / sides.to_f32() * 6.2831853
+            let w = (i + 1).to_f32() / sides.to_f32() * 6.2831853
+            let a = v3(std.f32.cos(u), 0.0, std.f32.sin(u))
+            let b = v3(std.f32.cos(w), 0.0, std.f32.sin(w))
+            let p0 = center.add(v3(a.x * r0, y0, a.z * r0))
+            let p1 = center.add(v3(b.x * r0, y0, b.z * r0))
+            let p2 = center.add(v3(b.x * r1, y1, b.z * r1))
+            let p3 = center.add(v3(a.x * r1, y1, a.z * r1))
+            let n0 = v3(a.x * slope.x, slope.y, a.z * slope.x)
+            let n1 = v3(b.x * slope.x, slope.y, b.z * slope.x)
+            m.quad([p0, p1, p2, p3], [n0, n1, n1, n0], c, shine)
+        }
+    }
+}
+
+fn thing_mesh(mut m: Mesh, kind: u32) {
+    let o = V3 {}
+    let up = v3(0.0, 1.0, 0.0)
+    let x = v3(1.0, 0.0, 0.0)
+    let z = v3(0.0, 0.0, 1.0)
+    let gold = v3(1.0, 0.68, 0.16)
+    let dark = v3(0.04, 0.03, 0.03)
+    if kind == COIN {
+        let p: [f32; 14] = [0.0, -0.035, 0.19, -0.045, 0.21, -0.02, 0.21, 0.02, 0.19, 0.045, 0.16, 0.035, 0.0, 0.035]
+        m.lathe(o, p, 28, gold, 0.9)
+        m.torus(v3(0.0, 0.04, 0.0), up, x, 0.1, 0.014, 6.2831853, gold, 0.9)
+    } else if kind == DIE {
+        m.blob(o, v3(0.15, 0.15, 0.15), 0.25, v3(0.93, 0.9, 0.82), 0.6)
+        let spots: [f32; 27] = [0.0, 0.15, 0.0, 0.15, 0.05, 0.05, 0.15, -0.05, -0.05, -0.05, 0.05, 0.15, 0.05, -0.05, 0.15, 0.0, 0.0, 0.15, -0.15, 0.05, -0.05, -0.15, -0.05, 0.05, -0.15, 0.0, 0.0]
+        for i in 0..9 { m.blob(v3(spots[i * 3], spots[i * 3 + 1], spots[i * 3 + 2]), v3(0.028, 0.028, 0.028), 1.0, if i == 0 { v3(0.8, 0.05, 0.05) } else { dark }, 0.4) }
+    } else if kind == BUTTON {
+        let blue = v3(0.1, 0.42, 0.85)
+        let p: [f32; 10] = [0.0, -0.035, 0.17, -0.035, 0.19, 0.0, 0.17, 0.035, 0.0, 0.025]
+        m.lathe(o, p, 24, blue, 0.7)
+        m.torus(v3(0.0, 0.03, 0.0), up, x, 0.14, 0.028, 6.2831853, blue, 0.7)
+        for i in 0..4 {
+            m.blob(v3(((i & 1).to_f32() - 0.5) * 0.09, 0.028, (((i >> 1) & 1).to_f32() - 0.5) * 0.09), v3(0.026, 0.008, 0.026), 1.0, dark, 0.2)
+        }
+    } else if kind == PENCIL {
+        m.rod(v3(-0.5, 0.0, 0.0), v3(0.42, 0.0, 0.0), 0.075, 0.075, 6, v3(1.0, 0.72, 0.05), 0.5)
+        m.rod(v3(0.42, 0.0, 0.0), v3(0.58, 0.0, 0.0), 0.075, 0.024, 6, v3(0.85, 0.6, 0.38), 0.2)
+        m.rod(v3(0.57, 0.0, 0.0), v3(0.62, 0.0, 0.0), 0.028, 0.004, 6, dark, 0.6)
+        m.rod(v3(-0.58, 0.0, 0.0), v3(-0.5, 0.0, 0.0), 0.078, 0.078, 12, v3(0.7, 0.72, 0.75), 0.9)
+        m.blob(v3(-0.63, 0.0, 0.0), v3(0.07, 0.074, 0.074), 0.55, v3(0.95, 0.38, 0.46), 0.2)
+    } else if kind == DUCK {
+        let yellow = v3(1.0, 0.76, 0.03)
+        m.blob(v3(0.0, -0.08, -0.04), v3(0.32, 0.27, 0.42), 1.0, yellow, 0.75)
+        m.blob(v3(0.0, 0.06, -0.38), v3(0.14, 0.14, 0.15), 1.0, yellow, 0.75)
+        m.blob(v3(0.0, 0.25, 0.18), v3(0.23, 0.22, 0.22), 1.0, yellow, 0.75)
+        m.blob(v3(0.0, 0.2, 0.42), v3(0.12, 0.045, 0.11), 0.8, v3(1.0, 0.32, 0.02), 0.6)
+        m.blob(v3(0.28, -0.06, -0.06), v3(0.08, 0.14, 0.22), 1.0, yellow, 0.75)
+        m.blob(v3(-0.28, -0.06, -0.06), v3(0.08, 0.14, 0.22), 1.0, yellow, 0.75)
+        m.blob(v3(0.13, 0.31, 0.35), v3(0.038, 0.045, 0.035), 1.0, dark, 1.0)
+        m.blob(v3(-0.13, 0.31, 0.35), v3(0.038, 0.045, 0.035), 1.0, dark, 1.0)
+    } else if kind == CHERRY {
+        let red = v3(0.75, 0.015, 0.05)
+        let stem = v3(0.2, 0.4, 0.06)
+        m.blob(v3(0.0, -0.04, 0.0), v3(0.17, 0.165, 0.17), 1.0, red, 1.0)
+        m.rod(v3(0.0, 0.1, 0.0), v3(0.06, 0.24, 0.0), 0.016, 0.014, 8, stem, 0.3)
+        m.rod(v3(0.06, 0.24, 0.0), v3(0.16, 0.32, 0.02), 0.014, 0.012, 8, stem, 0.3)
+        m.blob(v3(0.21, 0.31, 0.04), v3(0.1, 0.018, 0.055), 1.0, v3(0.14, 0.5, 0.08), 0.4)
+    } else if kind == KEY {
+        m.torus(v3(-0.2, 0.0, 0.0), up, x, 0.11, 0.045, 6.2831853, gold, 1.0)
+        m.rod(v3(-0.09, 0.0, 0.0), v3(0.34, 0.0, 0.0), 0.042, 0.042, 12, gold, 1.0)
+        m.blob(v3(0.2, 0.0, 0.08), v3(0.035, 0.03, 0.06), 0.3, gold, 1.0)
+        m.blob(v3(0.3, 0.0, 0.09), v3(0.035, 0.03, 0.07), 0.3, gold, 1.0)
+    } else if kind == CUP {
+        let teal = v3(0.06, 0.45, 0.5)
+        let p: [f32; 20] = [0.0, -0.36, 0.36, -0.36, 0.42, -0.3, 0.47, 0.34, 0.45, 0.38, 0.41, 0.34, 0.37, -0.24, 0.33, -0.28, 0.2, -0.29, 0.0, -0.29]
+        m.lathe(o, p, 32, teal, 0.85)
+        m.torus(v3(0.45, 0.0, 0.0), z, v3(0.0, -1.0, 0.0), 0.19, 0.055, 3.1415927, teal, 0.85)
+        m.torus(v3(0.0, 0.12, 0.0), up, x, 0.452, 0.012, 6.2831853, v3(0.95, 0.9, 0.8), 0.6)
+    } else if kind == PLANT {
+        let clay = v3(0.62, 0.2, 0.08)
+        let p: [f32; 16] = [0.0, -0.56, 0.3, -0.56, 0.4, -0.18, 0.45, -0.18, 0.45, -0.08, 0.38, -0.08, 0.36, -0.14, 0.0, -0.14]
+        m.lathe(o, p, 28, clay, 0.3)
+        for i in 0..11 {
+            let a = i.to_f32() * 2.39996
+            let level = i.to_f32() / 11.0
+            let out = 0.34 * (1.0 - level * 0.8)
+            let at = v3(std.f32.cos(a) * out, 0.05 + level * 0.56, std.f32.sin(a) * out)
+            m.rod(v3(0.0, -0.14, 0.0), at, 0.018, 0.012, 6, v3(0.16, 0.34, 0.05), 0.2)
+            m.blob(at, v3(0.17, 0.07, 0.17), 1.0, v3(0.08 + level * 0.14, 0.38 + level * 0.25, 0.08), 0.45)
+        }
+    } else if kind == BATTERY {
+        m.rod(v3(0.0, -0.27, 0.0), v3(0.0, 0.07, 0.0), 0.14, 0.14, 24, v3(0.05, 0.05, 0.06), 0.7)
+        m.rod(v3(0.0, 0.07, 0.0), v3(0.0, 0.24, 0.0), 0.141, 0.141, 24, v3(1.0, 0.45, 0.03), 0.8)
+        m.rod(v3(0.0, 0.24, 0.0), v3(0.0, 0.29, 0.0), 0.06, 0.06, 16, v3(0.75, 0.75, 0.78), 1.0)
+        m.blob(v3(0.0, 0.15, 0.142), v3(0.02, 0.06, 0.008), 0.3, v3(1.0, 1.0, 0.7), -1.0)
+        m.blob(v3(0.0, 0.15, 0.142), v3(0.06, 0.02, 0.008), 0.3, v3(1.0, 1.0, 0.7), -1.0)
+    } else if kind == MAGNET {
+        let red = v3(0.8, 0.03, 0.03)
+        m.torus(v3(0.0, -0.06, 0.0), z, x, 0.22, 0.09, 3.1415927, red, 0.8)
+        for side in 0..2 {
+            let s: f32 = if side == 0 { 0.22 } else { -0.22 }
+            m.rod(v3(s, -0.06, 0.0), v3(s, -0.16, 0.0), 0.09, 0.09, 14, red, 0.8)
+            m.rod(v3(s, -0.16, 0.0), v3(s, -0.27, 0.0), 0.091, 0.091, 14, v3(0.8, 0.82, 0.86), 1.0)
+        }
+    } else if kind == INK {
+        let ink = v3(0.3, 0.05, 0.55)
+        let p: [f32; 14] = [0.0, -0.3, 0.2, -0.3, 0.25, -0.22, 0.24, 0.02, 0.11, 0.14, 0.09, 0.2, 0.0, 0.2]
+        m.lathe(o, p, 24, ink, 1.0)
+        m.rod(v3(0.0, 0.18, 0.0), v3(0.0, 0.3, 0.0), 0.11, 0.11, 18, v3(0.08, 0.07, 0.07), 0.6)
+        m.blob(v3(0.0, -0.11, 0.236), v3(0.12, 0.09, 0.012), 0.4, v3(0.93, 0.88, 0.75), 0.2)
+    } else {
+        m.blob(o, v3(0.17, 0.17, 0.17), 1.0, v3(0.1, 0.55, 0.75), 1.0)
+        m.torus(o, v3(0.57, 0.57, 0.57), v3(0.707, -0.707, 0.0), 0.165, 0.012, 6.2831853, v3(1.0, 0.95, 0.85), 1.0)
+    }
+}
+
+/// The meshes of all kinds, then a drop of goo and the glass jar. `ranges` gets the first vertex and count of each.
+pub fn build_models(mut m: Mesh, mut ranges: Vec<u32>) {
+    for kind in 0..KINDS {
+        let first = m.count()
+        thing_mesh(mut m, kind)
+        ranges.push(first.to_u32())
+        ranges.push((m.count() - first).to_u32())
+    }
+    let first = m.count()
+    m.blob(V3 {}, v3(1.0, 1.0, 1.0), 1.0, v3(1.0, 1.0, 1.0), 1.0)
+    ranges.push(first.to_u32())
+    ranges.push((m.count() - first).to_u32())
+    let jar = m.count()
+    let p: [f32; 16] = [0.0, 0.02, 0.8, 0.02, 0.86, 0.1, 0.86, 1.4, 0.7, 1.62, 0.7, 1.72, 0.76, 1.74, 0.76, 1.8]
+    m.lathe(V3 {}, p, 36, v3(0.7, 0.85, 1.0), 1.0)
+    ranges.push(jar.to_u32())
+    ranges.push((m.count() - jar).to_u32())
+}
+
+fn room_box(mut m: Mesh, mut uv: Vec<f32>, room: Room, id: u64, part: f32) {
+    let s = room.solids[id]
+    let order: [u64; 6] = [0, 1, 2, 0, 2, 3]
+    for face in 0..6 {
+        let n = face_normal(face.to_u32())
+        let corners: [V3; 4] = [V3 {}; 4]
+        for k in 0..4 {
+            let a: f32 = if k == 1 || k == 2 { 1.0 } else { 0.0 }
+            let b: f32 = if k >= 2 { 1.0 } else { 0.0 }
+            let (u0, v0) = face_uv(face.to_u32(), s.lo)
+            let (u1, v1) = face_uv(face.to_u32(), s.hi)
+            let u = u0 + (u1 - u0) * a
+            let v = v0 + (v1 - v0) * b
+            corners[k] = if face < 2 {
+                v3(if face == 0 { s.hi.x } else { s.lo.x }, v, u)
+            } else if face < 4 {
+                v3(u, if face == 2 { s.hi.y } else { s.lo.y }, v)
+            } else {
+                v3(u, v, if face == 4 { s.hi.z } else { s.lo.z })
+            }
+        }
+        // Wind each face so that it looks along its normal.
+        if corners[1].sub(corners[0]).cross(corners[2].sub(corners[0])).dot(n) < 0.0 {
+            let swap = corners[1]
+            corners[1] = corners[3]
+            corners[3] = swap
+        }
+        for i in 0..6 {
+            let p = corners[order[i]]
+            let (found, x, y) = room.atlas(id.to_u32(), face.to_u32(), p)
+            m.vertex(p, n, v3(s.style.to_f32(), part, 0.0), 0.0)
+            uv.push(if found { x / ATLAS_SIZE.to_f32() } else { -1.0 })
+            uv.push(if found { y / ATLAS_SIZE.to_f32() } else { -1.0 })
+        }
+    }
+}
+
+/// A wall across x with a round hole: rings from the hole to the outline, and the tube inside.
+fn holed_wall(mut m: Mesh, mut uv: Vec<f32>, s: Solid) {
+    let first = m.count()
+    let white = v3(1.0, 1.0, 1.0)
+    let sides: u64 = 48
+    for i in 0..sides {
+        let inner: [V3; 2] = [V3 {}; 2]
+        let outer: [V3; 2] = [V3 {}; 2]
+        for k in 0..2 {
+            let a = (i + k).to_f32() / sides.to_f32() * 6.2831853
+            let dz = std.f32.cos(a)
+            let dy = std.f32.sin(a)
+            let tz: f32 = if dz > 0.0001 { (s.hi.z - s.hole.z) / dz } else if dz < -0.0001 { (s.lo.z - s.hole.z) / dz } else { 1000.0 }
+            let ty: f32 = if dy > 0.0001 { (s.hi.y - s.hole.y) / dy } else if dy < -0.0001 { (s.lo.y - s.hole.y) / dy } else { 1000.0 }
+            let t = std.f32.min(tz, ty)
+            inner[k] = v3(0.0, s.hole.y + dy * s.hr, s.hole.z + dz * s.hr)
+            outer[k] = v3(0.0, s.hole.y + dy * t, s.hole.z + dz * t)
+        }
+        for side in 0..2 {
+            let x = if side == 0 { s.lo.x } else { s.hi.x }
+            let n = v3(if side == 0 { -1.0 } else { 1.0 }, 0.0, 0.0)
+            let at = v3(x, 0.0, 0.0)
+            m.quad([inner[0].add(at), outer[0].add(at), outer[1].add(at), inner[1].add(at)], [n, n, n, n], white, 0.0)
+        }
+        let n0 = v3(0.0, s.hole.y - inner[0].y, s.hole.z - inner[0].z).unit()
+        let n1 = v3(0.0, s.hole.y - inner[1].y, s.hole.z - inner[1].z).unit()
+        let lo = v3(s.lo.x, 0.0, 0.0)
+        let hi = v3(s.hi.x, 0.0, 0.0)
+        m.quad([inner[0].add(lo), inner[1].add(lo), inner[1].add(hi), inner[0].add(hi)], [n0, n1, n1, n0], white, 0.0)
+    }
+    extra_style(mut m, mut uv, first, s.style, 0.0)
+}
+
+/// Glass jars, drawn last and see-through.
+pub fn build_glass(mut m: Mesh, room: Room) {
+    for id in 0..room.solids.len() {
+        let s = room.solids[id]
+        if s.kind != VASE { continue }
+        let outer = (s.hi.x - s.lo.x) * 0.5
+        let inner = outer - s.hr
+        let half = s.hr * 0.5
+        let top = s.hi.y - s.lo.y
+        let p: [f32; 18] = [0.0, 0.02, outer - half, 0.02, outer, half, outer, top - half, outer - half, top, inner, top - half, inner, s.hr, inner - half, s.hr, 0.0, s.hr]
+        m.lathe(v3((s.lo.x + s.hi.x) * 0.5, s.lo.y, (s.lo.z + s.hi.z) * 0.5), p, 40, v3(0.55, 0.75, 0.85), 1.0)
+    }
+}
+
+/// Decoration that the slime cannot touch or that has its own collision shape. The color holds the style and the moving part.
+fn extra_style(mut m: Mesh, mut uv: Vec<f32>, first: u64, style: u32, part: f32) {
+    for i in first..m.count() {
+        m.data[i * 10 + 6] = style.to_f32()
+        m.data[i * 10 + 7] = part
+        uv.push(-1.0)
+        uv.push(-1.0)
+    }
+}
+
+/// The static and moving geometry of the room. Vertex color: style and part (1 gate, 2 cage, 3 plate, 4 switch).
+pub fn build_room(mut m: Mesh, mut uv: Vec<f32>, room: Room) {
+    let white = v3(1.0, 1.0, 1.0)
+    for id in 0..room.solids.len() {
+        let s = room.solids[id]
+        if s.style == STYLE_CAGE || s.style == STYLE_JAR || s.hidden { continue }
+        if s.kind == PANEL {
+            holed_wall(mut m, mut uv, s)
+            continue
+        }
+        if s.kind == POST {
+            let cx = (s.lo.x + s.hi.x) * 0.5
+            let cz = (s.lo.z + s.hi.z) * 0.5
+            let r = (s.hi.x - s.lo.x) * 0.5
+            let first = m.count()
+            m.rod(v3(cx, 0.0, cz), v3(cx, s.hi.y - 0.35, cz), r, r, 10, white, 0.0)
+            m.rod(v3(cx, s.hi.y - 0.35, cz), v3(cx, s.hi.y, cz), r, 0.01, 10, white, 0.0)
+            extra_style(mut m, mut uv, first, STYLE_BAR, 0.0)
+            continue
+        }
+        let part: f32 = if !s.moving { 0.0 } else if s.style == STYLE_GATE { 1.0 } else if s.style == STYLE_BLOCK_BLUE { 2.0 } else if s.style == STYLE_PLATE { 3.0 } else { 4.0 }
+        room_box(mut m, mut uv, room, id, part)
+    }
+    // Night lamps along the back wall.
+    let lamps: [f32; 3] = [-9.5, 0.2, 9.2]
+    for i in 0..3 {
+        let x = lamps[i]
+        let stem = m.count()
+        m.rod(v3(x, 0.0, -6.2), v3(x, 2.9, -6.2), 0.09, 0.07, 10, white, 0.0)
+        let foot: [f32; 6] = [0.5, 0.0, 0.42, 0.12, 0.0, 0.16]
+        m.lathe(v3(x, 0.0, -6.2), foot, 20, white, 0.0)
+        extra_style(mut m, mut uv, stem, 12, 0.0)
+        let shade = m.count()
+        let profile: [f32; 4] = [0.75, 2.7, 0.36, 3.55]
+        m.lathe(v3(x, 0.0, -6.15), profile, 28, white, 0.0)
+        extra_style(mut m, mut uv, shade, 13, 0.0)
+    }
+}

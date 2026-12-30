@@ -1,0 +1,24 @@
+namespace fluid
+
+fn mission() -> Sim {
+    let s = Sim.new(CAPACITY)
+    load_scene(mut s, CALM, 0.45, true)
+    s
+}
+
+test "three ducks held in the port win the mission" {
+    let s = mission()
+    for b in 0..s.bodies.len() {
+        if s.bodies[b].kind == DUCK { s.bodies[b].pos = v3(PORT_X + 0.2, 0.45, PORT_Z - 0.25) }
+    }
+    for n in 0..30 { goals(mut s) }
+    assert s.game.scored == 3
+    assert s.game.outcome == 1
+}
+
+test "the storm ends the mission when a duck is still out" {
+    let s = mission()
+    for n in 0..2800 { goals(mut s) }
+    assert s.game.outcome == 2
+    assert s.game.scored == 0
+}

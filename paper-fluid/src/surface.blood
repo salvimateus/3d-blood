@@ -1,0 +1,428 @@
+/// The render surface: particles splatted on a grid of twice the resolution, smoothed, and
+/// meshed with surface nets (compare Appendix B of the paper). It runs in its own worker.
+namespace fluid
+
+// One node of padding on each side, which stays empty so that the mesh closes on the glass.
+pub const FX: u64 = 2 * NX + 2
+pub const FY: u64 = 2 * NY + 2
+pub const FZ: u64 = 2 * NZ + 2
+const FH: f32 = DX * 0.5
+const FNODES: u64 = FX * FY * FZ
+const ISO: f32 = 0.5
+pub const VERTEX_OUT: u64 = 8
+
+pub struct Surface {
+    field: Vec<f32>
+    next: Vec<f32>
+    air: Vec<f32>
+    cell_vertex: Vec<u32>
+    pos: Vec<V3>
+    sum: Vec<V3>
+    links: Vec<f32>
+    quads: Vec<u32>
+    top: u64 = 0
+    last_top: u64 = 0
+}
+
+pub fn Surface.new() -> Surface {
+    Surface {
+        field: Vec.filled(FNODES, 0.0f32),
+        next: Vec.filled(FNODES, 0.0f32),
+        air: Vec.filled(FNODES, 0.0f32),
+        cell_vertex: Vec.filled(FNODES, 0u32),
+        pos: [], sum: [], links: [], quads: [],
+    }
+}
+
+/// Adds each particle to its eight nodes, folding what would leave the tank back inside.
+@overflow(wrap)
+fn splat_surface(mut s: Surface, particles: [f32], count: u64, back: f32) {
+    let top: u64 = 0
+    for n in 0..count {
+        let o = n * 6
+        let vx = particles[o + 3]
+        let vy = particles[o + 4]
+        let vz = particles[o + 5]
+        let gx = std.f32.max((particles[o] - vx * back) / FH + 0.5, 0.0)
+        let gy = std.f32.max((particles[o + 1] - vy * back) / FH + 0.5, 0.0)
+        let gz = std.f32.max((particles[o + 2] - vz * back) / FH + 0.5, 0.0)
+        let i = gx.to_u64()
+        let j = gy.to_u64()
+        let k = gz.to_u64()
+        let fx = gx - i.to_f32()
+        let fy = gy - j.to_f32()
+        let fz = gz - k.to_f32()
+        let i0 = std.num.clamp(i, 1, FX - 2)
+        let i1 = std.num.clamp(i + 1, 1, FX - 2)
+        let j0 = std.num.clamp(j, 1, FY - 2)
+        let j1 = std.num.clamp(j + 1, 1, FY - 2)
+        let k0 = std.num.clamp(k, 1, FZ - 2)
+        let k1 = std.num.clamp(k + 1, 1, FZ - 2)
+        let a = j0 * FX + k0 * FX * FY
+        let b = j1 * FX + k0 * FX * FY
+        let c = j0 * FX + k1 * FX * FY
+        let d = j1 * FX + k1 * FX * FY
+        let gy0 = 1.0 - fy
+        let gz0 = 1.0 - fz
+        let wa = gy0 * gz0
+        let wb = fy * gz0
+        let wc = gy0 * fz
+        let wd = fy * fz
+        let l = 1.0 - fx
+        s.next[a + i0] += l * wa
+        s.next[a + i1] += fx * wa
+        s.next[b + i0] += l * wb
+        s.next[b + i1] += fx * wb
+        s.next[c + i0] += l * wc
+        s.next[c + i1] += fx * wc
+        s.next[d + i0] += l * wd
+        s.next[d + i1] += fx * wd
+        // Fast water near the surface takes in air and turns white.
+        let speed2 = vx * vx + vy * vy + vz * vz
+        if speed2 > 1.6 { s.air[a + i0] += std.f32.min((speed2 - 1.6) * 0.35, 1.5) }
+        if j1 > top { top = j1 }
+    }
+    s.top = top
+}
+
+/// One [1, 2, 1] / 4 pass along an axis, reflected at the tank walls.
+@overflow(wrap)
+fn blur(source: Vec<f32>, mut out: Vec<f32>, axis: u32, rows: u64) {
+    let stride = if axis == 0 { 1 } else if axis == 1 { FX } else { FX * FY }
+    for k in 1..FZ - 1 {
+        for j in 1..rows {
+            let row = j * FX + k * FX * FY
+            let low: u64 = if axis == 1 && j == 1 { 0 } else if axis == 2 && k == 1 { 0 } else { stride }
+            let high: u64 = if axis == 1 && j == FY - 2 { 0 } else if axis == 2 && k == FZ - 2 { 0 } else { stride }
+            if axis == 0 {
+                out[row + 1] = source[row + 1] * 0.75 + source[row + 2] * 0.25
+                for i in 2..FX - 2 {
+                    let c = row + i
+                    out[c] = source[c] * 0.5 + (source[c - 1] + source[c + 1]) * 0.25
+                }
+                out[row + FX - 2] = source[row + FX - 2] * 0.75 + source[row + FX - 3] * 0.25
+            } else {
+                let i: u64 = 1
+                let half = std.simd.f32x4.splat(0.5)
+                let quarter = std.simd.f32x4.splat(0.25)
+                while i + 4 <= FX - 1 {
+                    let c = row + i
+                    let sides = std.simd.f32x4.add(std.simd.f32x4.load_slice(source.view_of(), c - low), std.simd.f32x4.load_slice(source.view_of(), c + high))
+                    let v = std.simd.f32x4.add(std.simd.f32x4.mul(std.simd.f32x4.load_slice(source.view_of(), c), half), std.simd.f32x4.mul(sides, quarter))
+                    std.simd.f32x4.store_slice(v, mut out, c)
+                    i += 4
+                }
+                while i < FX - 1 {
+                    let c = row + i
+                    out[c] = source[c] * 0.5 + (source[c - low] + source[c + high]) * 0.25
+                    i += 1
+                }
+            }
+        }
+    }
+}
+
+@inline fn field_at(f: Vec<f32>, p: V3) -> f32 {
+    let gx = clampf(p.x / FH + 0.5, 0.0, (FX - 1).to_f32() - 0.001)
+    let gy = clampf(p.y / FH + 0.5, 0.0, (FY - 1).to_f32() - 0.001)
+    let gz = clampf(p.z / FH + 0.5, 0.0, (FZ - 1).to_f32() - 0.001)
+    let i = gx.to_u64()
+    let j = gy.to_u64()
+    let k = gz.to_u64()
+    let fx = gx - i.to_f32()
+    let fy = gy - j.to_f32()
+    let fz = gz - k.to_f32()
+    let c = i + j * FX + k * FX * FY
+    let a = f[c] + (f[c + 1] - f[c]) * fx
+    let b = f[c + FX] + (f[c + FX + 1] - f[c + FX]) * fx
+    let d = f[c + FX * FY] + (f[c + FX * FY + 1] - f[c + FX * FY]) * fx
+    let e = f[c + FX * FY + FX] + (f[c + FX * FY + FX + 1] - f[c + FX * FY + FX]) * fx
+    let low = a + (b - a) * fy
+    let high = d + (e - d) * fy
+    low + (high - low) * fz
+}
+
+/// Builds the smoothed density. `blend` is the share of the new particles against the last field.
+fn density(mut s: Surface, particles: [f32], count: u64, back: f32, blend: f32) {
+    for i in 0..FNODES {
+        s.next[i] = 0.0
+        s.air[i] = 0.0
+    }
+    splat_surface(mut s, particles, count, back)
+    let rows = std.num.min(std.num.max(s.top, s.last_top) + 4, FY - 1)
+    let tmp = std.mem.take(mut s.next)
+    let work: Vec<f32> = Vec.filled(FNODES, 0.0f32)
+    blur(tmp, mut work, 0, rows)
+    blur(work, mut tmp, 1, rows)
+    blur(tmp, mut work, 2, rows)
+    blur(work, mut tmp, 0, rows)
+    blur(tmp, mut work, 1, rows)
+    blur(work, mut tmp, 2, rows)
+    // The first field has nothing to blend with.
+    let share = if s.last_top == 0 { 1.0 } else { blend }
+    let keep = 1.0 - share
+    for k in 1..FZ - 1 {
+        for j in 1..FY - 1 {
+            let row = j * FX + k * FX * FY
+            for i in 1..FX - 1 {
+                let c = row + i
+                s.field[c] = s.field[c] * keep + std.f32.min(tmp[c], 1.6) * share
+            }
+        }
+    }
+    // Water against the glass: the layer on a wall takes the value of its neighbour inside.
+    for k in 1..FZ - 1 {
+        for j in 1..rows {
+            let row = j * FX + k * FX * FY
+            s.field[row + 1] = std.f32.max(s.field[row + 1], s.field[row + 2])
+            s.field[row + FX - 2] = std.f32.max(s.field[row + FX - 2], s.field[row + FX - 3])
+        }
+    }
+    for j in 1..rows {
+        for i in 1..FX - 1 {
+            let near = i + j * FX + FX * FY
+            let far = i + j * FX + (FZ - 2) * FX * FY
+            s.field[near] = std.f32.max(s.field[near], s.field[near + FX * FY])
+            s.field[far] = std.f32.max(s.field[far], s.field[far - FX * FY])
+        }
+    }
+    s.next = move tmp
+    s.last_top = s.top
+}
+
+/// Vertices close to a wall lie on it, so the water meets the glass with no gap.
+@inline fn snap(x: f32, limit: f32) -> f32 {
+    if x < FH * 0.95 { 0.0 } else if x > limit - FH * 0.95 { limit } else { x }
+}
+
+/// The vertex of one mixed cell: the mean of the crossings on its edges.
+fn crossing(v: [f32; 8]) -> V3 {
+    let sum = v3(0.0, 0.0, 0.0)
+    let count: f32 = 0.0
+    for e in 0..12 {
+        let axis = e / 4
+        let u = e & 1
+        let w = (e >> 1) & 1
+        let a = if axis == 0 { 2 * u + 4 * w } else if axis == 1 { u + 4 * w } else { u + 2 * w }
+        let b = a + (if axis == 0 { 1 } else if axis == 1 { 2 } else { 4 })
+        if (v[a] >= ISO) == (v[b] >= ISO) { continue }
+        let t = (ISO - v[a]) / (v[b] - v[a])
+        let base = v3((a & 1).to_f32(), ((a >> 1) & 1).to_f32(), ((a >> 2) & 1).to_f32())
+        let along = v3(if axis == 0 { t } else { 0.0 }, if axis == 1 { t } else { 0.0 }, if axis == 2 { t } else { 0.0 })
+        sum = sum.add(base.add(along))
+        count += 1.0
+    }
+    sum.scale(1.0 / count)
+}
+
+@overflow(wrap)
+fn surface_nets(mut s: Surface) {
+    s.pos.clear()
+    s.quads.clear()
+    let rows = std.num.min(s.last_top + 4, FY - 1)
+    for k in 0..FZ - 1 {
+        for j in 0..rows {
+            for i in 0..FX - 1 {
+                let c = i + j * FX + k * FX * FY
+                let v: [f32; 8] = [
+                    s.field[c], s.field[c + 1], s.field[c + FX], s.field[c + FX + 1],
+                    s.field[c + FX * FY], s.field[c + FX * FY + 1], s.field[c + FX * FY + FX], s.field[c + FX * FY + FX + 1],
+                ]
+                let inside: u32 = 0
+                for corner in 0..8 { if v[corner] >= ISO { inside += 1 } }
+                if inside == 0 || inside == 8 { continue }
+                let at = crossing(v)
+                let p = v3(i.to_f32() - 0.5 + at.x, j.to_f32() - 0.5 + at.y, k.to_f32() - 0.5 + at.z).scale(FH)
+                s.cell_vertex[c] = s.pos.len().to_u32()
+                s.pos.push(v3(snap(p.x, LX), snap(p.y, LY), snap(p.z, LZ)))
+
+                // Quads of the three grid edges that end at this cell's far corner from below.
+                for axis in 0..3 {
+                    let step = if axis == 0 { 1 } else if axis == 1 { FX } else { FX * FY }
+                    let b = if axis == 0 { FX } else if axis == 1 { FX * FY } else { 1 }
+                    let d = if axis == 0 { FX * FY } else if axis == 1 { 1 } else { FX }
+                    // The edge starts at the cell's first corner: the other three cells are behind.
+                    let ok = if axis == 0 { j > 0 && k > 0 } else if axis == 1 { k > 0 && i > 0 } else { i > 0 && j > 0 }
+                    if !ok { continue }
+                    let first = s.field[c] >= ISO
+                    if first == (s.field[c + step] >= ISO) { continue }
+                    let q0 = s.cell_vertex[c - b - d]
+                    let q1 = s.cell_vertex[c - d]
+                    let q2 = s.cell_vertex[c]
+                    let q3 = s.cell_vertex[c - b]
+                    if first {
+                        s.quads.push(q0); s.quads.push(q1); s.quads.push(q2); s.quads.push(q3)
+                    } else {
+                        s.quads.push(q0); s.quads.push(q3); s.quads.push(q2); s.quads.push(q1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Laplacian smoothing that keeps vertices on the glass where they are along its normal.
+fn relax(mut s: Surface, amount: f32) {
+    let n = s.pos.len()
+    s.sum.clear()
+    s.links.clear()
+    for i in 0..n {
+        s.sum.push(v3(0.0, 0.0, 0.0))
+        s.links.push(0.0)
+    }
+    for q in 0..s.quads.len() / 4 {
+        for e in 0..4 {
+            let a = s.quads[q * 4 + e].to_u64()
+            let b = s.quads[q * 4 + (e + 1) % 4].to_u64()
+            s.sum[a] = s.sum[a].add(s.pos[b])
+            s.sum[b] = s.sum[b].add(s.pos[a])
+            s.links[a] += 1.0
+            s.links[b] += 1.0
+        }
+    }
+    for i in 0..n {
+        if s.links[i] == 0.0 { continue }
+        let p = s.pos[i]
+        let m = p.add(s.sum[i].scale(1.0 / s.links[i]).sub(p).scale(amount))
+        let x = if p.x <= 0.0 || p.x >= LX { p.x } else { m.x }
+        let y = if p.y <= 0.0 { p.y } else { m.y }
+        let z = if p.z <= 0.0 || p.z >= LZ { p.z } else { m.z }
+        s.pos[i] = v3(x, y, z)
+    }
+}
+
+/// Height of the surface in the columns just inside one wall, smoothed along the wall.
+/// `axis` 0 walks along x (front and back walls), 2 along z; `layer` is the fixed node of the other.
+fn profile(s: Surface, axis: u32, layer: u64, mut out: Vec<f32>) {
+    let count = if axis == 0 { FX } else { FZ }
+    out.clear()
+    for a in 0..count {
+        let i = if axis == 0 { std.num.clamp(a, 1, FX - 2) } else { layer }
+        let k = if axis == 0 { layer } else { std.num.clamp(a, 1, FZ - 2) }
+        let j: u64 = 1
+        while j + 2 < FY && s.field[i + (j + 1) * FX + k * FX * FY] >= ISO { j += 1 }
+        let low = s.field[i + j * FX + k * FX * FY]
+        let high = s.field[i + (j + 1) * FX + k * FX * FY]
+        let t = if low >= ISO && low > high { clampf((low - ISO) / (low - high), 0.0, 1.0) } else { 0.0 }
+        out.push(if low >= ISO { (j.to_f32() - 0.5 + t) * FH } else { -1.0 })
+    }
+    for pass in 0..5 {
+        let before = out[0]
+        for a in 1..count - 1 {
+            let here = out[a]
+            if here >= 0.0 && before >= 0.0 && out[a + 1] >= 0.0 { out[a] = here * 0.5 + (before + out[a + 1]) * 0.25 }
+            before = here
+        }
+    }
+}
+
+/// Lays the top edge of the water on each glass face along the smoothed height, so that the
+/// contact line has no steps.
+fn level_waterline(mut s: Surface) {
+    let line: Vec<f32> = []
+    for wall in 0..4 {
+        let axis: u32 = if wall < 2 { 0 } else { 2 }
+        let layer = if wall == 0 { 2 } else if wall == 1 { FZ - 3 } else if wall == 2 { 2 } else { FX - 3 }
+        profile(s, axis, layer, mut line)
+        let plane = if wall == 0 { 0.0 } else if wall == 1 { LZ } else if wall == 2 { 0.0 } else { LX }
+        for v in 0..s.pos.len() {
+            let p = s.pos[v]
+            let off = std.f32.abs((if axis == 0 { p.z } else { p.x }) - plane)
+            if off > FH * 1.6 { continue }
+            let at = (if axis == 0 { p.x } else { p.z }) / FH + 0.5
+            let a = std.num.min(std.f32.max(at, 0.0).to_u64(), line.len() - 2)
+            if line[a] < 0.0 || line[a + 1] < 0.0 { continue }
+            let h = line[a] + (line[a + 1] - line[a]) * clampf(at - a.to_f32(), 0.0, 1.0)
+            let dy = p.y - h
+            // Only the rim: thrown water and the face far below keep their shape.
+            if dy < 0.0 - FH * 1.7 || dy > FH * 1.7 { continue }
+            let share = if off < FH * 0.1 { 1.0 } else { 0.6 }
+            s.pos[v].y = p.y - dy * share
+        }
+    }
+}
+
+/// Writes vertices (position, normal, air, depth below) and triangles. Returns the index count.
+fn write_mesh(s: Surface, mut verts: [f32], mut indices: [u32]) -> u64 {
+    let n = std.num.min(s.pos.len(), verts.len() / VERTEX_OUT)
+    let e = FH * 1.1
+    for i in 0..n {
+        let p = s.pos[i]
+        let g = v3(
+            field_at(s.field, v3(p.x - e, p.y, p.z)) - field_at(s.field, v3(p.x + e, p.y, p.z)),
+            field_at(s.field, v3(p.x, p.y - e, p.z)) - field_at(s.field, v3(p.x, p.y + e, p.z)),
+            field_at(s.field, v3(p.x, p.y, p.z - e)) - field_at(s.field, v3(p.x, p.y, p.z + e)),
+        )
+        let normal = g.unit()
+        // Faces on the glass keep the flat normal of the glass.
+        if p.x <= 0.0001 && normal.x < -0.5 { normal = v3(-1.0, 0.0, 0.0) }
+        if p.x >= LX - 0.0001 && normal.x > 0.5 { normal = v3(1.0, 0.0, 0.0) }
+        if p.z <= 0.0001 && normal.z < -0.5 { normal = v3(0.0, 0.0, -1.0) }
+        if p.z >= LZ - 0.0001 && normal.z > 0.5 { normal = v3(0.0, 0.0, 1.0) }
+        if p.y <= 0.0001 && normal.y < -0.5 { normal = v3(0.0, -1.0, 0.0) }
+        let o = i * VERTEX_OUT
+        verts[o] = p.x
+        verts[o + 1] = p.y
+        verts[o + 2] = p.z
+        verts[o + 3] = normal.x
+        verts[o + 4] = normal.y
+        verts[o + 5] = normal.z
+        // Foam lies on the open surface only: none where water stands above.
+        let above = field_at(s.field, v3(p.x, p.y + FH * 3.0, p.z))
+        let open = clampf(1.0 - (above - 0.1) * 3.0, 0.0, 1.0)
+        verts[o + 6] = std.f32.min(field_at(s.air, v3(p.x, p.y - FH, p.z)) * 0.5, 1.0) * open
+        // How much water lies just under the surface here: thin sheets read lighter.
+        verts[o + 7] = field_at(s.field, p.sub(normal.scale(FH * 2.5)))
+    }
+    let written: u64 = 0
+    for q in 0..s.quads.len() / 4 {
+        let a = s.quads[q * 4]
+        let b = s.quads[q * 4 + 1]
+        let c = s.quads[q * 4 + 2]
+        let d = s.quads[q * 4 + 3]
+        if written + 6 > indices.len() { break }
+        if a.to_u64() >= n || b.to_u64() >= n || c.to_u64() >= n || d.to_u64() >= n { continue }
+        indices[written] = a
+        indices[written + 1] = b
+        indices[written + 2] = c
+        indices[written + 3] = a
+        indices[written + 4] = c
+        indices[written + 5] = d
+        written += 6
+    }
+    written
+}
+
+/// Particles that the surface cannot hold, to draw as single drops.
+fn loose(s: Surface, particles: [f32], count: u64, back: f32, mut out: [f32]) -> u64 {
+    let found: u64 = 0
+    for n in 0..count {
+        let o = n * 6
+        let p = v3(particles[o] - particles[o + 3] * back, particles[o + 1] - particles[o + 4] * back, particles[o + 2] - particles[o + 5] * back)
+        if field_at(s.field, p) > 0.3 || (found + 1) * 8 > out.len() { continue }
+        let at = found * 8
+        out[at] = p.x
+        out[at + 1] = p.y
+        out[at + 2] = p.z
+        out[at + 3] = 1.0
+        out[at + 4] = particles[o + 3]
+        out[at + 5] = particles[o + 4]
+        out[at + 6] = particles[o + 5]
+        out[at + 7] = 3.0
+        found += 1
+    }
+    found
+}
+
+/// `counts` receives vertices, indices and loose drops.
+pub fn Surface.build(mut s: Surface, particles: [f32], count: u64, back: f32, blend: f32, mut verts: [f32], mut indices: [u32], mut drops: [f32], mut counts: [u32]) {
+    density(mut s, particles, count, back, blend)
+    surface_nets(mut s)
+    relax(mut s, 0.65)
+    relax(mut s, 0.5)
+    level_waterline(mut s)
+    let written = write_mesh(s, mut verts, mut indices)
+    counts[0] = std.num.min(s.pos.len(), verts.len() / VERTEX_OUT).to_u32()
+    counts[1] = written.to_u32()
+    counts[2] = loose(s, particles, count, back, mut drops).to_u32()
+}

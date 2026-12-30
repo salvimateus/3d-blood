@@ -1,0 +1,334 @@
+/// Particle life: seeding, the jittered advection of Eqs. 10 to 12, collisions, sorting and white water.
+namespace fluid
+
+const MARGIN: f32 = 0.2 * DX
+
+pub fn Sim.add(mut s: Sim, p: V3, v: V3) -> bool {
+    if s.n >= s.px.len() { return false }
+    let i = s.n
+    s.px[i] = p.x
+    s.py[i] = p.y
+    s.pz[i] = p.z
+    s.vx[i] = v.x
+    s.vy[i] = v.y
+    s.vz[i] = v.z
+    s.lag[i] = 0.0
+    for d in 0..9 { s.affine[i * 9 + d] = 0.0 }
+    s.n += 1
+    true
+}
+
+/// Fills a box of water with eight jittered particles per cell, clear of obstacles and toys.
+pub fn Sim.fill(mut s: Sim, lo: V3, hi: V3) {
+    let h = DX * 0.5
+    let nx = ((hi.x - lo.x) / h).to_u64()
+    let ny = ((hi.y - lo.y) / h).to_u64()
+    let nz = ((hi.z - lo.z) / h).to_u64()
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                let seed = (i + nx * (j + ny * k)).to_u32()
+                let jitter = v3(hash(seed, 1) - 0.5, hash(seed, 2) - 0.5, hash(seed, 3) - 0.5).scale(h * 0.6)
+                let p = lo.add(v3(i.to_f32() + 0.5, j.to_f32() + 0.5, k.to_f32() + 0.5).scale(h)).add(jitter)
+                if static_distance(s.obstacles.view_of(), p) < MARGIN || s.inside_body(p) { continue }
+                if !s.add(p, v3(0.0, 0.0, 0.0)) { return }
+            }
+        }
+    }
+}
+
+pub fn Sim.inside_body(s: Sim, p: V3) -> bool {
+    for b in 0..s.bodies.len() {
+        let body = s.bodies[b]
+        if body_sdf(body.kind, body.q.inverse_rotate(p.sub(body.pos))) < MARGIN { return true }
+    }
+    false
+}
+
+/// Pushes a point out of the walls, the obstacles and the toys.
+@overflow(wrap)
+fn collide(s: Sim, p: V3) -> V3 {
+    // The open port is the one gap in the walls.
+    let back = if s.drain.open && in_port(p) { LZ + 0.2 } else { LZ - MARGIN }
+    let r = v3(clampf(p.x, MARGIN, LX - MARGIN), clampf(p.y, MARGIN, LY - MARGIN), clampf(p.z, MARGIN, back))
+    let gi = (r.x / DX + 0.5).to_u64()
+    let gj = (r.y / DX + 0.5).to_u64()
+    // A particle in the port is already a little past the last node.
+    let gk = std.num.min((r.z / DX + 0.5).to_u64(), NZ)
+    if s.sdf[gi + SY * gj + SZ * gk] > 1.5 * DX { return r }
+    for i in 0..s.obstacles.len() {
+        let o = s.obstacles[i]
+        let d = o.sdf(r)
+        if d < MARGIN {
+            let e = 0.004
+            let n = v3(
+                o.sdf(v3(r.x + e, r.y, r.z)) - d,
+                o.sdf(v3(r.x, r.y + e, r.z)) - d,
+                o.sdf(v3(r.x, r.y, r.z + e)) - d,
+            ).unit()
+            r = r.add(n.scale(MARGIN - d))
+        }
+    }
+    for b in 0..s.bodies.len() {
+        let body = s.bodies[b]
+        let rel = r.sub(body.pos)
+        let bound = body_bound(body.kind) + MARGIN
+        if rel.dot(rel) > bound * bound { continue }
+        let l = body.q.inverse_rotate(rel)
+        let d = body_sdf(body.kind, l)
+        if d < MARGIN {
+            let e = 0.004
+            let n = v3(
+                body_sdf(body.kind, v3(l.x + e, l.y, l.z)) - d,
+                body_sdf(body.kind, v3(l.x, l.y + e, l.z)) - d,
+                body_sdf(body.kind, v3(l.x, l.y, l.z + e)) - d,
+            ).unit()
+            r = r.add(body.q.rotate(n).scale(MARGIN - d))
+        }
+    }
+    v3(clampf(r.x, MARGIN, LX - MARGIN), clampf(r.y, MARGIN, LY - MARGIN), clampf(r.z, MARGIN, back))
+}
+
+/// Eq. 11: each particle runs for its own time, sub-stepped to a local CFL number of one.
+@overflow(wrap)
+pub fn advect(mut s: Sim) {
+    let dt = s.dt
+    let jitter = s.method == ST_FLIP
+    let step = s.step_count
+    let fastest = 0.0
+    let i: u64 = 0
+    s.drain.out_count = 0
+    s.drain.out_velocity = v3(0.0, 0.0, 0.0)
+    while i < s.n {
+        let p = v3(s.px[i], s.py[i], s.pz[i])
+        let v = v3(s.vx[i], s.vy[i], s.vz[i])
+        let speed = v.length()
+        if speed > fastest { fastest = speed }
+        let act = dt
+        if jitter {
+            // Calm regions get less jitter (Section 3.10).
+            let gamma = GAMMA * smooth01(speed * dt / DX)
+            let xi = hash(i.to_u32(), step) - 0.5
+            act = clampf(dt + s.lag[i] + gamma * xi * dt, 0.0, 2.0 * dt)
+            s.lag[i] = dt + s.lag[i] - act
+        } else {
+            s.lag[i] = 0.0
+        }
+        let g = velocity_at(s, p)
+        let travel = std.f32.max(g.length(), speed) * act / DX
+        let steps = std.num.min(travel.to_u64() + 1, 6)
+        let h = act / steps.to_f32()
+        for sub in 0..steps {
+            let k1 = if sub == 0 { g } else { velocity_at(s, p) }
+            let middle = p.add(k1.scale(h * 0.5))
+            let k2 = velocity_at(s, v3(clampf(middle.x, 0.0, LX), clampf(middle.y, 0.0, LY), clampf(middle.z, 0.0, LZ)))
+            let moved = p.add(k2.scale(h))
+            p = collide(s, moved)
+            // What a wall took from the motion it also takes from the particle.
+            let push = p.sub(moved)
+            if push.dot(push) > 0.000001 {
+                let n = push.unit()
+                let into = v.dot(n)
+                if into < 0.0 { v = v.sub(n.scale(into)) }
+            }
+        }
+        // Through the port and out of the grid: the particle joins the jet.
+        if p.z >= LZ {
+            s.drain.out_count += 1
+            let going = velocity_at(s, v3(p.x, p.y, LZ - 0.01))
+            s.drain.out_velocity = s.drain.out_velocity.add(going)
+            s.remove(i)
+            continue
+        }
+        s.px[i] = p.x
+        s.py[i] = p.y
+        s.pz[i] = p.z
+        s.vx[i] = v.x
+        s.vy[i] = v.y
+        s.vz[i] = v.z
+        i += 1
+    }
+    s.cfl = fastest * dt / DX
+}
+
+/// Moves particles out of the toys after the toys moved.
+@overflow(wrap)
+pub fn evict(mut s: Sim) {
+    for i in 0..s.n {
+        let p = v3(s.px[i], s.py[i], s.pz[i])
+        let gi = (p.x / DX + 0.5).to_u64()
+        let gj = (p.y / DX + 0.5).to_u64()
+        let gk = (p.z / DX + 0.5).to_u64()
+        if s.sdf[gi + SY * gj + SZ * gk] > 1.5 * DX { continue }
+        let r = collide(s, p)
+        // Water squeezed between a toy and a wall has no way out, so it comes up over the toy.
+        for b in 0..s.bodies.len() {
+            let body = s.bodies[b]
+            let rel = r.sub(body.pos)
+            let bound = body_bound(body.kind)
+            if rel.dot(rel) > bound * bound { continue }
+            if body_sdf(body.kind, body.q.inverse_rotate(rel)) < -0.004 {
+                r.y = std.f32.min(body.pos.y + bound + MARGIN, LY - MARGIN)
+            }
+        }
+        s.px[i] = r.x
+        s.py[i] = r.y
+        s.pz[i] = r.z
+    }
+}
+
+/// Sorts the particles by cell, for locality in the transfers.
+pub fn sort_particles(mut s: Sim) {
+    for i in 0..=NODES { s.order_start[i] = 0 }
+    for p in 0..s.n {
+        let c = (s.px[p] / DX).to_u64() + SY * (s.py[p] / DX).to_u64() + SZ * (s.pz[p] / DX).to_u64()
+        s.key[p] = c.to_u32()
+        s.order_start[c + 1] += 1
+    }
+    for i in 0..NODES { s.order_start[i + 1] += s.order_start[i] }
+    for p in 0..s.n {
+        let c = s.key[p].to_u64()
+        s.key[p] = s.order_start[c]
+        s.order_start[c] += 1
+    }
+    permute(mut s.px, mut s.swap, s.key, s.n)
+    permute(mut s.py, mut s.swap, s.key, s.n)
+    permute(mut s.pz, mut s.swap, s.key, s.n)
+    permute(mut s.vx, mut s.swap, s.key, s.n)
+    permute(mut s.vy, mut s.swap, s.key, s.n)
+    permute(mut s.vz, mut s.swap, s.key, s.n)
+    permute(mut s.lag, mut s.swap, s.key, s.n)
+    if s.method == APIC {
+        let old = s.affine.clone()
+        for p in 0..s.n {
+            let to = s.key[p].to_u64()
+            for d in 0..9 { s.affine[to * 9 + d] = old[p * 9 + d] }
+        }
+    }
+}
+
+fn permute(mut values: Vec<f32>, mut swap: Vec<f32>, to: Vec<u32>, n: u64) {
+    for p in 0..n { swap[to[p].to_u64()] = values[p] }
+    for p in 0..n { values[p] = swap[p] }
+}
+
+pub fn Sim.spray(mut s: Sim, pos: V3, vel: V3, kind: u32, life: f32) {
+    s.drops[s.next_drop] = Drop { pos, vel, life, kind }
+    s.next_drop = (s.next_drop + 1) % SECONDARY
+}
+
+/// Cell phase field at a point, zero in air.
+@overflow(wrap)
+pub fn Sim.fill_at(s: Sim, p: V3) -> f32 {
+    let i = std.num.min((p.x / DX).to_u64(), NX - 1)
+    let j = std.num.min((p.y / DX).to_u64(), NY - 1)
+    let k = std.num.min((p.z / DX).to_u64(), NZ - 1)
+    s.mc[i + SY * j + SZ * k] / PPC
+}
+
+/// Spawns white water where fast particles break the surface or hit it, then moves it.
+pub fn white_water(mut s: Sim) {
+    let dt = s.dt
+    let step = s.step_count
+    let splash = 0.0
+    for i in 0..s.n {
+        let v = v3(s.vx[i], s.vy[i], s.vz[i])
+        let speed2 = v.dot(v)
+        // Thick liquids neither spray nor foam.
+        if speed2 < 1.7 || s.viscosity > 0.05 { continue }
+        let p = v3(s.px[i], s.py[i], s.pz[i])
+        let here = s.fill_at(p)
+        let above = s.fill_at(v3(p.x, p.y + 1.5 * DX, p.z))
+        if above > 0.35 { continue }
+        let energy = std.f32.min((speed2 - 1.7) * 0.25, 1.0)
+        splash += energy
+        let roll = hash(i.to_u32(), step.wrapping_mul(31))
+        if roll > energy * 0.035 { continue }
+        let spread = v3(hash(i.to_u32(), step + 1) - 0.5, hash(i.to_u32(), step + 2), hash(i.to_u32(), step + 3) - 0.5)
+        if here < 0.45 {
+            s.spray(p, v.add(spread.scale(0.5)), 0, 0.5 + roll * 8.0)
+        } else if hash(i.to_u32(), step + 5) < 0.6 {
+            s.spray(p.add(spread.scale(DX)), v.scale(0.5), 1, 1.2 + hash(i.to_u32(), step + 4) * 2.5)
+        } else {
+            // A plunging wave drags air under: small bubbles that rise again.
+            s.spray(v3(p.x + spread.x * DX, std.f32.max(p.y - 0.05 - spread.y * 0.08, 0.03), p.z + spread.z * DX), v.scale(0.25), 2, 0.8 + roll * 20.0)
+        }
+    }
+    s.splash = splash
+    let g = s.gravity()
+    for d in 0..SECONDARY {
+        let drop = s.drops[d]
+        if drop.life <= 0.0 { continue }
+        // Kind 4 splashes in the tub, outside the grid.
+        if drop.kind == 4 {
+            drop.vel = drop.vel.add(g.scale(dt))
+            drop.pos = drop.pos.add(drop.vel.scale(dt))
+            drop.life -= dt
+            s.drops[d] = drop
+            continue
+        }
+        let fill = s.fill_at(drop.pos)
+        let kind = drop.kind
+        // Spray that falls back in turns to foam; foam and bubbles belong to the water.
+        if kind == 0 && fill > 0.3 { kind = 1 }
+        if kind == 1 && fill < 0.04 { kind = 0 }
+        if kind == 0 {
+            drop.vel = drop.vel.add(g.scale(dt))
+        } else {
+            let flow = velocity_at(s, drop.pos)
+            let top = s.surface_at(drop.pos.x, drop.pos.z, drop.pos.y - DX)
+            if kind == 2 {
+                // Bubbles rise through the water and end as foam.
+                drop.vel = v3(flow.x * 0.7, flow.y * 0.5 + 0.4, flow.z * 0.7)
+                if drop.pos.y >= top - 0.02 { kind = 1 }
+            } else {
+                // Foam is a thin layer that rides the surface.
+                drop.vel = v3(flow.x, 0.0, flow.z)
+                drop.pos.y = top + 0.006
+            }
+        }
+        drop.pos = drop.pos.add(drop.vel.scale(dt))
+        drop.life -= dt
+        drop.kind = kind
+        let c = v3(clampf(drop.pos.x, MARGIN, LX - MARGIN), clampf(drop.pos.y, MARGIN, LY - MARGIN), clampf(drop.pos.z, MARGIN, LZ - MARGIN))
+        if c.y <= MARGIN && kind == 0 { drop.life = 0.0 }
+        drop.pos = c
+        s.drops[d] = drop
+    }
+}
+
+/// Positions for the surface builder, brought back to the global time (Algorithm 1, lines 31 to 34),
+/// and the velocities it uses to interpolate between steps.
+pub fn export_particles(s: Sim, mut out: [f32]) -> u64 {
+    let count = std.num.min(s.n, out.len() / 6)
+    for i in 0..count {
+        let o = i * 6
+        let lag = s.lag[i]
+        out[o] = clampf(s.px[i] + s.vx[i] * lag, 0.0, LX)
+        out[o + 1] = clampf(s.py[i] + s.vy[i] * lag, 0.0, LY)
+        out[o + 2] = clampf(s.pz[i] + s.vz[i] * lag, 0.0, LZ)
+        out[o + 3] = s.vx[i]
+        out[o + 4] = s.vy[i]
+        out[o + 5] = s.vz[i]
+    }
+    count
+}
+
+pub fn export_drops(s: Sim, mut out: [f32]) -> u64 {
+    let count: u64 = 0
+    for d in 0..SECONDARY {
+        let drop = s.drops[d]
+        if drop.life <= 0.0 || (count + 1) * 8 > out.len() { continue }
+        let o = count * 8
+        out[o] = drop.pos.x
+        out[o + 1] = drop.pos.y
+        out[o + 2] = drop.pos.z
+        out[o + 3] = std.f32.min(drop.life, 1.0)
+        out[o + 4] = drop.vel.x
+        out[o + 5] = drop.vel.y
+        out[o + 6] = drop.vel.z
+        out[o + 7] = drop.kind.to_f32()
+        count += 1
+    }
+    count
+}

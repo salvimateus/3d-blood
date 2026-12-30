@@ -1,0 +1,39 @@
+namespace grains
+
+@derive(Copy)
+pub struct V3 {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+}
+
+@inline pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+@inline pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+@inline pub fn V3.scale(a: V3, s: f32) -> V3 { v3(a.x * s, a.y * s, a.z * s) }
+@inline pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+@inline pub fn V3.len(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+
+pub fn V3.unit(a: V3) -> V3 {
+    let l = a.len()
+    if l < 0.000001 { return v3(0.0, 1.0, 0.0) }
+    a.scale(1.0 / l)
+}
+
+@inline pub fn minf(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline pub fn maxf(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+@inline pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 { maxf(lo, minf(hi, x)) }
+@inline pub fn absf(a: f32) -> f32 { if a < 0.0 { 0.0 - a } else { a } }
+
+/// Small deterministic hash, for colors, sizes and group limits.
+@overflow(wrap)
+pub fn hash32(a: u32) -> u32 {
+    let x = a * 0x9E37_79B9 + 0x7F4A_7C15
+    x = (x ^ (x >> 16)) * 0x85EB_CA6B
+    x = (x ^ (x >> 13)) * 0xC2B2_AE35
+    x ^ (x >> 16)
+}
+
+/// Uniform in [0, 1).
+pub fn rand01(seed: u32) -> f32 { (hash32(seed) >> 8).to_f32() / 16777216.0 }

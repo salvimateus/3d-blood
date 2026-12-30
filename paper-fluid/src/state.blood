@@ -1,0 +1,193 @@
+/// All simulation state. One instance lives behind a handle in the physics worker.
+namespace fluid
+
+pub const ST_FLIP: u32 = 0
+pub const FLIP: u32 = 1
+pub const APIC: u32 = 2
+
+pub const BOAT: u32 = 0
+pub const DUCK: u32 = 1
+pub const CRATE: u32 = 2
+pub const BALL: u32 = 3
+pub const BARREL: u32 = 4
+
+@derive(Copy)
+pub struct Body {
+    kind: u32 = 0
+    pos: V3 = V3 {}
+    q: Q = Q {}
+    vel: V3 = V3 {}
+    omega: V3 = V3 {}
+    mass: f32 = 1.0
+    /// Diagonal of the inverse inertia tensor in the body frame.
+    inv_inertia: V3 = V3 {}
+    /// Share of the collision spheres that touch water.
+    wet: f32 = 0.0
+    resting: bool = false
+    /// A sinking toy that lies on the floor: static in the pressure solve.
+    grounded: bool = false
+    in_port: f32 = 0.0
+    scored: bool = false
+}
+
+/// An axis-aligned static obstacle: a box, or a vertical cylinder when `radius` is positive.
+@derive(Copy)
+pub struct Obstacle {
+    center: V3
+    half: V3
+    radius: f32 = 0.0
+}
+
+/// The flux that one pressure cell sends into one rigid body (Batty et al. 2007).
+@derive(Copy)
+pub struct Couple {
+    cell: u32
+    body: u32
+    j: [f32; 6]
+}
+
+@derive(Copy)
+pub struct Drop {
+    pos: V3 = V3 {}
+    vel: V3 = V3 {}
+    life: f32 = 0.0
+    /// 0 spray, 1 foam, 2 bubble.
+    kind: u32 = 0
+}
+
+pub struct Sim {
+    // Particles.
+    n: u64 = 0
+    px: Vec<f32>
+    py: Vec<f32>
+    pz: Vec<f32>
+    vx: Vec<f32>
+    vy: Vec<f32>
+    vz: Vec<f32>
+    /// The time residual of Eq. 11: global time minus particle time.
+    lag: Vec<f32>
+    /// Affine matrices of APIC, nine values each.
+    affine: Vec<f32>
+
+    // MAC grid. Faces and cells share one index layout.
+    u: Vec<f32>
+    v: Vec<f32>
+    w: Vec<f32>
+    u0: Vec<f32>
+    v0: Vec<f32>
+    w0: Vec<f32>
+    mu: Vec<f32>
+    mv: Vec<f32>
+    mw: Vec<f32>
+    mc: Vec<f32>
+    /// Open fraction of each face.
+    au: Vec<f32>
+    av: Vec<f32>
+    aw: Vec<f32>
+    /// Pressure gradient weight of each face, beta over alpha of Eq. 15.
+    ku: Vec<f32>
+    kv: Vec<f32>
+    kw: Vec<f32>
+    valid_u: Vec<u32>
+    valid_v: Vec<u32>
+    valid_w: Vec<u32>
+    scratch: Vec<u32>
+    /// Signed distance to particles, for the ghost fluid surface of the compared methods.
+    level: Vec<f32>
+
+    // Solids.
+    static_sdf: Vec<f32>
+    sdf: Vec<f32>
+    owner: Vec<u32>
+    obstacles: Vec<Obstacle>
+    bodies: Vec<Body>
+    couples: Vec<Couple>
+    /// First entry in `couples` of each body, and one past the last.
+    couple_start: Vec<u64>
+
+    // Pressure.
+    liquid: Vec<u32>
+    cells: Vec<u32>
+    q: Vec<f32>
+    rhs: Vec<f32>
+    residual: Vec<f32>
+    aux: Vec<f32>
+    search: Vec<f32>
+    applied: Vec<f32>
+    diag: Vec<f32>
+    ax: Vec<f32>
+    ay: Vec<f32>
+    az: Vec<f32>
+    precon: Vec<f32>
+
+    // Secondary particles.
+    drops: Vec<Drop>
+    next_drop: u64 = 0
+
+    // Sorting.
+    order_start: Vec<u32>
+    swap: Vec<f32>
+    key: Vec<u32>
+
+    // Settings.
+    method: u32 = 0
+    viscosity: f32 = 0.0
+    gravity_scale: f32 = 1.0
+    dt: f32 = 0.0333333
+    last_dt: f32 = 0.0333333
+    /// Share of the density error that the position correction removes each step.
+    drift: f32 = 0.5
+    /// Whether the bodies take part in the matrix.
+    rigid: bool = true
+
+    game: Game
+    drain: Drain
+    /// Particles of the scene at its start, so that the volume figure ignores the drained water.
+    n_start: u64 = 0
+
+    // Statistics.
+    step_count: u32 = 0
+    time: f32 = 0.0
+    iterations: u32 = 0
+    divergence_max: f32 = 0.0
+    divergence_mean: f32 = 0.0
+    volume: f32 = 0.0
+    volume_start: f32 = 0.0
+    kinetic: f32 = 0.0
+    potential: f32 = 0.0
+    splash: f32 = 0.0
+    impact: f32 = 0.0
+    cfl: f32 = 0.0
+}
+
+fn zeros(n: u64) -> Vec<f32> { Vec.filled(n, 0.0f32) }
+fn flags(n: u64) -> Vec<u32> { Vec.filled(n, 0u32) }
+
+pub fn Sim.new(capacity: u64) -> Sim {
+    Sim {
+        px: zeros(capacity), py: zeros(capacity), pz: zeros(capacity),
+        vx: zeros(capacity), vy: zeros(capacity), vz: zeros(capacity),
+        lag: zeros(capacity),
+        affine: zeros(capacity * 9),
+        u: zeros(NODES), v: zeros(NODES), w: zeros(NODES),
+        u0: zeros(NODES), v0: zeros(NODES), w0: zeros(NODES),
+        mu: zeros(NODES), mv: zeros(NODES), mw: zeros(NODES), mc: zeros(NODES),
+        au: zeros(NODES), av: zeros(NODES), aw: zeros(NODES),
+        ku: zeros(NODES), kv: zeros(NODES), kw: zeros(NODES),
+        valid_u: flags(NODES), valid_v: flags(NODES), valid_w: flags(NODES),
+        scratch: flags(NODES),
+        level: zeros(NODES),
+        static_sdf: zeros(NODES), sdf: zeros(NODES), owner: flags(NODES),
+        obstacles: [], bodies: [], couples: [], couple_start: [],
+        liquid: flags(NODES), cells: [],
+        q: zeros(NODES), rhs: zeros(NODES), residual: zeros(NODES), aux: zeros(NODES),
+        search: zeros(NODES), applied: zeros(NODES), diag: zeros(NODES),
+        ax: zeros(NODES), ay: zeros(NODES), az: zeros(NODES), precon: zeros(NODES),
+        drops: Vec.filled(SECONDARY, Drop {}),
+        order_start: flags(NODES + 1),
+        swap: zeros(capacity),
+        key: flags(capacity),
+        game: Game {},
+        drain: Drain.new(),
+    }
+}

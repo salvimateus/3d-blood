@@ -1,0 +1,204 @@
+/// Geometry of the water outside the tank and the pose of the cap, built for each drawn frame.
+/// Vertices have the layout of the water surface: position, normal, whiteness and body.
+namespace fluid
+
+const SIDES: u64 = 16
+
+struct Sheet { at: u64 = 0, written: u64 = 0 }
+
+fn emit(mut s: Sheet, mut verts: [f32], p: V3, n: V3, air: f32, body: f32) {
+    let o = s.at * VERTEX_OUT
+    if o + VERTEX_OUT > verts.len() { return }
+    verts[o] = p.x
+    verts[o + 1] = p.y
+    verts[o + 2] = p.z
+    verts[o + 3] = n.x
+    verts[o + 4] = n.y
+    verts[o + 5] = n.z
+    verts[o + 6] = air
+    verts[o + 7] = body
+    s.at += 1
+}
+
+fn quad(mut s: Sheet, mut indices: [u32], a: u64, b: u64, c: u64, d: u64) {
+    if s.written + 6 > indices.len() { return }
+    let tri: [u64; 6] = [a, b, c, a, c, d]
+    for i in 0..6 { indices[s.written + i] = tri[i].to_u32() }
+    s.written += 6
+}
+
+/// One cross section of the jet: centre, velocity and radius.
+@derive(Copy)
+struct Cut { p: V3, v: V3, r: f32, age: f32 }
+
+/// Water that left during one step, or a moment between two steps.
+@derive(Copy)
+struct Flow { v0: V3, water: f32, age: f32 }
+
+fn flow(state: [f32], n: u64, since: f32) -> Flow {
+    let o = n * SLICE
+    // The volume of a step is noisy: a short average keeps the jet smooth.
+    let older = if n > 0 { state[o - SLICE + 3] } else { state[o + 3] }
+    let newer = if n + 1 < SLICES { state[o + SLICE + 3] } else { state[o + 3] }
+    Flow {
+        v0: v3(state[o], state[o + 1], state[o + 2]),
+        water: 0.5 * state[o + 3] + 0.25 * (older + newer),
+        age: std.f32.max(state[o + 4] + since, 0.0),
+    }
+}
+
+fn cut(f: Flow, time: f32) -> Cut {
+    let v0 = f.v0
+    let age = f.age
+    let p = v3(DRAIN_X, DRAIN_Y, LZ + 0.035).add(v0.scale(age)).add(v3(0.0, -0.5 * GRAVITY * age * age, 0.0))
+    let v = v0.add(v3(0.0, 0.0 - GRAVITY * age, 0.0))
+    // Continuity: what speeds up gets thinner.
+    let q = f.water * 30.0
+    let r = std.f32.sqrt(q / (std.f32.PI * std.f32.max(v.length(), 0.35)))
+    // The flow wobbles more the longer it falls, then it breaks up.
+    let wave = std.f32.sin((time - age) * 13.0) * 0.6 + std.f32.sin((time - age) * 23.0 + 1.3) * 0.4
+    let rough = 1.0 + wave * std.f32.min(0.02 + age * 0.14, 0.1)
+    // The table edge keeps a weak jet in front of it.
+    if p.y < 0.0 { p.z = std.f32.max(p.z, LZ + 0.09) }
+    Cut { p, v, r: std.f32.min(r * rough, DRAIN_R * 0.94), age }
+}
+
+fn hoop(mut s: Sheet, mut verts: [f32], c: Cut, level: f32, time: f32) {
+    let along = c.v.unit()
+    let side = along.cross(v3(0.0, 1.0, 0.001)).unit()
+    let up = side.cross(along)
+    let white = clampf((c.age - 0.16) * 2.2, 0.0, 0.75) + clampf(1.0 - (c.p.y - level) * 9.0, 0.0, 0.7)
+    for k in 0..SIDES {
+        let a = std.f32.TAU * k.to_f32() / SIDES.to_f32()
+        let n = side.scale(std.f32.cos(a)).add(up.scale(std.f32.sin(a)))
+        let ripple = 1.0 + 0.05 * std.f32.sin(a * 3.0 + c.age * 17.0 - time * 11.0) * std.f32.min(c.age * 4.0, 1.0)
+        emit(mut s, mut verts, c.p.add(n.scale(c.r * ripple)), n, std.f32.min(white, 1.0), 0.5)
+    }
+}
+
+/// A tube through the slices that are in the air.
+fn jet(mut s: Sheet, state: [f32], level: f32, since: f32, time: f32, mut verts: [f32], mut indices: [u32]) {
+    let open = false
+    let base: u64 = 0
+    for m in 0..SLICES {
+        let n = SLICES - 1 - m
+        let o = n * SLICE
+        let wet = state[o + 3] > 0.00002 && state[o + 2] > 0.05
+        if !wet {
+            open = false
+            continue
+        }
+        let here = flow(state, n, since)
+        let c = cut(here, time)
+        if !open && n == SLICES - 1 {
+            // The newest water still touches the port.
+            let mouth = Cut { p: v3(DRAIN_X, DRAIN_Y, LZ + 0.02), v: c.v, r: std.f32.min(c.r * 1.08, DRAIN_R * 0.94), age: 0.0 }
+            base = s.at
+            hoop(mut s, mut verts, mouth, level, time)
+            open = true
+        }
+        // Rings between this step and the one before it, so that the arc is smooth.
+        let older = n > 0 && state[o - SLICE + 3] > 0.00002
+        let past = if older { flow(state, n - 1, since) } else { here }
+        let parts: u32 = if older { 4 } else { 1 }
+        for part in 0u32..parts {
+            let t = part.to_f32() * 0.25
+            let between = Flow {
+                v0: here.v0.add(past.v0.sub(here.v0).scale(t)),
+                water: here.water + (past.water - here.water) * t,
+                age: here.age + (past.age - here.age) * t,
+            }
+            let c = cut(between, time)
+            if c.p.y < level - 0.02 {
+                open = false
+                break
+            }
+            let first = s.at
+            hoop(mut s, mut verts, c, level, time)
+            if open {
+                for k in 0..SIDES {
+                    let next = (k + 1) % SIDES
+                    quad(mut s, mut indices, base + k, base + next, first + next, first + k)
+                }
+            }
+            open = true
+            base = first
+        }
+    }
+}
+
+/// The free surface in the tub.
+fn tub_water(mut s: Sheet, state: [f32], volume: f32, mut verts: [f32], mut indices: [u32]) {
+    if volume < 0.002 { return }
+    let level = tub_level(volume)
+    let heights = SLICES * SLICE
+    let base = s.at
+    let sx = 2.0 * (TUB_HX - 0.01) / (RX - 1).to_f32()
+    let sz = 2.0 * (TUB_HZ - 0.01) / (RZ - 1).to_f32()
+    for k in 0..RZ {
+        for i in 0..RX {
+            let c = heights + k * RX + i
+            let left = state[if i > 0 { c - 1 } else { c }]
+            let right = state[if i + 1 < RX { c + 1 } else { c }]
+            let near = state[if k > 0 { c - RX } else { c }]
+            let far = state[if k + 1 < RZ { c + RX } else { c }]
+            let n = v3((left - right) / (2.0 * sx), 1.0, (near - far) / (2.0 * sz)).unit()
+            let p = v3(TUB_X - TUB_HX + 0.01 + sx * i.to_f32(), level + state[c], TUB_Z - TUB_HZ + 0.01 + sz * k.to_f32())
+            let churn = clampf((0.0 - state[c]) * 30.0 - 0.15, 0.0, 0.8)
+            emit(mut s, mut verts, p, n, churn, 1.0)
+        }
+    }
+    for k in 0..RZ - 1 {
+        for i in 0..RX - 1 {
+            let a = base + k * RX + i
+            quad(mut s, mut indices, a, a + RX, a + RX + 1, a + 1)
+        }
+    }
+}
+
+/// `pose` receives the cap position and quaternion, then the chain links.
+pub const POSE: u64 = 7 + 9 * 3
+
+/// The cap pops off with the pressure and then hangs on its chain.
+fn cap_pose(open: bool, since: f32, head: f32, mut pose: [f32]) {
+    let shut = v3(DRAIN_X, DRAIN_Y, LZ + 0.034)
+    let anchor = v3(DRAIN_X - 0.19, DRAIN_Y + 0.13, LZ + 0.02)
+    let hung = anchor.add(v3(-0.015, -0.3, 0.035))
+    let kick = 0.12 + std.f32.min(std.f32.max(head, 0.0), 0.5) * 0.45
+    let out = v3(DRAIN_X - 0.17, DRAIN_Y - 0.08, LZ + 0.05 + kick)
+    let t = if open { since } else { std.f32.max(0.3 - since, 0.0) }
+    let p = if t < 0.0001 {
+        shut
+    } else {
+        let fly = smooth01(t / 0.16)
+        let settle = smooth01((t - 0.12) / 0.5)
+        let swing = std.f32.sin((t - 0.12) * 8.0) * std.f32.exp(0.0 - std.f32.max(t - 0.12, 0.0) * 1.7) * settle
+        let thrown = shut.add(out.sub(shut).scale(fly))
+        thrown.add(hung.sub(thrown).scale(settle)).add(v3(swing * 0.05, 0.0, std.f32.abs(swing) * 0.07))
+    }
+    let tumble = if open { smooth01(since / 0.5) } else { 1.0 - smooth01(since / 0.3) }
+    let q = Q.axis(v3(0.0, 0.0, 1.0), tumble * 0.6).mul(Q.axis(v3(1.0, 0.0, 0.0), tumble * 0.45))
+    let values: [f32; 7] = [p.x, p.y, p.z, q.x, q.y, q.z, q.w]
+    for i in 0..7 { pose[i] = values[i] }
+    let tie = p.add(q.rotate(v3(0.0, DRAIN_R + 0.012, 0.0)))
+    let slack = std.f32.max(0.3 - anchor.sub(tie).length(), 0.02) * 0.55
+    for i in 0..9 {
+        let a = (i.to_f32() + 0.5) / 9.0
+        let link = anchor.add(tie.sub(anchor).scale(a)).add(v3(0.0, 0.0 - slack * 4.0 * a * (1.0 - a), 0.0))
+        pose[7 + i * 3] = link.x
+        pose[7 + i * 3 + 1] = link.y
+        pose[7 + i * 3 + 2] = link.z
+    }
+}
+
+/// `params`: seconds past the last step, time, tub volume, drain open, seconds since the cap moved, head.
+/// `counts` receives vertices, indices of the jet and indices in all.
+pub fn build_outside(state: [f32], params: [f32], mut verts: [f32], mut indices: [u32], mut pose: [f32], mut counts: [u32]) {
+    let s = Sheet {}
+    jet(mut s, state, tub_level(params[2]), params[0], params[1], mut verts, mut indices)
+    counts[1] = s.written.to_u32()
+    tub_water(mut s, state, params[2], mut verts, mut indices)
+    counts[0] = s.at.to_u32()
+    counts[2] = s.written.to_u32()
+    cap_pose(params[3] > 0.5, params[4], params[5], mut pose)
+}

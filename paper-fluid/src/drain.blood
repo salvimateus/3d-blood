@@ -1,0 +1,299 @@
+/// The drain in the front glass, the jet outside, the tub below and the pump back.
+///
+/// The hole is an opening in the closed boundary of the grid with p = 0 behind it, so the pressure
+/// drives the outflow. Outside the tank there is no grid: particles that leave become ballistic
+/// slices of a jet, and the tub holds a volume with a small height field for its ripples.
+namespace fluid
+
+pub const DRAIN_X: f32 = 2.3
+pub const DRAIN_Y: f32 = 0.118
+/// 3.4 cells across.
+pub const DRAIN_R: f32 = 0.107
+
+pub const TUB_X: f32 = 2.08
+pub const TUB_Z: f32 = 2.49
+pub const TUB_HX: f32 = 0.76
+pub const TUB_HZ: f32 = 0.66
+pub const TUB_FLOOR: f32 = -1.12
+pub const TUB_DEPTH: f32 = 0.6
+/// The water that the tub holds before it spills.
+pub const TUB_CAPACITY: f32 = 4.0 * TUB_HX * TUB_HZ * (TUB_DEPTH - 0.03)
+
+pub const SLICES: u64 = 64
+pub const SLICE: u64 = 6
+pub const RX: u64 = 24
+pub const RZ: u64 = 22
+/// Floats that the page receives about the outflow: the slices, then the ripple heights.
+pub const OUTFLOW: u64 = SLICES * SLICE + RX * RZ
+
+const PARTICLE_VOLUME: f32 = DX * DX * DX / PPC
+const PUMP_RATE: f32 = 5000.0
+
+pub struct Drain {
+    open: bool = false
+    /// Seconds since the cap last moved.
+    since: f32 = 10.0
+    /// Smoothed outflow in cubic metres per second and its mean velocity.
+    flow: f32 = 0.0
+    speed: V3 = V3 {}
+    /// Water above the centre of the port.
+    head: f32 = 0.0
+    /// Particles that left in this step, and their summed velocity.
+    out_count: u32 = 0
+    out_velocity: V3 = V3 {}
+    /// vx, vy, vz, volume, age, landed for each step, in a ring.
+    slices: Vec<f32>
+    next: u64 = 0
+    tub: f32 = 0.0
+    spilled: f32 = 0.0
+    pumping: bool = false
+    carry: f32 = 0.0
+    height: Vec<f32>
+    rate: Vec<f32>
+    held_toggle: bool = false
+    held_pump: bool = false
+}
+
+pub fn Drain.new() -> Drain {
+    Drain { slices: Vec.filled(SLICES * SLICE, 0.0f32), height: Vec.filled(RX * RZ, 0.0f32), rate: Vec.filled(RX * RZ, 0.0f32) }
+}
+
+pub fn Drain.reset(mut d: Drain) {
+    d.open = false
+    d.since = 10.0
+    d.flow = 0.0
+    d.head = 0.0
+    d.tub = 0.0
+    d.spilled = 0.0
+    d.pumping = false
+    d.carry = 0.0
+    for i in 0..SLICES * SLICE { d.slices[i] = 0.0 }
+    for i in 0..RX * RZ {
+        d.height[i] = 0.0
+        d.rate[i] = 0.0
+    }
+}
+
+pub fn Drain.toggle(mut d: Drain) {
+    d.open = !d.open
+    d.since = 0.0
+}
+
+/// Whether a point of the front wall lies in the hole.
+@inline pub fn in_port(p: V3) -> bool {
+    let dx = p.x - DRAIN_X
+    let dy = p.y - DRAIN_Y
+    dx * dx + dy * dy < DRAIN_R * DRAIN_R
+}
+
+/// Share of the front face of cell (i, j) that the hole covers and that no toy stops.
+fn cover(s: Sim, i: u64, j: u64) -> f32 {
+    let inside: f32 = 0.0
+    for a in 0..4 {
+        for b in 0..4 {
+            let x = (i.to_f32() + (a.to_f32() + 0.5) * 0.25) * DX
+            let y = (j.to_f32() + (b.to_f32() + 0.5) * 0.25) * DX
+            if in_port(v3(x, y, LZ)) && !s.stopped(v3(x, y, LZ - 0.035)) { inside += 1.0 }
+        }
+    }
+    inside / 16.0
+}
+
+fn Sim.stopped(s: Sim, p: V3) -> bool {
+    for n in 0..s.bodies.len() {
+        let body = s.bodies[n]
+        if body_sdf(body.kind, body.q.inverse_rotate(p.sub(body.pos))) < 0.018 { return true }
+    }
+    false
+}
+
+/// Opens the faces of the front wall behind the port. A toy against the hole closes them again.
+pub fn open_port(mut s: Sim) {
+    let lo_i = ((DRAIN_X - DRAIN_R) / DX).to_u64()
+    let hi_i = ((DRAIN_X + DRAIN_R) / DX).to_u64()
+    let lo_j = (std.f32.max(DRAIN_Y - DRAIN_R, 0.0) / DX).to_u64()
+    let hi_j = ((DRAIN_Y + DRAIN_R) / DX).to_u64()
+    for j in lo_j..=hi_j {
+        for i in lo_i..=hi_i {
+            let f = i + SY * j + SZ * NZ
+            if !s.drain.open {
+                s.aw[f] = 0.0
+                continue
+            }
+            s.aw[f] = cover(s, i, j)
+        }
+    }
+}
+
+/// Height of the water surface in the column at (x, z), found from the floor up.
+pub fn Sim.surface_at(s: Sim, x: f32, z: f32, from: f32) -> f32 {
+    let y = std.f32.max(from, DX * 0.5)
+    while y < LY - DX && s.fill_at(v3(x, y, z)) > 0.45 { y += DX * 0.5 }
+    y - DX * 0.25
+}
+
+/// Depth of the water in a column: the integral of its phase field over the height.
+pub fn Sim.depth_at(s: Sim, x: f32, z: f32) -> f32 {
+    let sum: f32 = 0.0
+    for j in 0..NY { sum += std.f32.min(s.fill_at(v3(x, (j.to_f32() + 0.5) * DX, z)), 1.0) * DX }
+    sum
+}
+
+/// Removes a particle by moving the last one into its place.
+pub fn Sim.remove(mut s: Sim, i: u64) {
+    let last = s.n - 1
+    s.px[i] = s.px[last]
+    s.py[i] = s.py[last]
+    s.pz[i] = s.pz[last]
+    s.vx[i] = s.vx[last]
+    s.vy[i] = s.vy[last]
+    s.vz[i] = s.vz[last]
+    s.lag[i] = s.lag[last]
+    for d in 0..9 { s.affine[i * 9 + d] = s.affine[last * 9 + d] }
+    s.n = last
+}
+
+/// The suction holds small things against the open hole, and so a duck can plug it.
+pub fn suction(mut s: Sim) {
+    if !s.drain.open || s.drain.head <= 0.02 { return }
+    let port = v3(DRAIN_X, DRAIN_Y, LZ)
+    for a in 0..s.bodies.len() {
+        let b = s.bodies[a]
+        if b.kind == BALL || b.kind == BOAT { continue }
+        let to = port.sub(b.pos)
+        let d = to.length()
+        let reach: f32 = 0.45
+        if d > reach || d < 0.001 { continue }
+        let near = 1.0 - d / reach
+        let pull = (1.0 + 14.0 * near * near) * clampf(s.drain.head * 4.0, 0.0, 1.0)
+        b.vel = b.vel.add(to.scale(pull * s.dt / d))
+        if d < 0.24 {
+            b.vel = b.vel.scale(0.6)
+            b.omega = b.omega.scale(0.6)
+        }
+        s.bodies[a] = b
+    }
+}
+
+/// Buttons, the pump and, after the particles moved, the jet, the tub and its ripples.
+pub fn drain_controls(mut s: Sim, input: [f32]) {
+    let toggle = input[21] > 0.5
+    if toggle && !s.drain.held_toggle { s.drain.toggle() }
+    s.drain.held_toggle = toggle
+    let pump = input[22] > 0.5
+    if pump && !s.drain.held_pump { s.drain.pumping = !s.drain.pumping }
+    s.drain.held_pump = pump
+    if !s.drain.pumping { return }
+    s.drain.carry += PUMP_RATE * s.dt
+    let count = s.drain.carry.to_u64()
+    s.drain.carry -= count.to_f32()
+    for m in 0..count {
+        if s.drain.tub < PARTICLE_VOLUME || s.n >= s.px.len() {
+            s.drain.pumping = false
+            break
+        }
+        let k = m.to_u32() + s.step_count.wrapping_mul(2039)
+        let spread = v3(hash(k, 31) - 0.5, hash(k, 32) - 0.5, hash(k, 33) - 0.5)
+        let v = v3(spread.x * 0.1, -1.4, 0.55 + spread.z * 0.1)
+        let p = v3(2.72 + spread.x * 0.1, 0.65 + spread.y * 0.08, 0.14 + spread.z * 0.09)
+        if !s.add(p, v) { break }
+        s.drain.tub -= PARTICLE_VOLUME
+    }
+}
+
+fn splash_tub(mut s: Sim, x: f32, z: f32, strength: f32) {
+    let i = clampf((x - (TUB_X - TUB_HX)) / (2.0 * TUB_HX) * RX.to_f32(), 1.0, (RX - 2).to_f32()).to_u64()
+    let k = clampf((z - (TUB_Z - TUB_HZ)) / (2.0 * TUB_HZ) * RZ.to_f32(), 1.0, (RZ - 2).to_f32()).to_u64()
+    let at = k * RX + i
+    s.drain.rate[at] -= strength
+    s.drain.rate[at + 1] -= strength * 0.5
+    s.drain.rate[at - 1] -= strength * 0.5
+}
+
+/// Level of the tub water, in the frame of the tank floor.
+pub fn tub_level(volume: f32) -> f32 { TUB_FLOOR + volume / (4.0 * TUB_HX * TUB_HZ) }
+
+/// One step outside the tank.
+pub fn outflow(mut s: Sim) {
+    let dt = s.dt
+    s.drain.since += dt
+    let volume = s.drain.out_count.to_f32() * PARTICLE_VOLUME
+    let mean = if s.drain.out_count > 0 { s.drain.out_velocity.scale(1.0 / s.drain.out_count.to_f32()) } else { s.drain.speed }
+    s.drain.flow += (volume / dt - s.drain.flow) * 0.35
+    if s.drain.out_count > 0 {
+        let ease: f32 = if s.drain.speed.z <= 0.0 { 1.0 } else { 0.35 }
+        s.drain.speed = s.drain.speed.add(mean.sub(s.drain.speed).scale(ease))
+    } else if s.drain.flow < 0.0005 {
+        s.drain.speed = v3(0.0, 0.0, 0.0)
+        s.drain.flow = 0.0
+    }
+    // The level away from the port, where the suction does not draw the surface down.
+    let level_sum: f32 = 0.0
+    for x in [0.55f32, 1.2, 1.9, 2.6] {
+        for z in [0.35f32, 0.85] { level_sum += s.depth_at(x, z) }
+    }
+    let above = level_sum / 8.0 - DRAIN_Y
+    s.drain.head += (std.f32.max(above, 0.0) - s.drain.head) * 0.2
+
+    // The slice of this step, then every slice in flight ages and lands.
+    let o = s.drain.next * SLICE
+    s.drain.slices[o] = s.drain.speed.x
+    s.drain.slices[o + 1] = s.drain.speed.y
+    s.drain.slices[o + 2] = s.drain.speed.z
+    s.drain.slices[o + 3] = volume
+    s.drain.slices[o + 4] = 0.0 - dt
+    s.drain.slices[o + 5] = 0.0
+    s.drain.next = (s.drain.next + 1) % SLICES
+    let level = tub_level(s.drain.tub)
+    for n in 0..SLICES {
+        let at = n * SLICE
+        s.drain.slices[at + 4] += dt
+        let water = s.drain.slices[at + 3]
+        if water <= 0.0 || s.drain.slices[at + 5] != 0.0 { continue }
+        let age = s.drain.slices[at + 4]
+        let y = DRAIN_Y + s.drain.slices[at + 1] * age - 0.5 * GRAVITY * age * age
+        if y > level { continue }
+        s.drain.slices[at + 5] = 1.0
+        s.drain.tub += water
+        if s.drain.tub > TUB_CAPACITY {
+            s.drain.spilled += s.drain.tub - TUB_CAPACITY
+            s.drain.tub = TUB_CAPACITY
+        }
+        let x = DRAIN_X + s.drain.slices[at] * age
+        let z = LZ + s.drain.slices[at + 2] * age
+        splash_tub(mut s, x, z, std.f32.min(water * 22.0, 0.3))
+        if hash(s.step_count, n.to_u32()) < 0.7 {
+            for m in 0u32..3 {
+                let k = s.step_count.wrapping_mul(17) + m
+                let burst = v3(hash(k, 51) - 0.5, hash(k, 52), hash(k, 53) - 0.5)
+                s.spray(v3(x, level + 0.02, z), v3(burst.x * 0.9, 0.3 + burst.y * 0.9, burst.z * 0.9), 4, 0.35)
+            }
+        }
+    }
+    ripples(mut s)
+}
+
+fn ripples(mut s: Sim) {
+    let h = std.f32.min(s.dt, 0.034)
+    for k in 1..RZ - 1 {
+        for i in 1..RX - 1 {
+            let c = k * RX + i
+            let around = s.drain.height[c - 1] + s.drain.height[c + 1] + s.drain.height[c - RX] + s.drain.height[c + RX]
+            s.drain.rate[c] += (around - 4.0 * s.drain.height[c]) * 110.0 * h
+            s.drain.rate[c] *= 0.95
+        }
+    }
+    for i in 0..RX * RZ {
+        s.drain.height[i] = clampf(s.drain.height[i] + s.drain.rate[i] * h, -0.05, 0.05)
+    }
+}
+
+pub fn export_outflow(s: Sim, mut out: [f32]) {
+    if out.len() < OUTFLOW { return }
+    // Oldest slice first.
+    for n in 0..SLICES {
+        let from = ((s.drain.next + n) % SLICES) * SLICE
+        for d in 0..SLICE { out[n * SLICE + d] = s.drain.slices[from + d] }
+    }
+    for i in 0..RX * RZ { out[SLICES * SLICE + i] = s.drain.height[i] }
+}

@@ -1,0 +1,65 @@
+/// Vectors, rotations, matrices and pseudo-random numbers.
+namespace fluid
+
+@derive(Copy)
+pub struct V3 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
+
+@inline(always) pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline(always) pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+@inline(always) pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+@inline(always) pub fn V3.scale(a: V3, s: f32) -> V3 { v3(a.x * s, a.y * s, a.z * s) }
+@inline(always) pub fn V3.mul(a: V3, b: V3) -> V3 { v3(a.x * b.x, a.y * b.y, a.z * b.z) }
+@inline(always) pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline(always) pub fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+@inline(always) pub fn V3.length(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+pub fn V3.unit(a: V3) -> V3 {
+    let l = a.length()
+    if l > 0.000001 { a.scale(1.0 / l) } else { v3(0.0, 1.0, 0.0) }
+}
+
+/// A unit quaternion.
+@derive(Copy)
+pub struct Q { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, w: f32 = 1.0 }
+
+pub fn Q.axis(axis: V3, angle: f32) -> Q {
+    let s = std.f32.sin(angle * 0.5)
+    Q { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: std.f32.cos(angle * 0.5) }
+}
+pub fn Q.mul(a: Q, b: Q) -> Q {
+    Q {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+@inline pub fn Q.rotate(q: Q, v: V3) -> V3 {
+    let u = v3(q.x, q.y, q.z)
+    let t = u.cross(v).scale(2.0)
+    v.add(t.scale(q.w)).add(u.cross(t))
+}
+@inline pub fn Q.inverse_rotate(q: Q, v: V3) -> V3 {
+    Q { x: 0.0 - q.x, y: 0.0 - q.y, z: 0.0 - q.z, w: q.w }.rotate(v)
+}
+pub fn Q.spin(q: Q, omega: V3, dt: f32) -> Q {
+    let d = Q { x: omega.x, y: omega.y, z: omega.z, w: 0.0 }.mul(q)
+    let h = 0.5 * dt
+    let r = Q { x: q.x + d.x * h, y: q.y + d.y * h, z: q.z + d.z * h, w: q.w + d.w * h }
+    let n = 1.0 / std.f32.sqrt(r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w)
+    Q { x: r.x * n, y: r.y * n, z: r.z * n, w: r.w * n }
+}
+
+/// Integer hash mapped to [0, 1).
+@overflow(wrap)
+@inline pub fn hash(a: u32, b: u32) -> f32 {
+    let h = a * 747796405 + b * 2891336453 + 277803737
+    h = ((h >> ((h >> 28) + 4)) ^ h) * 277803737
+    h = (h >> 22) ^ h
+    (h >> 8).to_f32() * (1.0 / 16777216.0)
+}
+
+@inline(always) pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 { std.f32.min(std.f32.max(x, lo), hi) }
+@inline(always) pub fn smooth01(x: f32) -> f32 {
+    let t = clampf(x, 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}

@@ -1,0 +1,127 @@
+namespace grains
+
+fn idle() -> Vec<f32> {
+    let input: Vec<f32> = Vec.filled(INPUTS, 0.0f32)
+    input[I_DT] = FRAME_STEP
+    input[I_SCENE] = 0.0
+    input[I_SPEED] = 12.0
+    input
+}
+
+test "candy counts in the hole of its color, and comes back from a wrong one" {
+    let g = Game.new()
+    g.load(STAGE_CANDY)
+    for i in 0..3u32 {
+        let _ = g.world.add(v3(-5.6 + i.to_f32() * 0.3 - 0.3, 0.6, -3.0), V3 {}, CANDY_R, 0.8, CANDY)
+    }
+    let _ = g.world.add(v3(5.8, 0.6, 1.4), V3 {}, CANDY_R, 0.8, CANDY_BLUE)
+    let _ = g.world.add(v3(5.8, 1.2, 1.4), V3 {}, CANDY_R, 0.8, CANDY_GREEN)
+    let input = idle()
+    for _s in 0..240 { g.advance(input.view_of()) }
+    assert g.sorted[0] == 3
+    assert g.sorted[1] == 1
+    assert g.sorted[2] == 0
+    assert g.wrong == 1
+    let green: u32 = 0
+    for i in 0..g.world.n {
+        if (g.world.flags[i] & F_DEAD) == 0 && g.world.kind[i] == CANDY_GREEN { green += 1 }
+    }
+    assert green == CANDY_PER_COLOR + 1
+}
+
+fn sand_in_mold(g: Game) -> u32 {
+    let n: u32 = 0
+    for i in 0..g.world.n {
+        if (g.world.flags[i] & F_DEAD) == 0 && g.world.kind[i] == SAND && g.in_mold(i) { n += 1 }
+    }
+    n
+}
+
+test "the horn does not throw sand out of the mold" {
+    let g = Game.new()
+    g.load(STAGE_CASTLE)
+    for k in 0..300u32 {
+        let p = v3(MOLD_X - 1.0 + (k % 14).to_f32() * 0.15, 0.08 + (k / 140).to_f32() * 0.15, MOLD_Z - 1.0 + ((k / 14) % 10).to_f32() * 0.15)
+        let _ = g.world.add(p, V3 {}, SAND_R, 1.0, SAND)
+    }
+    let input = idle()
+    for _s in 0..90 { g.advance(input.view_of()) }
+    // The blade inside the mold, and then the mold ahead, between the machine and the water.
+    for z in [-1.9f32, 0.4] {
+        g.dozer.z = z
+        g.horn_wait = 0.0
+        let before = sand_in_mold(g)
+        input[I_HORN] = 1.0
+        g.advance(input.view_of())
+        input[I_HORN] = 0.0
+        for _s in 0..90 { g.advance(input.view_of()) }
+        assert g.horn_muted > 0.0 || g.horn_age > 1.0
+        assert sand_in_mold(g) + 3 >= before
+    }
+}
+test "the tide stage is lost when the time ends with the path blocked" {
+    let g = Game.new()
+    g.load(STAGE_TIDE)
+    g.time = TIDE_SECONDS - 0.1
+    let input = idle()
+    for _s in 0..20 { g.advance(input.view_of()) }
+    assert g.status == LOST
+}
+
+test "the machine never passes through a grain, even against a mold wall" {
+    let g = Game.new()
+    g.load(STAGE_CASTLE)
+    let input = idle()
+    input[I_THROTTLE] = 1.0
+    for _s in 0..300 { g.advance(input.view_of()) }
+    let parts = g.dozer.parts()
+    let inside: u32 = 0
+    for i in 0..g.world.n {
+        if (g.world.flags[i] & F_DEAD) != 0 { continue }
+        for k in 0..PARTS {
+            if box_touch(parts[k], g.world.position(i), g.world.radius[i]).depth > g.world.radius[i] { inside += 1 }
+        }
+    }
+    assert inside == 0
+}
+
+test "a full heap pushed for 10 s never enters the blade, and no surface is drawn behind it" {
+    for wall in [false, true] {
+        let g = Game.new()
+        g.load(if wall { STAGE_CASTLE } else { STAGE_TIDE })
+        g.world.n = 0
+        g.world.free.clear()
+        g.world.springs.clear()
+        g.dozer.z = if wall { 1.5 } else { 6.0 }
+        g.pile(v3(0.0, 0.0, g.dozer.z - 2.5), 1.1, 0.9, 2000, SAND_R, SAND, 1.0)
+        let input = idle()
+        input[I_THROTTLE] = 1.0
+        let surface: Vec<f32> = Vec.filled(SURFACE_SIDE * SURFACE_SIDE, 0.0f32)
+        for f in 0..600u32 {
+            // Turns both ways, so that the wings sweep the heap too.
+            input[I_STEER] = if (f / 90) % 2 == 0 { 0.35 } else { -0.35 }
+            g.advance(input.view_of())
+            let parts = g.dozer.parts()
+            for i in 0..g.world.n {
+                if (g.world.flags[i] & F_DEAD) != 0 { continue }
+                // Inside means that the center of the grain is in the plate or a wing.
+                for k in 3..6u64 {
+                    assert box_touch(parts[k], g.world.position(i), g.world.radius[i]).depth <= g.world.radius[i] + 0.001
+                }
+            }
+            if f % 60 != 59 { continue }
+            let solids = g.solids(g.dozer)
+            g.world.surface(solids.view_of(), mut surface.items.slice_mut(0, surface.len()))
+            let d = g.dozer
+            for cz in 0..SURFACE_SIDE {
+                for cx in 0..SURFACE_SIDE {
+                    let px = cx.to_f32() / 191.0 * 18.0 - 9.0 - d.x
+                    let pz = cz.to_f32() / 191.0 * 18.0 - 9.0 - d.z
+                    let along = px * std.f32.sin(d.yaw) + pz * std.f32.cos(d.yaw)
+                    let across = px * std.f32.cos(d.yaw) - pz * std.f32.sin(d.yaw)
+                    if absf(across) < 0.75 && along > 0.0 && along < 1.12 { assert surface[cz * SURFACE_SIDE + cx] == 0.0 }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,8 @@
+/// A slime that swallows things: Blood owns the soft body, the rigid objects, the rules and the camera; the browser only draws.
+Package {
+    name: "slime"
+    toolchain: "0.0.26"
+    entry: "slime.root"
+    caps: []
+    ffi: Ffi { symbols: ["slime_*"] }
+}

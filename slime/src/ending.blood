@@ -1,0 +1,171 @@
+/// The end: the whole mass pours through the floor grate into the drain, and later comes back out.
+namespace slime
+
+/// Things up to this radius fit between the slats. The others stay on the grate.
+pub const SLAT_PASS: f32 = 0.21
+const HOLE_X: f32 = 8.2
+const HOLE_Z: f32 = -5.8
+/// Shortest and longest time of the pour.
+const POUR_LEAST: f32 = 3.2
+const POUR_MOST: f32 = 5.0
+/// Time the win stays on screen before the body comes back.
+const RETURN_AFTER: f32 = 3.0
+pub const RETURN_AT: V3 = V3 { x: 7.2, y: 0.9, z: -1.9 }
+
+fn gap_center(x: f32) -> f32 {
+    let k = clampf(std.f32.floor((x - DRAIN_X0 - 0.09) / 0.53), 0.0, 3.0)
+    DRAIN_X0 + 0.355 + k * 0.53
+}
+
+fn over_grate(p: V3) -> bool { p.x > DRAIN_X0 && p.x < DRAIN_X1 && p.z < DRAIN_Z1 }
+
+/// Share of the body that is under the grate or already down the drain.
+pub fn Game.poured(g: Game) -> f32 {
+    let count: u64 = 0
+    for i in 0..g.goo.n {
+        let p = load3(g.goo.x, i)
+        if g.gone[i] != 0 || (over_grate(p) && p.y < DRAIN_H - 0.1) { count += 1 }
+    }
+    count.to_f32() / g.goo.n.to_f32()
+}
+
+pub fn Game.begin_ending(mut g: Game) {
+    g.ending = STEP
+    g.after = 0.0
+    g.goo.draining = true
+    g.hint_time = 0.0
+    g.free_radius = g.radius
+    for i in 0..g.things.len() {
+        if g.things[i].state != INSIDE && g.things[i].state != STUCK { continue }
+        g.things[i].state = PARKED
+    }
+    g.order.clear()
+    g.emit(EVENT_GATE, 2.0)
+}
+
+/// Particles that went down the drain rest far below the floor, apart from each other.
+fn Game.bury(mut g: Game, i: u64) {
+    let k = i.to_u32()
+    let at = v3(2.0 + (k % 20).to_f32() * 0.5, -2.0 - (k / 400).to_f32() * 0.5, -6.0 + (k / 20 % 20).to_f32() * 0.5)
+    store3(mut g.goo.x, i, at)
+    store3(mut g.goo.prev, i, at)
+    store3(mut g.goo.v, i, V3 {})
+}
+
+fn Game.drain_particle(mut g: Game, i: u64) {
+    g.gone[i] = 1
+    for slot in i * SPRINGS..(i + 1) * SPRINGS { g.goo.spring[slot] = 4294967295 }
+    g.bury(i)
+}
+
+/// One step of the pour: every particle is led over the grate, between two slats and down the hole.
+fn Game.pour_particles(mut g: Game) {
+    let hole = v3(HOLE_X, DRAIN_H + 0.5, HOLE_Z)
+    for i in 0..g.goo.n {
+        if g.gone[i] != 0 {
+            g.bury(i)
+            continue
+        }
+        let p = load3(g.goo.x, i)
+        // What is under the grate leaves at once. Above it, each particle lets go at its own moment.
+        let under = over_grate(p) && p.y < DRAIN_H - 0.1
+        if !under && g.ending < 0.5 + noise01(i.to_u32() * 7 + 3) * 2.2 { continue }
+        let v = load3(g.goo.v, i)
+        let want = v
+        let lane = DRAIN_Z0 + 0.55 + std.f32.floor(noise01(i.to_u32() * 11 + 1) * 3.0) * 0.65
+        if under {
+            if p.y < 0.3 {
+                let d = v3(HOLE_X - p.x, 0.0, HOLE_Z - p.z)
+                if d.length() < 0.7 {
+                    g.drain_particle(i)
+                    continue
+                }
+                want = d.unit().scale(4.5)
+                want.y = -1.0
+            } else {
+                want = v3((gap_center(p.x) - p.x) * 7.0, -2.4, (lane - p.z) * 6.0)
+            }
+        } else if over_grate(p) && p.y < DRAIN_H + 1.6 {
+            let gap = gap_center(p.x)
+            let speed = 1.4 + 1.6 * noise01(i.to_u32())
+            let fall: f32 = if std.f32.abs(gap - p.x) < 0.1 { speed } else { 0.3 }
+            want = v3((gap - p.x) * 8.0, 0.0 - fall, (lane - p.z) * 5.0)
+        } else {
+            let d = hole.sub(p)
+            want = if p.y < DRAIN_H + 0.35 { v3(d.x * 0.7, 3.2, d.z * 0.7) } else { d.unit().scale(3.6) }
+        }
+        store3(mut g.goo.v, i, v.add(want.sub(v).scale(0.35)))
+    }
+}
+
+/// Large things settle on the grate; small ones drop between the slats.
+fn Game.park_things(mut g: Game, h: f32) {
+    let slot: u32 = 0
+    for i in 0..g.things.len() {
+        let thing = g.things[i]
+        if thing.state != PARKED { continue }
+        let size = kind_radius(thing.kind)
+        if size > SLAT_PASS {
+            let rest = v3(DRAIN_X0 + 0.35 + (slot % 4).to_f32() * 0.56, DRAIN_H + kind_floor(thing.kind), DRAIN_Z0 + 0.45 + (slot / 4).to_f32() * 0.42)
+            let d = rest.sub(thing.p)
+            // Over the edge first, then down to its place.
+            let lift: f32 = if std.f32.abs(d.x) + std.f32.abs(d.z) > 0.5 { 2.0 } else { 0.0 }
+            thing.p = thing.p.add(v3(d.x * 3.0 * h, (d.y + lift) * 4.0 * h, d.z * 3.0 * h))
+            slot += 1
+        } else if !over_grate(thing.p) || thing.p.y > DRAIN_H + 0.2 {
+            let d = v3(gap_center(thing.p.x), DRAIN_H + 0.15, HOLE_Z).sub(thing.p)
+            thing.p = thing.p.add(d.scale(3.0 * h))
+        } else {
+            thing.p.y -= 1.6 * h
+            if thing.p.y < 0.0 {
+                thing.p.y = -3.0
+                thing.state = STORED
+            }
+        }
+        thing.v = V3 {}
+        g.things[i] = thing
+    }
+}
+
+/// Runs the pour, the win and the way back.
+pub fn Game.finish(mut g: Game, h: f32) {
+    g.front = clampf(g.front + (if g.ending > 0.0 { h * 1.6 } else { 0.0 - h }), 0.0, 1.0)
+    if g.ending == 0.0 { return }
+    g.ending += h
+    g.pour_particles()
+    // The ropes are the particles themselves: stretched strands would cross the view as flat bands.
+    g.goo.threads.clear()
+    g.park_things(h)
+    let done = g.poured()
+    if !g.won && ((done >= 0.95 && g.ending > POUR_LEAST) || g.ending > POUR_MOST) {
+        // What is still above after the longest time goes down at once.
+        for i in 0..g.goo.n {
+            let p = load3(g.goo.x, i)
+            if g.gone[i] == 0 && !(over_grate(p) && p.y < DRAIN_H - 0.1) && done < 0.95 { g.drain_particle(i) }
+        }
+        g.won = true
+        g.emit(EVENT_WIN, 0.0)
+        g.goo.threads.clear()
+    }
+    if g.won {
+        g.after += h
+        if g.after > RETURN_AFTER { g.come_back() }
+    }
+}
+
+fn Game.come_back(mut g: Game) {
+    g.ending = 0.0
+    g.goo.draining = false
+    for i in 0..g.goo.n { g.gone[i] = 0 }
+    for i in 0..g.things.len() {
+        if g.things[i].state == PARKED {
+            g.things[i].state = FREE
+            g.things[i].cooldown = 1.0
+        }
+    }
+    g.radius = g.free_radius
+    g.goo.resize(g.radius)
+    g.goo.place(g.radius, RETURN_AT)
+    g.save.at = RETURN_AT
+    g.emit(EVENT_RESPAWN, 0.0)
+}

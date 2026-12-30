@@ -1,0 +1,336 @@
+/// The surface of the particles: kernels summed on a sparse part of a grid, then surface nets.
+/// Stretched bonds are drawn as thin threads, so that strings stay whole until they break.
+namespace slime
+
+pub const MESH_FLOATS: u64 = 9
+const CELLS: u64 = 1_200_000
+const ISO: f32 = 0.55
+
+pub struct Hull {
+    field: Vec<f32>
+    tone: Vec<f32>
+    vertex: Vec<u32>
+    used: Vec<u32>
+    /// Cubes that the surface can cross.
+    cubes: Vec<u32>
+    sum: Vec<f32>
+    links: Vec<f32>
+    nx: u64 = 0
+    ny: u64 = 0
+    nz: u64 = 0
+    origin: V3 = V3 {}
+    cell: f32 = 0.08
+}
+
+pub fn Hull.new() -> Hull {
+    Hull {
+        field: Vec.filled<f32>(CELLS, 0.0), tone: Vec.filled<f32>(CELLS * 3, 0.0), vertex: Vec.filled<u32>(CELLS, 4294967295),
+        used: [], cubes: [], sum: [], links: []
+    }
+}
+
+/// Adds one kernel of radius `radius` and weight `weight` at `p`.
+fn Hull.splat(mut m: Hull, p: V3, radius: f32, weight: f32, tone: V3) {
+    let inverse = 1.0 / m.cell
+    let local = p.sub(m.origin).scale(inverse)
+    let reach = radius * inverse
+    let x0 = std.f32.ceil(local.x - reach).to_u64()
+    let y0 = std.f32.ceil(local.y - reach).to_u64()
+    let z0 = std.f32.ceil(local.z - reach).to_u64()
+    let x1 = std.num.min(std.f32.floor(local.x + reach).to_u64(), m.nx - 2)
+    let y1 = std.num.min(std.f32.floor(local.y + reach).to_u64(), m.ny - 2)
+    let z1 = std.num.min(std.f32.floor(local.z + reach).to_u64(), m.nz - 2)
+    let k2 = 1.0 / (reach * reach)
+    for z in z0..z1 + 1 {
+        let dz = z.to_f32() - local.z
+        for y in y0..y1 + 1 {
+            let dy = y.to_f32() - local.y
+            let row = (z * m.ny + y) * m.nx
+            let part = dy * dy + dz * dz
+            for x in x0..x1 + 1 {
+                let dx = x.to_f32() - local.x
+                let t = 1.0 - (dx * dx + part) * k2
+                if t <= 0.0 { continue }
+                let w = t * t * t * weight
+                let c = row + x
+                if m.field[c] == 0.0 { m.used.push(c.to_u32()) }
+                m.field[c] += w
+                m.tone[c * 3] += tone.x * w
+                m.tone[c * 3 + 1] += tone.y * w
+                m.tone[c * 3 + 2] += tone.z * w
+            }
+        }
+    }
+}
+
+fn Hull.clear(mut m: Hull) {
+    for i in 0..m.used.len() {
+        let c = m.used[i].to_u64()
+        m.field[c] = 0.0
+        m.vertex[c] = 4294967295
+        m.tone[c * 3] = 0.0
+        m.tone[c * 3 + 1] = 0.0
+        m.tone[c * 3 + 2] = 0.0
+    }
+    for i in 0..m.cubes.len() { m.vertex[m.cubes[i].to_u64()] = 4294967295 }
+    m.cubes.clear()
+    m.used.clear()
+}
+
+fn Hull.fill(mut m: Hull, g: Goo) {
+    m.clear()
+    let s = g.s
+    m.cell = s * 0.9
+    let radius = s * 1.95
+    let margin = radius + m.cell * 3.0
+    // The stalks reach beyond the particles.
+    let low = v3(1000.0, 1000.0, 1000.0)
+    let high = v3(-1000.0, -1000.0, -1000.0)
+    for i in 0..g.n {
+        let p = load3(g.x, i)
+        if p.y < -0.5 { continue }
+        low = low.min(p)
+        high = high.max(p)
+    }
+    // All of it is down the drain.
+    if low.x > high.x { return }
+    for i in 0..g.beads.len() {
+        low = low.min(g.beads[i].at)
+        high = high.max(g.beads[i].at)
+    }
+    m.origin = low.sub(v3(margin, margin, margin))
+    let size = high.sub(low).add(v3(margin, margin, margin).scale(2.0))
+    let nx = (size.x / m.cell).to_u64() + 2
+    let ny = (size.y / m.cell).to_u64() + 2
+    let nz = (size.z / m.cell).to_u64() + 2
+    // A body spread over a huge volume is meshed on a coarser grid.
+    while nx * ny * nz >= CELLS {
+        m.cell *= 1.12
+        nx = (size.x / m.cell).to_u64() + 2
+        ny = (size.y / m.cell).to_u64() + 2
+        nz = (size.z / m.cell).to_u64() + 2
+    }
+    m.nx = nx
+    m.ny = ny
+    m.nz = nz
+    for i in 0..g.beads.len() { m.splat(g.beads[i].at, g.beads[i].r, 1.0, v3(0.3, 0.2, 0.1)) }
+    for i in 0..g.n {
+        let p = load3(g.x, i)
+        // Down the drain, below the floor.
+        if p.y < -0.5 { continue }
+        let tone = load3(g.tone, i)
+        let count = g.nears[i]
+        // A lonely particle is a small bead, not a ball.
+        let weight: f32 = if count < 4 { 0.85 } else { 1.0 }
+        m.splat(p, radius, weight, tone)
+        if count >= 13 { continue }
+        for slot in i * SPRINGS..(i + 1) * SPRINGS {
+            let j = g.spring[slot]
+            if j == 4294967295 { continue }
+            let other = load3(g.x, j.to_u64())
+            // No bridge to what went down the drain.
+            if other.y < -0.5 { continue }
+            let d = other.sub(p)
+            let length = d.length()
+            if length < s * 0.9 { continue }
+            // Thinner as it stretches.
+            let thick = radius * clampf(1.05 - length / g.h * 0.4, 0.55, 0.9)
+            let pieces = (length / (s * 0.55)).to_u64()
+            for n in 1..pieces { m.splat(p.add(d.scale(n.to_f32() / pieces.to_f32())), thick, 0.8, tone) }
+        }
+    }
+}
+
+/// Writes vertices (position, normal, tone) and triangle indices. `counts` gets their numbers.
+pub fn Hull.build(mut m: Hull, g: Goo, mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    m.fill(g)
+    let sx: u64 = 1
+    let sy = m.nx
+    let sz = m.nx * m.ny
+    let strides: [u64; 3] = [sx, sy, sz]
+    let limit = verts.len() / MESH_FLOATS
+    // Every cube that touches a node inside the body, each one a single time.
+    for a in 0..m.used.len() {
+        let node = m.used[a].to_u64()
+        if m.field[node] < ISO { continue }
+        for k in 0..8 {
+            let back = (k & 1) + sy * ((k >> 1) & 1) + sz * ((k >> 2) & 1)
+            if node < back { continue }
+            let cube = node - back
+            if m.vertex[cube] == 4294967295 {
+                m.vertex[cube] = 4294967294
+                m.cubes.push(cube.to_u32())
+            }
+        }
+    }
+    let n: u64 = 0
+    for a in 0..m.cubes.len() {
+        let c = m.cubes[a].to_u64()
+        let v: [f32; 8] = [
+            m.field[c], m.field[c + 1], m.field[c + sy], m.field[c + sy + 1],
+            m.field[c + sz], m.field[c + sz + 1], m.field[c + sz + sy], m.field[c + sz + sy + 1]]
+        let inside: u32 = 0
+        for k in 0..8 {
+            if v[k] >= ISO { inside += 1 }
+        }
+        if inside == 0 || inside == 8 || n >= limit { continue }
+        let sum = V3 {}
+        let crossings: f32 = 0.0
+        for axis in 0..3 {
+            let bit: u64 = 1 << axis
+            for k in 0..8 {
+                if (k & bit) != 0 { continue }
+                let p = v[k]
+                let q = v[k + bit]
+                if (p >= ISO) == (q >= ISO) { continue }
+                let t = (ISO - p) / (q - p)
+                sum = sum.add(v3(
+                    if axis == 0 { t } else { (k & 1).to_f32() },
+                    if axis == 1 { t } else { ((k >> 1) & 1).to_f32() },
+                    if axis == 2 { t } else { ((k >> 2) & 1).to_f32() }))
+                crossings += 1.0
+            }
+        }
+        let at = sum.scale(1.0 / crossings)
+        let x = (c % sy).to_f32() + at.x
+        let y = (c / sy % m.ny).to_f32() + at.y
+        let z = (c / sz).to_f32() + at.z
+        let o = n * MESH_FLOATS
+        verts[o] = m.origin.x + x * m.cell
+        verts[o + 1] = m.origin.y + y * m.cell
+        verts[o + 2] = m.origin.z + z * m.cell
+        // Normal from the slope of the field across the cube.
+        let nx = v[0] - v[1] + v[2] - v[3] + v[4] - v[5] + v[6] - v[7]
+        let ny = v[0] + v[1] - v[2] - v[3] + v[4] + v[5] - v[6] - v[7]
+        let nz = v[0] + v[1] + v[2] + v[3] - v[4] - v[5] - v[6] - v[7]
+        verts[o + 3] = nx
+        verts[o + 4] = ny
+        verts[o + 5] = nz
+        let total: f32 = 0.0
+        let tone = V3 {}
+        for k in 0..8 {
+            let node = c + (k & 1) + sy * ((k >> 1) & 1) + sz * ((k >> 2) & 1)
+            total += v[k]
+            tone = tone.add(v3(m.tone[node * 3], m.tone[node * 3 + 1], m.tone[node * 3 + 2]))
+        }
+        let share = 1.0 / std.f32.max(total, 0.000001)
+        verts[o + 6] = tone.x * share
+        verts[o + 7] = tone.y * share
+        verts[o + 8] = tone.z * share
+        m.vertex[c] = n.to_u32()
+        n += 1
+    }
+    let out: u64 = 0
+    for a in 0..m.cubes.len() {
+        let c = m.cubes[a].to_u64()
+        let here = m.field[c] >= ISO
+        for axis in 0..3 {
+            if (m.field[c + strides[axis]] >= ISO) == here { continue }
+            let du = strides[(axis + 1) % 3]
+            let dv = strides[(axis + 2) % 3]
+            if c < du + dv { continue }
+            let p = m.vertex[c - du - dv]
+            let q = m.vertex[c - dv]
+            let r = m.vertex[c]
+            let s = m.vertex[c - du]
+            let none: u32 = 4294967295
+            if p >= none - 1 || q >= none - 1 || r >= none - 1 || s >= none - 1 || out + 6 > indices.len() { continue }
+            let order: [u32; 6] = if here { [p, q, r, p, r, s] } else { [p, r, q, p, s, r] }
+            for k in 0..6 { indices[out + k] = order[k] }
+            out += 6
+        }
+    }
+    m.smooth(mut verts, indices, n, out)
+    let (more, faces) = strands(g, mut verts, mut indices, n, out)
+    counts[0] = more.to_u32()
+    counts[1] = faces.to_u32()
+}
+
+/// One pass that moves each vertex toward the middle of its neighbors, and the normals with it.
+fn Hull.smooth(mut m: Hull, mut verts: [f32], indices: [u32], n: u64, count: u64) {
+    m.sum.clear()
+    m.links.clear()
+    for _i in 0..n * 6 { m.sum.push(0.0) }
+    for _i in 0..n { m.links.push(0.0) }
+    for t in 0..count / 3 {
+        for k in 0..3 {
+            let a = indices[t * 3 + k].to_u64()
+            let b = indices[t * 3 + (k + 1) % 3].to_u64()
+            for axis in 0..6 {
+                m.sum[a * 6 + axis] += verts[b * MESH_FLOATS + axis]
+                m.sum[b * 6 + axis] += verts[a * MESH_FLOATS + axis]
+            }
+            m.links[a] += 1.0
+            m.links[b] += 1.0
+        }
+    }
+    for i in 0..n {
+        if m.links[i] == 0.0 { continue }
+        let share = 1.0 / m.links[i]
+        for axis in 0..3 {
+            let o = i * MESH_FLOATS + axis
+            verts[o] += (m.sum[i * 6 + axis] * share - verts[o]) * 0.6
+            verts[o + 3] += m.sum[i * 6 + 3 + axis] * share
+        }
+    }
+}
+
+/// Thin sagging tubes whose thickness falls to nothing as they stretch.
+fn strands(g: Goo, mut verts: [f32], mut indices: [u32], first: u64, faces: u64) -> (u64, u64) {
+    let n = first
+    let out = faces
+    let rings: u64 = 8
+    let sides: u64 = 4
+    for k in 0..g.threads.len() {
+        let t = g.threads[k]
+        let a = g.thread_start(t)
+        let b = load3(g.x, t.particle.to_u64())
+        let d = b.sub(a)
+        let length = d.length()
+        let left = 1.0 - length / t.limit
+        // Nothing hangs from what went down the drain.
+        if a.y < -0.5 || b.y < -0.5 { continue }
+        // A strand inside the mass is not seen.
+        if length < g.s * 1.4 || left <= 0.0 || g.nears[t.particle.to_u64()] > 12 { continue }
+        if (n + (rings + 1) * sides) * MESH_FLOATS > verts.len() || out + rings * sides * 6 > indices.len() { break }
+        let dir = d.scale(1.0 / length)
+        let u = if std.f32.abs(dir.y) < 0.9 { dir.cross(v3(0.0, 1.0, 0.0)).unit() } else { dir.cross(v3(1.0, 0.0, 0.0)).unit() }
+        let w = dir.cross(u)
+        let thick = g.s * 0.34 * (0.35 + 0.65 * left) * (0.6 + 0.8 * noise01(t.particle))
+        let tone = load3(g.tone, t.particle.to_u64())
+        for r in 0..rings + 1 {
+            let along = r.to_f32() / rings.to_f32()
+            let belly = along * (1.0 - along) * 4.0
+            // Thick at both ends, a hair in the middle.
+            let radius = thick * (1.0 - belly * (0.55 + 0.42 * (1.0 - left)))
+            let at = a.add(d.scale(along))
+            let y = std.f32.max(0.01, at.y - belly * length * length * 0.09)
+            for side in 0..sides {
+                let angle = side.to_f32() / sides.to_f32() * 6.2831853
+                let normal = u.scale(std.f32.cos(angle)).add(w.scale(std.f32.sin(angle)))
+                let o = (n + r * sides + side) * MESH_FLOATS
+                verts[o] = at.x + normal.x * radius
+                verts[o + 1] = y + normal.y * radius
+                verts[o + 2] = at.z + normal.z * radius
+                verts[o + 3] = normal.x
+                verts[o + 4] = normal.y
+                verts[o + 5] = normal.z
+                verts[o + 6] = tone.x
+                verts[o + 7] = tone.y
+                verts[o + 8] = tone.z
+            }
+        }
+        for r in 0..rings {
+            for side in 0..sides {
+                let p = (n + r * sides + side).to_u32()
+                let q = (n + r * sides + (side + 1) % sides).to_u32()
+                let up = sides.to_u32()
+                let order: [u32; 6] = [p, q, q + up, p, q + up, p + up]
+                for c in 0..6 { indices[out + c] = order[c] }
+                out += 6
+            }
+        }
+        n += (rings + 1) * sides
+    }
+    (n, out)
+}

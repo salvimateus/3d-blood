@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Trator na praia: grãos que não se atravessam</title>
+<meta name="description" content="Um trator de brinquedo numa praia de partículas, com colisão por fusão e divisão.">
+<link rel="icon" href="data:,">
+<style>
+@layer reset, base, components;
+@layer reset {
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+}
+@layer base {
+  html, body { height: 100%; overflow: hidden; background: #7fb0e0; color: #1c1408; font: 0.875rem/1.35 system-ui, sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100dvh; display: block; touch-action: none; }
+  button, select { font: inherit; color: inherit; background: #fff8ea; border: 1px solid #00000030; border-radius: 0.6rem; padding: 0.4rem 0.65rem; cursor: pointer; }
+  button[aria-pressed="true"] { background: #1c1408; color: #fff8ea; }
+  :focus-visible { outline: 3px solid #0a4dff; outline-offset: 2px; }
+  [hidden] { display: none !important; }
+}
+@layer components {
+  .card { background: #fff8eae8; border-radius: 0.9rem; padding: 0.55rem 0.8rem; box-shadow: 0 0.3rem 1.2rem #0003; }
+  header { position: fixed; top: 0.6rem; left: 0.6rem; max-width: min(24rem, calc(100vw - 1.2rem)); pointer-events: none; }
+  h1 { font-size: 1.05rem; }
+  #progress { font-weight: 700; font-variant-numeric: tabular-nums; }
+  nav { position: fixed; top: 0.6rem; right: 0.6rem; display: flex; gap: 0.3rem; font-size: 0.8rem; }
+  nav button { padding: 0.35rem 0.55rem; white-space: nowrap; }
+  #stages { display: flex; gap: 0.3rem; }
+  .short { display: none; }
+  @media (max-width: 72rem) {
+    header { top: 3.2rem; }
+  }
+  #hint { position: fixed; bottom: 0.6rem; left: 50%; translate: -50% 0; width: max-content; max-width: calc(100vw - 1.2rem); text-align: center; font-size: 0.8rem; pointer-events: none; }
+  #lab { position: fixed; right: 0.6rem; bottom: 3.6rem; width: min(19rem, calc(100vw - 1.2rem)); display: grid; gap: 0.45rem; }
+  #lab dl { display: grid; grid-template-columns: 1fr auto; gap: 0.1rem 0.8rem; }
+  #end { top: 82%; }
+  #lab dd { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .row { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+  .center { position: fixed; top: 50%; left: 50%; translate: -50% -50%; display: grid; gap: 0.6rem; justify-items: center; text-align: center; width: min(22rem, calc(100vw - 1.2rem)); }
+  #fps { position: fixed; bottom: 3rem; left: 0.6rem; }
+  #touch { position: fixed; right: 0.6rem; bottom: 3.6rem; display: grid; grid-template-columns: repeat(3, 3.6rem); gap: 0.35rem; }
+  #touch button { height: 3rem; padding: 0; touch-action: none; user-select: none; }
+  @media (max-width: 40rem) {
+    header { max-width: calc(100vw - 1.2rem); padding: 0.35rem 0.6rem; }
+    header p:not(#progress, #note) { display: none; }
+    nav { left: 0.4rem; right: 0.4rem; top: 0.4rem; justify-content: space-between; gap: 0.2rem; font-size: 0.68rem; }
+    nav .secondary { display: none; }
+    nav button { padding: 0.3rem 0.34rem; }
+    #stages { gap: 0.2rem; }
+    header { top: 2.7rem; }
+    .short { display: inline; }
+    .long { display: none; }
+    #hint { display: none; }
+    #lab { bottom: 0.6rem; font-size: 0.75rem; }
+    #touch { bottom: 0.6rem; grid-template-columns: repeat(3, 3.6rem); }
+    #touch button { font-size: 0.72rem; }
+    body:has(#lab:not([hidden])) #touch { display: none; }
+  }
+}
+</style>
+</head>
+<body>
+<canvas id="view" role="img" aria-label="Diorama de praia feito de partículas, com um trator de brinquedo"></canvas>
+<header class="card">
+  <h1 id="title">Trator na praia</h1>
+  <p id="goal"></p>
+  <p id="progress" aria-live="polite"></p>
+  <p id="note" aria-live="polite" hidden>A buzina não tem força perto do molde.</p>
+</header>
+<nav aria-label="Fases e opções">
+  <span id="stages" class="row">
+    <button type="button" data-stage="0">Castelo</button>
+    <button type="button" data-stage="1">Doces</button>
+    <button type="button" data-stage="2">Maré</button>
+    <button type="button" data-stage="3">Livre</button>
+    <button type="button" data-stage="4" aria-label="Laboratório"><span class="long">Laboratório</span><span class="short" aria-hidden="true">Lab</span></button>
+  </span>
+  <button type="button" class="method secondary" data-action="method">Comparar método</button>
+  <button type="button" class="secondary" data-action="restart">Reiniciar</button>
+  <button type="button" id="pause" data-action="pause" aria-pressed="false" aria-label="Pausa e opções"><span class="long">Pausa</span><span class="short" aria-hidden="true">II</span></button>
+  <button type="button" class="sound secondary" data-action="sound">Som ligado</button>
+</nav>
+<section id="lab" class="card" aria-label="Medidas do impacto" hidden>
+  <div class="row">
+    <button type="button" id="scene" data-action="scene">Cena</button>
+    <button type="button" data-action="launch">Lançar de novo</button>
+    <button type="button" id="slow" data-action="slow" aria-pressed="true">Câmera lenta</button>
+    <label>Velocidade
+      <select id="speed">
+        <option value="2">2</option>
+        <option value="6">6</option>
+        <option value="8">8</option>
+        <option value="12" selected>12</option>
+        <option value="14">14</option>
+        <option value="24">24</option>
+      </select>
+    </label>
+  </div>
+  <dl>
+    <dt>Sobreposição máxima</dt><dd id="overlap">0%</dd>
+    <dt>Grãos que atravessaram</dt><dd id="crossed">0</dd>
+    <dt>Desvio do momento</dt><dd id="momentum">0%</dd>
+    <dt>Energia restante</dt><dd id="energy">100%</dd>
+    <dt>Ligações quebradas</dt><dd id="broken">sem quebra</dd>
+    <dt>Pico de velocidade</dt><dd id="spike">1.0×</dd>
+  </dl>
+</section>
+<div id="menu" class="center card" hidden>
+  <p><strong>Pausado</strong></p>
+  <p>No controle: direcional escolhe a fase, Menu volta.</p>
+  <button type="button" class="method" data-action="method">Comparar método</button>
+  <div class="row">
+    <button type="button" data-action="restart">Reiniciar</button>
+    <button type="button" class="sound" data-action="sound">Som ligado</button>
+  </div>
+  <button type="button" data-action="pause">Continuar</button>
+</div>
+<div id="end" class="center card" role="alert" hidden>
+  <p><strong id="end-text"></strong></p>
+  <div class="row">
+    <button type="button" data-action="restart">Jogar de novo</button>
+    <button type="button" data-action="next">Próxima fase</button>
+  </div>
+</div>
+<div id="touch" hidden>
+  <button type="button" data-hold="up" aria-label="Subir lâmina">▲</button>
+  <button type="button" data-hold="horn">Buzina</button>
+  <button type="button" data-hold="pour">Despejar</button>
+  <button type="button" data-hold="down" aria-label="Baixar lâmina">▼</button>
+  <button type="button" data-hold="brake">Freio</button>
+</div>
+<p id="hint" class="card"></p>
+<p id="fps" class="card" hidden></p>
+<p id="status" class="center card" role="status">Preparando a praia…</p>
+<noscript><p class="center card">Este jogo precisa de JavaScript.</p></noscript>
+<!--SCRIPT-->
+</body>
+</html>

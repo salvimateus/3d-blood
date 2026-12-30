@@ -1,0 +1,179 @@
+/// The functions that JavaScript calls. JavaScript owns every buffer and lends it on each call.
+namespace fluid
+
+const BODY_FLOATS: u64 = 12
+const OBSTACLE_FLOATS: u64 = 8
+
+/// Buffer sizes: particles, particle floats, drop floats, body floats, obstacle floats, hud,
+/// inputs, view, mesh vertex floats, mesh indices, grid x, y, z.
+@export("fluid_sizes")
+pub fn fluid_sizes(mut out: [u32]) {
+    if out.len() < 16 { return }
+    out[0] = CAPACITY.to_u32()
+    out[1] = (CAPACITY * 6).to_u32()
+    out[2] = (SECONDARY * 8).to_u32()
+    out[3] = (16 * BODY_FLOATS).to_u32()
+    out[4] = (8 * OBSTACLE_FLOATS).to_u32()
+    out[5] = HUD.to_u32()
+    out[6] = INPUTS.to_u32()
+    out[7] = VIEW.to_u32()
+    out[8] = 90000 * VERTEX_OUT.to_u32()
+    out[9] = 540000
+    out[10] = NX.to_u32()
+    out[11] = NY.to_u32()
+    out[12] = NZ.to_u32()
+    out[13] = OUTFLOW.to_u32()
+}
+
+@export("fluid_new")
+pub fn fluid_new() -> u64 {
+    std.hot.box_new<Sim>(Sim.new(CAPACITY))
+}
+
+@export("fluid_load")
+pub fn fluid_load(handle: u64, scene: u32, depth: f32, mission: u32) {
+    let s = std.hot.box_take<Sim>(handle)
+    load_scene(mut s, scene, clampf(depth, 0.25, 0.75), mission != 0)
+    std.hot.box_put<Sim>(handle, move s)
+}
+
+fn write_state(s: Sim, mut bodies: [f32], mut obstacles: [f32], mut hud: [f32]) {
+    for b in 0..std.num.min(s.bodies.len(), bodies.len() / BODY_FLOATS) {
+        let body = s.bodies[b]
+        let o = b * BODY_FLOATS
+        bodies[o] = body.kind.to_f32()
+        bodies[o + 1] = body.pos.x
+        bodies[o + 2] = body.pos.y
+        bodies[o + 3] = body.pos.z
+        bodies[o + 4] = body.q.x
+        bodies[o + 5] = body.q.y
+        bodies[o + 6] = body.q.z
+        bodies[o + 7] = body.q.w
+        bodies[o + 8] = if body.scored { 1.0 } else { 0.0 }
+        bodies[o + 9] = body.wet
+        bodies[o + 10] = body.vel.y
+        bodies[o + 11] = 0.0
+    }
+    for i in 0..std.num.min(s.obstacles.len(), obstacles.len() / OBSTACLE_FLOATS) {
+        let a = s.obstacles[i]
+        let o = i * OBSTACLE_FLOATS
+        obstacles[o] = a.center.x
+        obstacles[o + 1] = a.center.y
+        obstacles[o + 2] = a.center.z
+        obstacles[o + 3] = a.half.x
+        obstacles[o + 4] = a.half.y
+        obstacles[o + 5] = a.half.z
+        obstacles[o + 6] = a.radius
+        obstacles[o + 7] = 0.0
+    }
+    // A negative ratio means the tank is still filling, so there is no reference volume yet.
+    // Against the water that is still in the tank.
+    let kept = if s.n_start > 0 { s.n.to_f32() / s.n_start.to_f32() } else { 1.0 }
+    let ratio = if s.volume_start > 0.0 { s.volume / (s.volume_start * std.f32.max(kept, 0.001)) } else { -1.0 }
+    let speed = if s.bodies.len() > 0 { v3(s.bodies[0].vel.x, 0.0, s.bodies[0].vel.z).length() } else { 0.0 }
+    let values: [f32; 24] = [
+        s.n.to_f32(), NX.to_f32(), NY.to_f32(), NZ.to_f32(),
+        s.iterations.to_f32(), s.divergence_max, s.divergence_mean, ratio,
+        s.kinetic, s.potential, s.splash, s.impact,
+        s.cfl, s.game.scored.to_f32(), s.game.timer, s.game.outcome.to_f32(),
+        s.cells.len().to_f32(), if s.game.gate_open { 1.0 } else { 0.0 }, s.time, speed,
+        s.volume, s.game.pointer_mode.to_f32(), s.game.tilt_x, s.game.tilt_z,
+    ]
+    for i in 0..std.num.min(hud.len(), 24) { hud[i] = values[i] }
+    if hud.len() < HUD { return }
+    let exit = s.drain.speed.length()
+    let outside: [f32; 10] = [
+        if s.drain.open { 1.0 } else { 0.0 }, s.drain.since, s.drain.flow, exit,
+        s.drain.head, std.f32.sqrt(2.0 * GRAVITY * s.gravity_scale * std.f32.max(s.drain.head, 0.0)),
+        s.drain.tub, s.drain.spilled, if s.drain.pumping { 1.0 } else { 0.0 }, TUB_CAPACITY,
+    ]
+    for i in 0..10 { hud[24 + i] = outside[i] }
+}
+
+/// One physics step, then what the page draws. `counts` receives particles, drops, bodies, obstacles.
+@export("fluid_step")
+pub fn fluid_step(handle: u64, input: [f32], run: u32, mut particles: [f32], mut drops: [f32], mut bodies: [f32], mut obstacles: [f32], mut hud: [f32], mut jet: [f32], mut counts: [u32]) {
+    if input.len() < INPUTS || counts.len() < 4 { return }
+    let s = std.hot.box_take<Sim>(handle)
+    if run != 0 {
+        s.apply_settings(input)
+        step(mut s, input)
+    }
+    counts[0] = export_particles(s, mut particles).to_u32()
+    counts[1] = export_drops(s, mut drops).to_u32()
+    counts[2] = s.bodies.len().to_u32()
+    counts[3] = s.obstacles.len().to_u32()
+    write_state(s, mut bodies, mut obstacles, mut hud)
+    export_outflow(s, mut jet)
+    std.hot.box_put<Sim>(handle, move s)
+}
+
+/// The jet, the tub water and the cap for one drawn frame.
+@export("fluid_outside")
+pub fn fluid_outside(jet: [f32], params: [f32], mut verts: [f32], mut indices: [u32], mut pose: [f32], mut counts: [u32]) {
+    if jet.len() < OUTFLOW || params.len() < 6 || pose.len() < POSE || counts.len() < 3 { return }
+    build_outside(jet, params, mut verts, mut indices, mut pose, mut counts)
+}
+
+@export("fluid_surface_new")
+pub fn fluid_surface_new() -> u64 {
+    std.hot.box_new<Surface>(Surface.new())
+}
+
+@export("fluid_surface")
+pub fn fluid_surface(handle: u64, particles: [f32], count: u32, back: f32, blend: f32, mut verts: [f32], mut indices: [u32], mut drops: [f32], mut counts: [u32]) {
+    if counts.len() < 3 { return }
+    let s = std.hot.box_take<Surface>(handle)
+    s.build(particles, std.num.min(count.to_u64(), particles.len() / 6), back, blend, mut verts, mut indices, mut drops, mut counts)
+    std.hot.box_put<Surface>(handle, move s)
+}
+
+/// Writes model `id`; with empty buffers it only measures. `counts` receives vertex floats and indices.
+@export("fluid_model")
+pub fn fluid_model(id: u32, mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    if counts.len() < 2 { return }
+    let m = build_model(id)
+    counts[0] = m.verts.len().to_u32()
+    counts[1] = m.indices.len().to_u32()
+    if verts.len() >= m.verts.len() && indices.len() >= m.indices.len() {
+        for i in 0..m.verts.len() { verts[i] = m.verts[i] }
+        for i in 0..m.indices.len() { indices[i] = m.indices[i] }
+    }
+}
+
+@export("fluid_view")
+pub fn fluid_view(input: [f32], mut out: [f32]) {
+    if input.len() < 10 || out.len() < VIEW { return }
+    camera(input, mut out)
+}
+
+/// Anchor: the compiler only keeps in the .wasm what the root can reach.
+@export("fluid_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let sizes: [u32; 16] = [0; 16]
+        let counts: [u32; 4] = [0; 4]
+        let indices: [u32; 8] = [0; 8]
+        let input: [f32; 24] = [0.0; 24]
+        let small: [f32; 96] = [0.0; 96]
+        let particles: [f32; 64] = [0.0; 64]
+        let drops: [f32; 64] = [0.0; 64]
+        let bodies: [f32; 64] = [0.0; 64]
+        let obstacles: [f32; 64] = [0.0; 64]
+        let hud: [f32; 40] = [0.0; 40]
+        let jet: [f32; 16] = [0.0; 16]
+        let pose: [f32; 40] = [0.0; 40]
+        fluid_sizes(mut sizes)
+        let h = fluid_new()
+        fluid_load(h, 0, 0.5, 0)
+        fluid_step(h, input, 1, mut particles, mut drops, mut bodies, mut obstacles, mut hud, mut jet, mut counts)
+        let params: [f32; 8] = [0.0; 8]
+        fluid_outside(jet, params, mut small, mut indices, mut pose, mut counts)
+        let s = fluid_surface_new()
+        fluid_surface(s, particles, 1, 0.0, 1.0, mut small, mut indices, mut drops, mut counts)
+        fluid_model(0, mut small, mut indices, mut counts)
+        fluid_view(input, mut small)
+        return sizes[0] + counts[0]
+    }
+    0
+}

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Gosma</title>
+<style>
+  @layer base, hud, touch;
+  @layer base {
+    * { box-sizing: border-box; margin: 0; }
+    html, body { height: 100%; overflow: hidden; background: #05060c; color: #fff6e8; font: 1rem/1.35 system-ui, sans-serif; }
+    canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; outline: none; }
+    [hidden] { display: none !important; }
+    button { font: inherit; color: inherit; background: rgb(20 18 36 / 0.82); border: 1px solid rgb(255 246 232 / 0.3); border-radius: 999px; padding: 0.45rem 0.9rem; cursor: pointer; }
+    button:hover { background: rgb(52 46 84 / 0.92); }
+    button:active { transform: translateY(1px) scale(0.98); }
+    button:focus-visible { outline: 3px solid #b6ff9c; outline-offset: 2px; }
+  }
+  @layer hud {
+    .panel { position: fixed; background: rgb(12 11 26 / 0.74); border-radius: 0.9rem; padding: 0.55rem 0.85rem; pointer-events: none; }
+    .top { top: max(0.7rem, env(safe-area-inset-top)); left: 0.7rem; max-width: min(27rem, 62vw); }
+    h1 { font-size: 0.8rem; letter-spacing: 0.08em; text-transform: uppercase; color: #9fb46a; }
+    .stats { display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; list-style: none; padding: 0; margin-top: 0.3rem; font-variant-numeric: tabular-nums; font-size: 0.9rem; }
+    .stats b { color: #ffd98a; }
+    .goal { margin-top: 0.35rem; font-size: 0.95rem; }
+    .corner { position: fixed; top: max(0.7rem, env(safe-area-inset-top)); right: 0.7rem; display: flex; gap: 0.4rem; font-size: 0.85rem; }
+    .hint { bottom: 4.5rem; left: 50%; translate: -50% 0; text-align: center; width: max-content; max-width: 90vw; }
+    .help { position: fixed; bottom: 0.5rem; left: 0.7rem; right: 0.7rem; text-align: center; font-size: 0.8rem; color: #e8e2f4; text-shadow: 0 0 4px #000, 0 0 8px #000; pointer-events: none; }
+    [role="status"] { position: fixed; inset: 0; display: grid; place-content: center; padding: 1rem; text-align: center; font-size: 1.2rem; }
+    .won { position: fixed; top: 30%; left: 50%; translate: -50% 0; font-size: clamp(1.8rem, 6vw, 3.6rem); font-weight: 800; text-align: center; text-shadow: 0 0 1rem #562, 0 0.2rem 0.4rem #000; pointer-events: none; width: max-content; max-width: 95vw; }
+    .reticle { position: fixed; top: -0.8rem; left: -0.8rem; width: 1.6rem; height: 1.6rem; border: 3px solid #fff; border-radius: 50%; box-shadow: 0 0 0 2px #000; pointer-events: none; }
+    dialog { margin: auto; background: #161430; color: inherit; border: 1px solid rgb(255 246 232 / 0.25); border-radius: 1.2rem; padding: 1.4rem; text-align: center; max-width: 92vw; }
+    dialog::backdrop { background: rgb(0 0 0 / 0.55); }
+    dialog h2 { margin-bottom: 0.9rem; }
+    dialog .actions { display: grid; gap: 0.5rem; }
+  }
+  @layer touch {
+    .touch { display: none; }
+    body[data-device="touch"] .touch { display: block; }
+    body[data-device="touch"] .help { display: none; }
+    .stick { position: fixed; left: 1rem; bottom: max(1rem, env(safe-area-inset-bottom)); width: 7rem; height: 7rem; border-radius: 50%; border: 2px solid rgb(255 255 255 / 0.35); background: rgb(12 11 26 / 0.4); touch-action: none; display: grid; place-content: center; }
+    .stick span { width: 3rem; height: 3rem; border-radius: 50%; background: rgb(182 255 156 / 0.7); }
+    .pads { position: fixed; right: 0.7rem; bottom: max(0.8rem, env(safe-area-inset-bottom)); display: grid; grid-template-columns: repeat(2, 5rem); gap: 0.45rem; }
+    .pads button { height: 3.6rem; padding: 0; font-size: 0.85rem; touch-action: none; user-select: none; }
+    @media (width < 32rem) {
+      .top { top: 3.1rem; left: 0.5rem; max-width: calc(100vw - 1rem); padding: 0.35rem 0.6rem; font-size: 0.75rem; }
+      .top h1 { display: none; }
+      .stats { margin-top: 0; font-size: 0.75rem; gap: 0.1rem 0.7rem; }
+      .goal { font-size: 0.72rem; margin-top: 0.2rem; }
+      .corner { top: 0.5rem; right: 0.5rem; font-size: 0.75rem; }
+      .pads { grid-template-columns: repeat(2, 4.3rem); }
+      .hint { bottom: 9.5rem; }
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 1ms !important; animation-duration: 1ms !important; }
+  }
+</style>
+</head>
+<body>
+  <main>
+    <canvas tabindex="0" aria-label="Jogo: uma gosma que rasteja por uma mesa à noite"></canvas>
+    <section class="panel top" aria-label="Objetivo">
+      <h1>Gosma</h1>
+      <ul class="stats">
+        <li>Massa <b class="size"></b></li>
+        <li>Chaves <b class="keys"></b></li>
+        <li>Dentro <b class="inside"></b></li>
+        <li>Cuspir <b class="next"></b></li>
+      </ul>
+      <p class="goal" aria-live="polite"></p>
+    </section>
+    <div class="corner">
+      <button type="button" class="mute" aria-pressed="false">Som ligado</button>
+      <button type="button" class="open-menu">Pausa</button>
+    </div>
+    <p class="panel hint" aria-live="polite" hidden></p>
+    <p class="help"></p>
+    <p class="won" hidden>Escorreu pelo ralo</p>
+    <div class="reticle" hidden></div>
+    <div class="touch">
+      <div class="stick" aria-label="Alavanca de movimento"><span></span></div>
+      <div class="pads">
+        <button type="button" data-touch="flat">Achatar</button>
+        <button type="button" data-touch="spit">Cuspir</button>
+        <button type="button" data-touch="dash">Bote</button>
+        <button type="button" data-touch="jump">Saltar</button>
+      </div>
+    </div>
+    <dialog aria-labelledby="pause-title">
+      <h2 id="pause-title">Pausa</h2>
+      <div class="actions">
+        <button type="button" class="resume">Continuar</button>
+        <button type="button" class="back">Voltar ao último ponto</button>
+        <button type="button" class="restart">Recomeçar do início</button>
+      </div>
+    </dialog>
+    <p role="status">Preparando…</p>
+  </main>
+  <!--SCRIPT-->
+</body>
+</html>

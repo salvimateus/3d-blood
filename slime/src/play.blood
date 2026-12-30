@@ -1,0 +1,286 @@
+/// The exported functions of the game: one instance simulates, another one only builds the mesh.
+namespace slime
+
+pub const SNAP_HEAD: u64 = 12
+
+struct Play {
+    game: Game
+    models: Mesh
+    ranges: Vec<u32>
+    room: Mesh
+    uv: Vec<f32>
+    glass: Mesh
+}
+
+struct Shell {
+    goo: Goo
+    hull: Hull
+}
+
+fn put3(mut out: [f32], at: u64, v: V3) {
+    out[at] = v.x
+    out[at + 1] = v.y
+    out[at + 2] = v.z
+}
+
+/// Everything that the mesh needs, in one slice: sizes, particles, strands and beads.
+fn snapshot(goo: Goo, mut out: [f32]) -> u64 {
+    let n = goo.n
+    out[0] = goo.s
+    out[1] = goo.h
+    put3(mut out, 2, goo.low)
+    put3(mut out, 5, goo.high)
+    out[8] = goo.threads.len().to_f32()
+    out[9] = goo.beads.len().to_f32()
+    let at = SNAP_HEAD
+    for i in 0..n * 3 { out[at + i] = goo.x[i] }
+    at += n * 3
+    for i in 0..n * 3 { out[at + i] = goo.tone[i] }
+    at += n * 3
+    for i in 0..n { out[at + i] = goo.nears[i].to_f32() }
+    at += n
+    for i in 0..n * SPRINGS { out[at + i] = if goo.spring[i] == 4294967295 { -1.0 } else { goo.spring[i].to_f32() } }
+    at += n * SPRINGS
+    for i in 0..goo.threads.len() {
+        let t = goo.threads[i]
+        put3(mut out, at, t.foot)
+        out[at + 3] = t.particle.to_f32()
+        out[at + 4] = if t.from == 4294967295 { -1.0 } else { t.from.to_f32() }
+        out[at + 5] = t.limit
+        at += 6
+    }
+    for i in 0..goo.beads.len() {
+        put3(mut out, at, goo.beads[i].at)
+        out[at + 3] = goo.beads[i].r
+        at += 4
+    }
+    at
+}
+
+fn restore_snapshot(mut goo: Goo, data: [f32]) {
+    let n = goo.n
+    goo.s = data[0]
+    goo.h = data[1]
+    goo.low = v3(data[2], data[3], data[4])
+    goo.high = v3(data[5], data[6], data[7])
+    let at = SNAP_HEAD
+    for i in 0..n * 3 { goo.x[i] = data[at + i] }
+    at += n * 3
+    for i in 0..n * 3 { goo.tone[i] = data[at + i] }
+    at += n * 3
+    for i in 0..n { goo.nears[i] = data[at + i].to_u32() }
+    at += n
+    for i in 0..n * SPRINGS { goo.spring[i] = if data[at + i] < 0.0 { 4294967295 } else { data[at + i].to_u32() } }
+    at += n * SPRINGS
+    goo.threads.clear()
+    for _i in 0..data[8].to_u64() {
+        let from: u32 = if data[at + 4] < 0.0 { 4294967295 } else { data[at + 4].to_u32() }
+        goo.threads.push(Thread { foot: v3(data[at], data[at + 1], data[at + 2]), particle: data[at + 3].to_u32(), from, age: 0.0, limit: data[at + 5] })
+        at += 6
+    }
+    goo.beads.clear()
+    for _i in 0..data[9].to_u64() {
+        goo.beads.push(Lump { at: v3(data[at], data[at + 1], data[at + 2]), r: data[at + 3] })
+        at += 4
+    }
+}
+
+@export("slime_mesher")
+pub fn slime_mesher(count: u32) -> u64 {
+    std.hot.box_new(Shell { goo: Goo.new(count.to_u64(), R0, v3(0.0, 1.0, 0.0)), hull: Hull.new() })
+}
+
+/// `counts` receives vertices and triangle indices.
+@export("slime_mesh")
+pub fn slime_mesh(handle: u64, data: [f32], mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    if data.len() < SNAP_HEAD || counts.len() < 2 { return }
+    let s = std.hot.box_take<Shell>(handle)
+    restore_snapshot(mut s.goo, data)
+    s.hull.build(s.goo, mut verts, mut indices, mut counts)
+    std.hot.box_put(handle, move s)
+}
+
+@export("slime_new")
+pub fn slime_new(count: u32) -> u64 {
+    let game = Game.new(std.num.clamp(count.to_u64(), 1000, 6000))
+    let models = Mesh { data: [] }
+    let ranges: Vec<u32> = []
+    build_models(mut models, mut ranges)
+    let room = Mesh { data: [] }
+    let uv: Vec<f32> = []
+    build_room(mut room, mut uv, game.room)
+    let glass = Mesh { data: [] }
+    build_glass(mut glass, game.room)
+    std.hot.box_new(Play { game: move game, models: move models, ranges: move ranges, room: move room, uv: move uv, glass: move glass })
+}
+
+/// `counts`: model vertices, model ranges, room vertices, glass vertices.
+@export("slime_counts")
+pub fn slime_counts(handle: u64, mut counts: [u32]) {
+    if counts.len() < 4 { return }
+    let s = std.hot.box_take<Play>(handle)
+    counts[0] = s.models.count().to_u32()
+    counts[1] = (s.ranges.len() / 2).to_u32()
+    counts[2] = s.room.count().to_u32()
+    counts[3] = s.glass.count().to_u32()
+    std.hot.box_put(handle, move s)
+}
+
+/// The glass follows the room in `room`.
+@export("slime_static")
+pub fn slime_static(handle: u64, mut models: [f32], mut ranges: [u32], mut room: [f32], mut uv: [f32]) {
+    let s = std.hot.box_take<Play>(handle)
+    if models.len() >= s.models.data.len() && ranges.len() >= s.ranges.len() && room.len() >= s.room.data.len() + s.glass.data.len() && uv.len() >= s.uv.len() {
+        for i in 0..s.models.data.len() { models[i] = s.models.data[i] }
+        for i in 0..s.ranges.len() { ranges[i] = s.ranges[i] }
+        for i in 0..s.room.data.len() { room[i] = s.room.data[i] }
+        for i in 0..s.glass.data.len() { room[s.room.data.len() + i] = s.glass.data[i] }
+        for i in 0..s.uv.len() { uv[i] = s.uv[i] }
+    }
+    std.hot.box_put(handle, move s)
+}
+
+/// `input`: dt, move x and y, look x and y, zoom, jump, dash, aim, spit, flat, checkpoint, restart, aspect, stalks.
+fn run_frame(mut s: Play, raw: [f32], mut frame: [f32], mut things: [f32], mut stamps: [f32], mut events: [f32], mut snap: [f32]) {
+    if raw.len() < 15 || frame.len() < 96 { return }
+    if raw[12] > 0.5 {
+        let fresh = Game.new(s.game.goo.n)
+        fresh.emit(EVENT_RESPAWN, 1.0)
+        s.game = move fresh
+    } else if raw[11] > 0.5 {
+        s.game.restore()
+    }
+    let g = s.game
+    g.stalks = raw[14] > 0.5
+    g.frame(raw[0], Input {
+        move_x: clampf(raw[1], -1.0, 1.0), move_y: clampf(raw[2], -1.0, 1.0), look_x: raw[3], look_y: raw[4], zoom: raw[5],
+        jump: raw[6] > 0.5, dash: raw[7] > 0.5, aim: raw[8] > 0.5, spit: raw[9] > 0.5, flat: raw[10] > 0.5
+    })
+    let eye = g.eye()
+    view_projection(eye, g.target, clampf(raw[13], 0.3, 4.0), mut frame)
+    let c = g.goo.center
+    put3(mut frame, 16, eye)
+    frame[19] = g.time
+    put3(mut frame, 20, c)
+    frame[23] = g.radius
+    put3(mut frame, 24, g.tint())
+    frame[27] = if g.holds(BATTERY) > 0 { 1.0 } else { 0.0 }
+    put3(mut frame, 28, g.aim_at)
+    frame[31] = if g.input.aim { 1.0 } else { 0.0 }
+    frame[32] = if g.won || g.ending > 0.0 { 3.0 } else { g.holds(KEY).to_f32() }
+    frame[94] = g.ending
+    frame[95] = g.front
+    frame[33] = g.order.len().to_f32()
+    let (any, slot) = g.next_spit()
+    frame[34] = if any { g.things[g.order[slot].to_u64()].kind.to_f32() } else { -1.0 }
+    frame[35] = if g.switched { 1.0 } else { 0.0 }
+    frame[36] = if g.won { 1.0 } else { 0.0 }
+    frame[37] = g.hint.to_f32()
+    frame[38] = g.hint_time
+    frame[39] = g.stage.to_f32()
+    frame[40] = g.gate_open
+    frame[41] = g.goo.stuck
+    frame[42] = g.goo.velocity.length()
+    frame[43] = g.goo.body_count().to_f32()
+    frame[44] = g.room.painted_cells.to_f32()
+    frame[45] = g.yaw
+    frame[46] = g.goo.resets.to_f32()
+    frame[47] = g.goo.spread
+    // Balls that darken what is around them: the middle of the mass and four parts of it.
+    for k in 0..5 {
+        let i = if k == 0 { g.goo.main } else { g.goo.n / 5 * k }
+        let p = if k == 0 { c } else { load3(g.goo.x, i) }
+        put3(mut frame, 48 + k * 4, p)
+        frame[51 + k * 4] = g.radius * (if k == 0 { 0.8 } else { 0.4 })
+    }
+    put3(mut frame, 68, g.eyes[0])
+    put3(mut frame, 71, g.eyes[1])
+    frame[74] = if g.stalks && g.stalk > 0.0 { g.goo.s * 1.25 } else { 0.0 }
+    // Dark organs deep in the mass.
+    let found: u64 = 0
+    for i in 0..g.goo.n {
+        if found >= 3 { break }
+        let t = load3(g.goo.tone, i)
+        let spot = if found == 0 { v3(0.0, 0.0, 0.0) } else if found == 1 { v3(0.4, 0.1, 0.2) } else { v3(-0.35, -0.1, -0.3) }
+        if t.sub(spot).length() > 0.17 { continue }
+        let p = load3(g.goo.x, i)
+        put3(mut frame, 76 + found * 4, p)
+        frame[79 + found * 4] = g.radius * (if found == 0 { 0.17 } else { 0.1 })
+        found += 1
+    }
+
+    let n: u64 = 0
+    for i in 0..g.things.len() {
+        let t = g.things[i]
+        if (n + 1) * 12 > things.len() { break }
+        put3(mut things, n * 12, t.p)
+        things[n * 12 + 3] = t.kind.to_f32()
+        things[n * 12 + 4] = t.q.x
+        things[n * 12 + 5] = t.q.y
+        things[n * 12 + 6] = t.q.z
+        things[n * 12 + 7] = t.q.w
+        things[n * 12 + 8] = t.state.to_f32()
+        things[n * 12 + 9] = kind_radius(t.kind)
+        n += 1
+    }
+    frame[90] = n.to_f32()
+    let used: u64 = 0
+    for i in 0..g.stamps.len() {
+        if (used + 1) * 7 > stamps.len() { break }
+        let stamp = g.stamps[i]
+        stamps[used * 7] = stamp.x
+        stamps[used * 7 + 1] = stamp.y
+        stamps[used * 7 + 2] = stamp.radius
+        put3(mut stamps, used * 7 + 3, stamp.color)
+        stamps[used * 7 + 6] = stamp.thickness
+        used += 1
+    }
+    frame[91] = used.to_f32()
+    g.stamps.clear()
+    let e: u64 = 0
+    for i in 0..g.events.len() {
+        if (e + 1) * 2 > events.len() { break }
+        events[e * 2] = g.events[i].kind.to_f32()
+        events[e * 2 + 1] = g.events[i].value
+        e += 1
+    }
+    frame[92] = e.to_f32()
+    g.events.clear()
+    frame[93] = snapshot(g.goo, mut snap).to_f32()
+    s.game = move g
+}
+
+@export("slime_frame")
+pub fn slime_frame(handle: u64, input: [f32], mut frame: [f32], mut things: [f32], mut stamps: [f32], mut events: [f32], mut snap: [f32]) {
+    let s = std.hot.box_take<Play>(handle)
+    run_frame(mut s, input, mut frame, mut things, mut stamps, mut events, mut snap)
+    std.hot.box_put(handle, move s)
+}
+
+/// Test and picture hook: 1 places the body, 2 fills it with things, 3 moves a thing. `out`: center, radius, inside, keys.
+@export("slime_probe")
+pub fn slime_probe(handle: u64, command: u32, x: f32, y: f32, z: f32, mut out: [f32]) {
+    let s = std.hot.box_take<Play>(handle)
+    if command == 1 { s.game.place(v3(x, y, z)) }
+    else if command == 2 { s.game.fill(x.to_u64()) }
+    else if command == 4 {
+        for i in 0..s.game.things.len() {
+            let kind = s.game.things[i].kind
+            if kind == KEY || kind == CHERRY || kind == BUTTON { s.game.take_in(i) }
+        }
+        s.game.radius = s.game.full_radius()
+        s.game.goo.resize(s.game.radius)
+        s.game.place(v3(8.2, 2.1, -5.8))
+    }
+    else if command == 3 && x.to_u64() < s.game.things.len() { s.game.things[x.to_u64()].p = v3(y, 0.3, z) }
+    let g = s.game
+    if out.len() >= 6 {
+        put3(mut out, 0, g.goo.center)
+        out[3] = g.radius
+        out[4] = g.order.len().to_f32()
+        out[5] = g.holds(KEY).to_f32()
+        if out.len() >= 8 { out[6] = g.under_grate().to_f32() / g.goo.n.to_f32() }
+    }
+    s.game = move g
+    std.hot.box_put(handle, move s)
+}

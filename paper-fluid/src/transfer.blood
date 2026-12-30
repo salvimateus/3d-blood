@@ -1,0 +1,310 @@
+/// Particle and grid transfers: the space-time splat of Eqs. 8, 9 and 19, and FLIP or APIC back.
+namespace fluid
+
+/// Two nodes along one axis and the offset from the first.
+@derive(Copy)
+struct Axis { i0: u64, i1: u64, f: f32 }
+
+@inline(always) fn axis(x: f32, count: u64) -> Axis {
+    let fl = std.f32.floor(x)
+    let last = count - 1
+    let i = std.f32.max(fl, 0.0).to_u64()
+    let next = std.f32.max(fl + 1.0, 0.0).to_u64()
+    Axis { i0: std.num.min(i, last), i1: std.num.min(next, last), f: x - fl }
+}
+
+/// The separable 1D poly6 weight of Eq. 18 at the two nodes around an offset.
+@inline(always) fn poly(f: f32) -> f32 {
+    let a = 1.0 - f * f
+    (35.0 / 32.0) * a * a * a
+}
+
+/// The one-sided temporal kernel of Eq. 19, with tau in [-1/2, 1/2].
+@inline pub fn temporal_weight(tau: f32) -> f32 {
+    let r = clampf(tau, -0.5, 0.5) - 0.5
+    let a = 1.0 - r * r
+    (35.0 / 16.0) * a * a * a
+}
+
+/// Adds `mass` and `momentum` to the eight nodes of one component.
+// Index arithmetic wraps here: the indices are bounded, and checked 64-bit products cost a call on wasm32.
+@overflow(wrap)
+@inline(always) fn splat(mut vel: Vec<f32>, mut mass: Vec<f32>, x: Axis, y: Axis, z: Axis, weight: f32, value: f32, a: V3) {
+    let xa = poly(x.f) * weight
+    let xb = poly(1.0 - x.f) * weight
+    let ya = poly(y.f)
+    let yb = poly(1.0 - y.f)
+    let za = poly(z.f)
+    let zb = poly(1.0 - z.f)
+    for corner in 0..4 {
+        let high_y = (corner & 1) == 1
+        let high_z = corner >= 2
+        let wyz = (if high_y { yb } else { ya }) * (if high_z { zb } else { za })
+        let row = SY * (if high_y { y.i1 } else { y.i0 }) + SZ * (if high_z { z.i1 } else { z.i0 })
+        // The affine part of APIC: the velocity seen at the offset from the particle to the node.
+        let dy = (if high_y { 1.0 - y.f } else { 0.0 - y.f }) * DX
+        let dz = (if high_z { 1.0 - z.f } else { 0.0 - z.f }) * DX
+        let base = value + a.y * dy + a.z * dz
+        let w0 = xa * wyz
+        let w1 = xb * wyz
+        mass[row + x.i0] += w0
+        vel[row + x.i0] += w0 * (base - a.x * x.f * DX)
+        mass[row + x.i1] += w1
+        vel[row + x.i1] += w1 * (base + a.x * (1.0 - x.f) * DX)
+    }
+}
+
+@overflow(wrap)
+pub fn to_grid(mut s: Sim) {
+    for i in 0..NODES {
+        s.u[i] = 0.0
+        s.v[i] = 0.0
+        s.w[i] = 0.0
+        s.mu[i] = 0.0
+        s.mv[i] = 0.0
+        s.mw[i] = 0.0
+        s.mc[i] = 0.0
+    }
+    let space_time = s.method == ST_FLIP
+    let apic = s.method == APIC
+    let inv = 1.0 / DX
+    for p in 0..s.n {
+        let gx = s.px[p] * inv
+        let gy = s.py[p] * inv
+        let gz = s.pz[p] * inv
+        // The particle sits at time t_n - lag, so tau = (t_p - t_n) / dt_prev.
+        let weight = if space_time { temporal_weight((0.0 - s.lag[p]) / s.last_dt) } else { 1.0 }
+        let ax = axis(gx, NX + 1)
+        let ay = axis(gy, NY + 1)
+        let az = axis(gz, NZ + 1)
+        let cx = axis(gx - 0.5, NX)
+        let cy = axis(gy - 0.5, NY)
+        let cz = axis(gz - 0.5, NZ)
+        let a0 = v3(0.0, 0.0, 0.0)
+        let a1 = v3(0.0, 0.0, 0.0)
+        let a2 = v3(0.0, 0.0, 0.0)
+        if apic {
+            let o = p * 9
+            a0 = v3(s.affine[o], s.affine[o + 1], s.affine[o + 2])
+            a1 = v3(s.affine[o + 3], s.affine[o + 4], s.affine[o + 5])
+            a2 = v3(s.affine[o + 6], s.affine[o + 7], s.affine[o + 8])
+        }
+        splat(mut s.u, mut s.mu, ax, cy, cz, weight, s.vx[p], a0)
+        splat(mut s.v, mut s.mv, cx, ay, cz, weight, s.vy[p], a1)
+        splat(mut s.w, mut s.mw, cx, cy, az, weight, s.vz[p], a2)
+
+        // Cell centre mass, the phase field sampled where cells are tagged.
+        let xa = poly(cx.f) * weight
+        let xb = poly(1.0 - cx.f) * weight
+        let ya = poly(cy.f)
+        let yb = poly(1.0 - cy.f)
+        let za = poly(cz.f)
+        let zb = poly(1.0 - cz.f)
+        for corner in 0..4 {
+            let high_y = (corner & 1) == 1
+            let high_z = corner >= 2
+            let wyz = (if high_y { yb } else { ya }) * (if high_z { zb } else { za })
+            let row = SY * (if high_y { cy.i1 } else { cy.i0 }) + SZ * (if high_z { cz.i1 } else { cz.i0 })
+            s.mc[row + cx.i0] += xa * wyz
+            s.mc[row + cx.i1] += xb * wyz
+        }
+    }
+    normalize(mut s.u, s.mu.view_of())
+    normalize(mut s.v, s.mv.view_of())
+    normalize(mut s.w, s.mw.view_of())
+}
+
+fn normalize(mut vel: Vec<f32>, mass: [f32]) {
+    for i in 0..NODES {
+        vel[i] = if mass[i] > 0.000001 { vel[i] / mass[i] } else { 0.0 }
+    }
+}
+
+/// Averages valid neighbours into the faces around them, a few layers out.
+@overflow(wrap)
+fn extend(mut value: Vec<f32>, mut old: Vec<f32>, mut valid: Vec<u32>, mut scratch: Vec<u32>, layers: u32) {
+    for layer in 0..layers {
+        for i in 0..NODES { scratch[i] = valid[i] }
+        for k in 0..=NZ {
+            for j in 0..=NY {
+                for i in 0..=NX {
+                    let c = i + SY * j + SZ * k
+                    if scratch[c] != 0 { continue }
+                    let sum: f32 = 0.0
+                    let before: f32 = 0.0
+                    let count: f32 = 0.0
+                    if i > 0 && scratch[c - 1] != 0 { sum += value[c - 1]; before += old[c - 1]; count += 1.0 }
+                    if i < NX && scratch[c + 1] != 0 { sum += value[c + 1]; before += old[c + 1]; count += 1.0 }
+                    if j > 0 && scratch[c - SY] != 0 { sum += value[c - SY]; before += old[c - SY]; count += 1.0 }
+                    if j < NY && scratch[c + SY] != 0 { sum += value[c + SY]; before += old[c + SY]; count += 1.0 }
+                    if k > 0 && scratch[c - SZ] != 0 { sum += value[c - SZ]; before += old[c - SZ]; count += 1.0 }
+                    if k < NZ && scratch[c + SZ] != 0 { sum += value[c + SZ]; before += old[c + SZ]; count += 1.0 }
+                    if count > 0.0 {
+                        value[c] = sum / count
+                        old[c] = before / count
+                        valid[c] = 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn extrapolate(mut s: Sim) {
+    let layers = 2 + std.f32.min(s.cfl, 4.0).to_u32()
+    extend(mut s.u, mut s.u0, mut s.valid_u, mut s.scratch, layers)
+    extend(mut s.v, mut s.v0, mut s.valid_v, mut s.scratch, layers)
+    extend(mut s.w, mut s.w0, mut s.valid_w, mut s.scratch, layers)
+}
+
+/// Trilinear sample of one staggered component.
+@overflow(wrap)
+@inline(always) fn sample(f: Vec<f32>, x: Axis, y: Axis, z: Axis) -> f32 {
+    let r00 = SY * y.i0 + SZ * z.i0
+    let r10 = SY * y.i1 + SZ * z.i0
+    let r01 = SY * y.i0 + SZ * z.i1
+    let r11 = SY * y.i1 + SZ * z.i1
+    let a = f[r00 + x.i0] + (f[r00 + x.i1] - f[r00 + x.i0]) * x.f
+    let b = f[r10 + x.i0] + (f[r10 + x.i1] - f[r10 + x.i0]) * x.f
+    let c = f[r01 + x.i0] + (f[r01 + x.i1] - f[r01 + x.i0]) * x.f
+    let d = f[r11 + x.i0] + (f[r11 + x.i1] - f[r11 + x.i0]) * x.f
+    let lower = a + (b - a) * y.f
+    let upper = c + (d - c) * y.f
+    lower + (upper - lower) * z.f
+}
+
+/// Grid velocity at a point in metres.
+@overflow(wrap)
+pub fn velocity_at(s: Sim, p: V3) -> V3 {
+    let gx = p.x / DX
+    let gy = p.y / DX
+    let gz = p.z / DX
+    let ax = axis(gx, NX + 1)
+    let ay = axis(gy, NY + 1)
+    let az = axis(gz, NZ + 1)
+    let cx = axis(gx - 0.5, NX)
+    let cy = axis(gy - 0.5, NY)
+    let cz = axis(gz - 0.5, NZ)
+    v3(sample(s.u, ax, cy, cz), sample(s.v, cx, ay, cz), sample(s.w, cx, cy, az))
+}
+
+/// Value and gradient of one component, for the affine matrix of APIC.
+fn gradient(f: Vec<f32>, x: Axis, y: Axis, z: Axis) -> V3 {
+    let g = v3(0.0, 0.0, 0.0)
+    for corner in 0..8 {
+        let hx = (corner & 1) == 1
+        let hy = (corner & 2) == 2
+        let hz = corner >= 4
+        let wx = if hx { x.f } else { 1.0 - x.f }
+        let wy = if hy { y.f } else { 1.0 - y.f }
+        let wz = if hz { z.f } else { 1.0 - z.f }
+        let value = f[(if hx { x.i1 } else { x.i0 }) + SY * (if hy { y.i1 } else { y.i0 }) + SZ * (if hz { z.i1 } else { z.i0 })]
+        g = g.add(v3(
+            (if hx { value } else { 0.0 - value }) * wy * wz,
+            (if hy { value } else { 0.0 - value }) * wx * wz,
+            (if hz { value } else { 0.0 - value }) * wx * wy,
+        ))
+    }
+    g.scale(1.0 / DX)
+}
+
+@overflow(wrap)
+pub fn to_particles(mut s: Sim) {
+    let inv = 1.0 / DX
+    let blend = s.blend()
+    let apic = s.method == APIC
+    for p in 0..s.n {
+        let gx = s.px[p] * inv
+        let gy = s.py[p] * inv
+        let gz = s.pz[p] * inv
+        let ax = axis(gx, NX + 1)
+        let ay = axis(gy, NY + 1)
+        let az = axis(gz, NZ + 1)
+        let cx = axis(gx - 0.5, NX)
+        let cy = axis(gy - 0.5, NY)
+        let cz = axis(gz - 0.5, NZ)
+        let nu = sample(s.u, ax, cy, cz)
+        let nv = sample(s.v, cx, ay, cz)
+        let nw = sample(s.w, cx, cy, az)
+        if apic {
+            let o = p * 9
+            let gu = gradient(s.u, ax, cy, cz)
+            let gv = gradient(s.v, cx, ay, cz)
+            let gw = gradient(s.w, cx, cy, az)
+            s.affine[o] = gu.x
+            s.affine[o + 1] = gu.y
+            s.affine[o + 2] = gu.z
+            s.affine[o + 3] = gv.x
+            s.affine[o + 4] = gv.y
+            s.affine[o + 5] = gv.z
+            s.affine[o + 6] = gw.x
+            s.affine[o + 7] = gw.y
+            s.affine[o + 8] = gw.z
+            s.vx[p] = nu
+            s.vy[p] = nv
+            s.vz[p] = nw
+        } else {
+            s.vx[p] = nu + blend * (s.vx[p] - sample(s.u0, ax, cy, cz))
+            s.vy[p] = nv + blend * (s.vy[p] - sample(s.v0, cx, ay, cz))
+            s.vz[p] = nw + blend * (s.vz[p] - sample(s.w0, cx, cy, az))
+        }
+    }
+}
+
+/// Moves the particles by the displacement field of the density solve.
+@overflow(wrap)
+pub fn displace(mut s: Sim) {
+    let inv = 1.0 / DX
+    let edge = 0.2 * DX
+    for p in 0..s.n {
+        let gx = s.px[p] * inv
+        let gy = s.py[p] * inv
+        let gz = s.pz[p] * inv
+        let cx = axis(gx - 0.5, NX)
+        let cy = axis(gy - 0.5, NY)
+        let cz = axis(gz - 0.5, NZ)
+        let dx = sample(s.u0, axis(gx, NX + 1), cy, cz)
+        let dy = sample(s.v0, cx, axis(gy, NY + 1), cz)
+        let dz = sample(s.w0, cx, cy, axis(gz, NZ + 1))
+        s.px[p] = clampf(s.px[p] + dx, edge, LX - edge)
+        s.py[p] = clampf(s.py[p] + dy, edge, LY - edge)
+        s.pz[p] = clampf(s.pz[p] + dz, edge, LZ - edge)
+    }
+}
+
+/// Viscous liquids lean on PIC.
+pub fn Sim.blend(s: Sim) -> f32 {
+    if s.viscosity > 0.05 { 0.2 } else if s.viscosity > 0.0 { 0.75 } else { FLIP_BLEND }
+}
+
+/// Implicit diffusion of one component with a few Gauss-Seidel sweeps.
+fn diffuse(mut value: Vec<f32>, rest: Vec<f32>, mass: Vec<f32>, k: f32) {
+    for sweep in 0..8 {
+        for z in 1..NZ {
+            for j in 1..NY {
+                for i in 1..NX {
+                    let c = i + SY * j + SZ * z
+                    if mass[c] <= 0.1 { continue }
+                    let sum: f32 = 0.0
+                    let count: f32 = 0.0
+                    for d in [1u64, SY, SZ] {
+                        if mass[c - d] > 0.1 { sum += value[c - d]; count += 1.0 }
+                        if mass[c + d] > 0.1 { sum += value[c + d]; count += 1.0 }
+                    }
+                    value[c] = (rest[c] + k * sum) / (1.0 + k * count)
+                }
+            }
+        }
+    }
+}
+
+pub fn viscosity(mut s: Sim) {
+    if s.viscosity <= 0.0 { return }
+    let k = s.viscosity * s.dt / (DX * DX)
+    let ru = s.u.clone()
+    let rv = s.v.clone()
+    let rw = s.w.clone()
+    diffuse(mut s.u, ru, s.mu, k)
+    diffuse(mut s.v, rv, s.mv, k)
+    diffuse(mut s.w, rw, s.mw, k)
+}

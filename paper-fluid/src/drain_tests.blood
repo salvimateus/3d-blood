@@ -1,0 +1,57 @@
+namespace fluid
+
+fn inputs() -> [f32; 24] {
+    let input: [f32; 24] = [0.0; 24]
+    input[16] = 1.0 / 30.0
+    input[19] = 1.0
+    input
+}
+
+/// Particles that leave through the open port in two seconds, with or without a duck on it.
+fn drained(with_duck: bool) -> u64 {
+    let s = Sim.new(CAPACITY)
+    let input = inputs()
+    s.apply_settings(input)
+    load_scene(mut s, CALM, 0.3, false)
+    s.bodies.clear()
+    if with_duck { s.bodies.push(Body.new(DUCK, v3(DRAIN_X, DRAIN_Y, LZ - 0.08), 0.0)) }
+    let before = s.n
+    input[21] = 1.0
+    for n in 0..60 {
+        step(mut s, input)
+        // A duck that the pointer holds against the hole.
+        if with_duck {
+            s.bodies[0].pos = v3(DRAIN_X, DRAIN_Y, LZ - 0.08)
+            s.bodies[0].vel = v3(0.0, 0.0, 0.0)
+        }
+    }
+    dbg("duck ${with_duck}: ${before - s.n} particles left, head ${s.drain.head} m, speed ${s.drain.speed.length()}")
+    before - s.n
+}
+
+test "a duck against the port reduces the flow" {
+    let open = drained(false)
+    let blocked = drained(true)
+    assert open > 1500
+    assert blocked * 10 < open * 7
+}
+
+test "the pump returns the water of the tub to the tank" {
+    let s = Sim.new(CAPACITY)
+    let input = inputs()
+    s.apply_settings(input)
+    load_scene(mut s, CALM, 0.3, false)
+    let start = s.n
+    input[21] = 1.0
+    for n in 0..90 { step(mut s, input) }
+    input[21] = 0.0
+    step(mut s, input)
+    input[21] = 1.0
+    for n in 0..45 { step(mut s, input) }
+    let drained = start - s.n
+    input[22] = 1.0
+    for n in 0..210 { step(mut s, input) }
+    assert drained > 3000
+    // Everything is back, but for what the jet still carried.
+    assert start - s.n < drained / 50
+}

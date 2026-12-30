@@ -1,0 +1,387 @@
+/// Triangle meshes of the toy machine and the props: position, normal and base color per vertex.
+/// A color with a blue above 3 is a lit lamp; a red above 1.5 takes the tint of the instance.
+namespace grains
+
+pub const VERTEX_FLOATS: u64 = 9
+pub const MESH_HULL: u32 = 0
+pub const MESH_LINK: u32 = 1
+pub const MESH_BLADE: u32 = 2
+pub const MESH_MOLD: u32 = 3
+pub const MESH_CASTLE: u32 = 4
+pub const MESH_FLAG: u32 = 5
+pub const MESH_SLAB: u32 = 6
+pub const MESH_WHEEL: u32 = 7
+pub const MESH_ARM: u32 = 8
+pub const MESH_ROD: u32 = 9
+pub const MESHES: u32 = 10
+
+const YELLOW: V3 = V3 { x: 0.98, y: 0.67, z: 0.05 }
+const DARK: V3 = V3 { x: 0.10, y: 0.10, z: 0.12 }
+const RUBBER: V3 = V3 { x: 0.15, y: 0.15, z: 0.17 }
+const STEEL: V3 = V3 { x: 0.60, y: 0.63, z: 0.68 }
+const RED: V3 = V3 { x: 0.86, y: 0.13, z: 0.08 }
+const BLUE: V3 = V3 { x: 0.10, y: 0.40, z: 0.82 }
+const SKIN: V3 = V3 { x: 0.96, y: 0.72, z: 0.55 }
+const WHITE: V3 = V3 { x: 0.95, y: 0.95, z: 0.92 }
+const LAMP: V3 = V3 { x: 1.0, y: 0.95, z: 4.0 }
+const CASTLE_SAND: V3 = V3 { x: 0.80, y: 0.60, z: 0.32 }
+const SHADE: V3 = V3 { x: 0.34, y: 0.22, z: 0.11 }
+
+fn vertex(mut m: Vec<f32>, p: V3, n: V3, color: V3) {
+    m.push(p.x)
+    m.push(p.y)
+    m.push(p.z)
+    m.push(n.x)
+    m.push(n.y)
+    m.push(n.z)
+    m.push(color.x)
+    m.push(color.y)
+    m.push(color.z)
+}
+
+fn face_point(face: u64, u: f32, v: f32, half: V3) -> V3 {
+    if face == 0 { v3(half.x, v * half.y, 0.0 - u * half.z) }
+    else if face == 1 { v3(0.0 - half.x, v * half.y, u * half.z) }
+    else if face == 2 { v3(u * half.x, half.y, 0.0 - v * half.z) }
+    else if face == 3 { v3(u * half.x, 0.0 - half.y, v * half.z) }
+    else if face == 4 { v3(u * half.x, v * half.y, half.z) }
+    else { v3(0.0 - u * half.x, v * half.y, 0.0 - half.z) }
+}
+
+/// Coordinates of a face grid, with more lines inside the rounded border.
+fn grid_line(i: u64, half: f32, bevel: f32) -> f32 {
+    let edge = maxf(0.0, 1.0 - bevel / half)
+    if i == 0 { -1.0 }
+    else if i == 1 { 0.0 - (1.0 + edge) * 0.5 }
+    else if i == 2 { 0.0 - edge }
+    else if i == 3 { edge }
+    else if i == 4 { (1.0 + edge) * 0.5 }
+    else { 1.0 }
+}
+
+/// A box with rounded edges, turned by `yaw` about its center.
+fn rounded(mut m: Vec<f32>, center: V3, half: V3, bevel: f32, yaw: f32, color: V3) {
+    let b = minf(bevel, minf(half.x, minf(half.y, half.z)) * 0.95)
+    let inner = v3(half.x - b, half.y - b, half.z - b)
+    let c = std.f32.cos(yaw)
+    let s = std.f32.sin(yaw)
+    for face in 0..6u64 {
+        for i in 0..5u64 {
+            for j in 0..5u64 {
+                let order: [(u64, u64); 6] = [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)]
+                for k in 0..6u64 {
+                    let at = order[k]
+                    let hu = if face < 2 { half.z } else { half.x }
+                    let hv = if face == 2 || face == 3 { half.z } else { half.y }
+                    let p = face_point(face, grid_line(i + at.0, hu, b), grid_line(j + at.1, hv, b), half)
+                    let q = v3(clampf(p.x, 0.0 - inner.x, inner.x), clampf(p.y, 0.0 - inner.y, inner.y), clampf(p.z, 0.0 - inner.z, inner.z))
+                    let n = p.sub(q).unit()
+                    let w = q.add(n.scale(b))
+                    vertex(mut m, center.add(v3(w.x * c + w.z * s, w.y, w.z * c - w.x * s)), v3(n.x * c + n.z * s, n.y, n.z * c - n.x * s), color)
+                }
+            }
+        }
+    }
+}
+
+/// An ellipsoid with the three radii of `size`.
+fn ball(mut m: Vec<f32>, center: V3, size: V3, color: V3) {
+    let rings: u64 = 10
+    let sides: u64 = 16
+    for i in 0..rings {
+        for j in 0..sides {
+            let order: [(u64, u64); 6] = [(0, 0), (1, 1), (1, 0), (0, 0), (0, 1), (1, 1)]
+            for k in 0..6u64 {
+                let at = order[k]
+                let a = (i + at.0).to_f32() / rings.to_f32() * 3.14159265
+                let b = (j + at.1).to_f32() / sides.to_f32() * 6.2831853
+                let u = v3(std.f32.sin(a) * std.f32.sin(b), std.f32.cos(a), std.f32.sin(a) * std.f32.cos(b))
+                vertex(mut m, center.add(v3(u.x * size.x, u.y * size.y, u.z * size.z)), v3(u.x / size.x, u.y / size.y, u.z / size.z).unit(), color)
+            }
+        }
+    }
+}
+
+fn around(axis: u32, a: f32, r: f32, t: f32) -> V3 {
+    if axis == 0 { v3(t, r * std.f32.cos(a), r * std.f32.sin(a)) }
+    else if axis == 1 { v3(r * std.f32.sin(a), t, r * std.f32.cos(a)) }
+    else { v3(r * std.f32.cos(a), r * std.f32.sin(a), t) }
+}
+
+/// A round solid along `axis` (0 x, 1 y, 2 z); `top` is the radius at the far end.
+fn turned(mut m: Vec<f32>, center: V3, axis: u32, radius: f32, top: f32, half: f32, color: V3) {
+    let sides: u64 = 20
+    let slope = (radius - top) / (half * 2.0)
+    for i in 0..sides {
+        let a = i.to_f32() / sides.to_f32() * 6.2831853
+        let b = (i + 1).to_f32() / sides.to_f32() * 6.2831853
+        let na = around(axis, a, 1.0, slope).unit()
+        let nb = around(axis, b, 1.0, slope).unit()
+        let p0 = center.add(around(axis, a, radius, 0.0 - half))
+        let p1 = center.add(around(axis, b, radius, 0.0 - half))
+        let p2 = center.add(around(axis, b, top, half))
+        let p3 = center.add(around(axis, a, top, half))
+        vertex(mut m, p0, na, color)
+        vertex(mut m, p1, nb, color)
+        vertex(mut m, p2, nb, color)
+        vertex(mut m, p0, na, color)
+        vertex(mut m, p2, nb, color)
+        vertex(mut m, p3, na, color)
+        for end in 0..2u64 {
+            let t = if end == 0 { 0.0 - half } else { half }
+            let r = if end == 0 { radius } else { top }
+            let n = around(axis, 0.0, 0.0, if end == 0 { -1.0 } else { 1.0 })
+            vertex(mut m, center.add(around(axis, 0.0, 0.0, t)), n, color)
+            vertex(mut m, center.add(around(axis, if end == 0 { b } else { a }, r, t)), n, color)
+            vertex(mut m, center.add(around(axis, if end == 0 { a } else { b }, r, t)), n, color)
+        }
+    }
+}
+
+/// The toy driver at the wheel.
+fn driver(mut m: Vec<f32>) {
+    ball(mut m, v3(0.0, 0.8, -0.47), v3(0.15, 0.17, 0.12), BLUE)
+    ball(mut m, v3(0.0, 1.04, -0.45), v3(0.115, 0.115, 0.11), SKIN)
+    ball(mut m, v3(0.0, 1.11, -0.46), v3(0.13, 0.085, 0.13), RED)
+    rounded(mut m, v3(0.0, 1.095, -0.34), v3(0.08, 0.012, 0.05), 0.01, 0.0, RED)
+    for side in [-1.0f32, 1.0] {
+        ball(mut m, v3(side * 0.043, 1.055, -0.345), v3(0.018, 0.022, 0.014), DARK)
+        ball(mut m, v3(side * 0.15, 0.82, -0.38), v3(0.05, 0.05, 0.12), BLUE)
+        ball(mut m, v3(side * 0.11, 0.84, -0.27), v3(0.042, 0.042, 0.042), SKIN)
+    }
+    turned(mut m, v3(0.0, 0.83, -0.24), 2, 0.12, 0.12, 0.018, DARK)
+    turned(mut m, v3(0.0, 0.76, -0.22), 1, 0.02, 0.02, 0.08, STEEL)
+}
+
+fn hull(mut m: Vec<f32>) {
+    // Belly, deck and the round engine hood.
+    rounded(mut m, v3(0.0, 0.34, -0.14), v3(0.4, 0.13, 0.7), 0.11, 0.0, DARK)
+    rounded(mut m, v3(0.0, 0.48, -0.2), v3(0.47, 0.12, 0.72), 0.1, 0.0, YELLOW)
+    rounded(mut m, v3(0.0, 0.66, 0.2), v3(0.33, 0.17, 0.36), 0.15, 0.0, YELLOW)
+    ball(mut m, v3(0.0, 0.72, 0.2), v3(0.29, 0.15, 0.33), YELLOW)
+    rounded(mut m, v3(0.0, 0.64, 0.555), v3(0.23, 0.13, 0.02), 0.02, 0.0, DARK)
+    for i in 0..5u64 {
+        rounded(mut m, v3(0.0, 0.55 + i.to_f32() * 0.047, 0.575), v3(0.2, 0.011, 0.012), 0.01, 0.0, STEEL)
+    }
+    // Fenders over the tracks.
+    for side in [-1.0f32, 1.0] {
+        rounded(mut m, v3(side * 0.62, 0.55, -0.14), v3(0.2, 0.038, 0.8), 0.035, 0.0, YELLOW)
+        rounded(mut m, v3(side * 0.62, 0.52, 0.68), v3(0.19, 0.04, 0.09), 0.035, 0.0, YELLOW)
+        // Bolts and a step.
+        for k in 0..4u64 {
+            ball(mut m, v3(side * 0.47, 0.54, -0.72 + k.to_f32() * 0.36), v3(0.025, 0.025, 0.025), STEEL)
+        }
+        // Headlights with chrome rims.
+        turned(mut m, v3(side * 0.34, 0.71, 0.5), 2, 0.085, 0.095, 0.05, DARK)
+        turned(mut m, v3(side * 0.34, 0.71, 0.555), 2, 0.098, 0.098, 0.012, STEEL)
+        ball(mut m, v3(side * 0.34, 0.71, 0.562), v3(0.075, 0.075, 0.035), LAMP)
+        // Pivots of the arms.
+        turned(mut m, v3(side * 0.45, 0.5, 0.36), 0, 0.085, 0.085, 0.045, DARK)
+        ball(mut m, v3(side * 0.5, 0.5, 0.36), v3(0.03, 0.035, 0.035), STEEL)
+    }
+    // Open cab: low walls, four posts and a round roof, so that the driver shows.
+    rounded(mut m, v3(0.0, 0.66, -0.68), v3(0.37, 0.15, 0.08), 0.06, 0.0, YELLOW)
+    for side in [-1.0f32, 1.0] {
+        rounded(mut m, v3(side * 0.34, 0.66, -0.42), v3(0.05, 0.1, 0.3), 0.04, 0.0, YELLOW)
+        turned(mut m, v3(side * 0.34, 1.03, -0.14), 1, 0.032, 0.028, 0.3, DARK)
+        turned(mut m, v3(side * 0.34, 1.03, -0.7), 1, 0.032, 0.028, 0.3, DARK)
+    }
+    rounded(mut m, v3(0.0, 1.345, -0.42), v3(0.45, 0.055, 0.4), 0.05, 0.0, RED)
+    ball(mut m, v3(0.0, 1.38, -0.42), v3(0.36, 0.07, 0.32), RED)
+    turned(mut m, v3(0.0, 1.47, -0.42), 1, 0.075, 0.06, 0.03, DARK)
+    ball(mut m, v3(0.0, 1.52, -0.42), v3(0.058, 0.07, 0.058), v3(1.0, 0.45, 3.35))
+    driver(mut m)
+    // Exhaust and the hopper on the back.
+    turned(mut m, v3(-0.23, 0.99, 0.18), 1, 0.045, 0.045, 0.2, STEEL)
+    turned(mut m, v3(-0.23, 0.95, 0.18), 1, 0.065, 0.065, 0.08, DARK)
+    turned(mut m, v3(-0.23, 1.21, 0.18), 1, 0.07, 0.055, 0.025, DARK)
+    rounded(mut m, v3(0.0, 0.57, -0.92), v3(0.22, 0.05, 0.11), 0.03, 0.0, DARK)
+    turned(mut m, v3(0.0, 0.73, -0.93), 1, 0.13, 0.26, 0.12, BLUE)
+    turned(mut m, v3(0.0, 0.86, -0.93), 1, 0.285, 0.285, 0.022, RED)
+    turned(mut m, v3(0.0, 0.866, -0.93), 1, 0.245, 0.245, 0.02, SHADE)
+    for i in 0..22u32 {
+        let a = i.to_f32() * 2.4
+        let d = 0.012 + i.to_f32() * 0.0095
+        ball(mut m, v3(std.f32.sin(a) * d, 0.895, -0.93 + std.f32.cos(a) * d), v3(0.036, 0.03, 0.036), CASTLE_SAND)
+    }
+    for side in [-1.0f32, 1.0] {
+        ball(mut m, v3(side * 0.3, 0.55, -0.93), v3(0.045, 0.045, 0.02), v3(1.0, 0.12, 0.05))
+    }
+}
+
+/// One rubber shoe of a track; local z runs along the belt and y points out of it.
+fn link(mut m: Vec<f32>) {
+    rounded(mut m, v3(0.0, 0.0, 0.0), v3(0.17, 0.022, 0.062), 0.018, 0.0, RUBBER)
+    rounded(mut m, v3(0.0, 0.03, 0.0), v3(0.15, 0.018, 0.024), 0.014, 0.0, RUBBER)
+}
+
+/// A spoked wheel of radius 1 in the yz plane.
+fn wheel(mut m: Vec<f32>) {
+    turned(mut m, V3 {}, 0, 1.0, 1.0, 0.42, RUBBER)
+    turned(mut m, V3 {}, 0, 0.76, 0.76, 0.47, STEEL)
+    turned(mut m, V3 {}, 0, 0.6, 0.6, 0.49, DARK)
+    for k in 0..5u64 {
+        let a = k.to_f32() * 1.2566371
+        for side in [-0.5f32, 0.5] {
+            ball(mut m, v3(side, std.f32.cos(a) * 0.36, std.f32.sin(a) * 0.36), v3(0.08, 0.26, 0.26), YELLOW)
+        }
+    }
+    turned(mut m, V3 {}, 0, 0.22, 0.22, 0.62, YELLOW)
+    ball(mut m, v3(0.62, 0.0, 0.0), v3(0.1, 0.13, 0.13), RED)
+    ball(mut m, v3(-0.62, 0.0, 0.0), v3(0.1, 0.13, 0.13), RED)
+}
+
+/// A curved plate of the blade: `bend` pushes its top and bottom forward.
+fn plate(mut m: Vec<f32>, center: V3, half: f32, yaw: f32, color: V3) {
+    let c = std.f32.cos(yaw)
+    let s = std.f32.sin(yaw)
+    let steps: u64 = 12
+    let low: f32 = -0.33
+    let high: f32 = 0.45
+    for i in 0..steps {
+        let a = low + (high - low) * i.to_f32() / steps.to_f32()
+        let b = low + (high - low) * (i + 1).to_f32() / steps.to_f32()
+        for face in [-1.0f32, 1.0] {
+            let thick = face * 0.038
+            let za = (a - 0.05) * (a - 0.05) * 0.85 + thick
+            let zb = (b - 0.05) * (b - 0.05) * 0.85 + thick
+            let na = v3(0.0, 0.0 - 1.7 * (a - 0.05), 1.0).unit().scale(face)
+            let nb = v3(0.0, 0.0 - 1.7 * (b - 0.05), 1.0).unit().scale(face)
+            let corners: [(f32, u64); 6] = [(-1.0, 0), (1.0, 0), (1.0, 1), (-1.0, 0), (1.0, 1), (-1.0, 1)]
+            for k in 0..6u64 {
+                let at = corners[k]
+                let x = at.0 * half
+                let y = if at.1 == 0 { a } else { b }
+                let z = if at.1 == 0 { za } else { zb }
+                let n = if at.1 == 0 { na } else { nb }
+                vertex(mut m, center.add(v3(x * c + z * s, y, z * c - x * s)), v3(n.x * c + n.z * s, n.y, n.z * c - n.x * s), color)
+            }
+        }
+    }
+    // Rounded edges of the plate.
+    for y in [low, high] {
+        let z = (y - 0.05) * (y - 0.05) * 0.85
+        rounded(mut m, center.add(v3(z * s, y, z * c)), v3(half, 0.04, 0.052), 0.038, yaw, if y > 0.0 { RED } else { STEEL })
+    }
+}
+
+/// Around the height of the blade center: a curved blade with end plates.
+fn blade(mut m: Vec<f32>) {
+    plate(mut m, v3(0.0, 0.0, 1.09), 0.86, 0.0, YELLOW)
+    plate(mut m, v3(0.96, 0.0, 1.18), 0.18, -0.6, YELLOW)
+    plate(mut m, v3(-0.96, 0.0, 1.18), 0.18, 0.6, YELLOW)
+    for side in [-1.0f32, 1.0] {
+        rounded(mut m, v3(side * 1.11, 0.05, 1.31), v3(0.035, 0.41, 0.11), 0.03, side * -0.6, RED)
+        turned(mut m, v3(side * 0.45, -0.02, 1.03), 0, 0.075, 0.075, 0.05, DARK)
+        turned(mut m, v3(side * 0.26, 0.16, 1.03), 0, 0.055, 0.055, 0.04, DARK)
+        for k in 0..4u64 {
+            ball(mut m, v3(side * (0.18 + k.to_f32() * 0.2), -0.25, 1.2), v3(0.024, 0.024, 0.016), DARK)
+        }
+    }
+}
+
+/// Unit length along z, for the arms and the hydraulic cylinders.
+fn arm(mut m: Vec<f32>) {
+    rounded(mut m, v3(0.0, 0.0, 0.5), v3(0.042, 0.05, 0.5), 0.02, 0.0, DARK)
+}
+
+fn rod(mut m: Vec<f32>) {
+    turned(mut m, v3(0.0, 0.0, 0.5), 2, 0.028, 0.028, 0.5, STEEL)
+    turned(mut m, v3(0.0, 0.0, 0.28), 2, 0.05, 0.05, 0.28, RED)
+}
+
+fn mold_walls(mut m: Vec<f32>) {
+    let color = v3(0.16, 0.52, 0.86)
+    let h: f32 = 0.24
+    let t: f32 = 0.11
+    rounded(mut m, v3(MOLD_X, h, MOLD_Z - MOLD_HALF), v3(MOLD_HALF + t, h, t), 0.09, 0.0, color)
+    rounded(mut m, v3(MOLD_X - MOLD_HALF, h, MOLD_Z), v3(t, h, MOLD_HALF), 0.09, 0.0, color)
+    rounded(mut m, v3(MOLD_X + MOLD_HALF, h, MOLD_Z), v3(t, h, MOLD_HALF), 0.09, 0.0, color)
+    for side in [-1.0f32, 1.0] {
+        for z in [-1.0f32, 1.0] {
+            turned(mut m, v3(MOLD_X + side * MOLD_HALF, h + 0.04, MOLD_Z + z * MOLD_HALF), 1, 0.17, 0.15, h + 0.04, v3(0.08, 0.36, 0.7))
+        }
+    }
+}
+
+fn tower(mut m: Vec<f32>, at: V3, radius: f32, height: f32) {
+    turned(mut m, v3(at.x, height * 0.5, at.z), 1, radius * 1.14, radius, height * 0.5, CASTLE_SAND)
+    turned(mut m, v3(at.x, height + 0.02, at.z), 1, radius * 1.2, radius * 1.2, 0.04, CASTLE_SAND)
+    for i in 0..10u64 {
+        let a = i.to_f32() * 0.6283185
+        rounded(mut m, v3(at.x + std.f32.sin(a) * radius * 1.04, height + 0.12, at.z + std.f32.cos(a) * radius * 1.04), v3(radius * 0.17, 0.07, radius * 0.13), 0.02, a, CASTLE_SAND)
+    }
+    turned(mut m, v3(at.x, height + 0.1 + radius * 0.85, at.z), 1, radius * 0.82, 0.01, radius * 0.85, v3(0.74, 0.40, 0.20))
+    ball(mut m, v3(at.x, height + 0.1 + radius * 1.75, at.z), v3(0.05, 0.05, 0.05), CASTLE_SAND)
+    // Slit windows on four sides.
+    for i in 0..4u64 {
+        let a = i.to_f32() * 1.5707963 + 0.4
+        for level in [0.45f32, 0.76] {
+            rounded(mut m, v3(at.x + std.f32.sin(a) * radius * (1.14 - level * 0.13), height * level, at.z + std.f32.cos(a) * radius * (1.14 - level * 0.13)), v3(0.035, 0.085, 0.02), 0.018, a, SHADE)
+        }
+    }
+}
+
+fn castle(mut m: Vec<f32>) {
+    let d: f32 = 1.12
+    rounded(mut m, v3(0.0, 0.07, 0.0), v3(1.55, 0.07, 1.55), 0.06, 0.0, CASTLE_SAND)
+    for x in [-1.12f32, 1.12] {
+        for z in [-1.12f32, 1.12] { tower(mut m, v3(x, 0.0, z), 0.32, 1.0) }
+    }
+    for side in [-1.0f32, 1.0] {
+        rounded(mut m, v3(0.0, 0.37, side * d), v3(d, 0.34, 0.15), 0.04, 0.0, CASTLE_SAND)
+        rounded(mut m, v3(side * d, 0.37, 0.0), v3(0.15, 0.34, d), 0.04, 0.0, CASTLE_SAND)
+        for i in 0..7u64 {
+            let at = -0.72 + i.to_f32() * 0.24
+            rounded(mut m, v3(at, 0.77, side * d), v3(0.065, 0.075, 0.14), 0.02, 0.0, CASTLE_SAND)
+            rounded(mut m, v3(side * d, 0.77, at), v3(0.14, 0.075, 0.065), 0.02, 0.0, CASTLE_SAND)
+        }
+    }
+    // Gate with an arch and steps.
+    rounded(mut m, v3(0.0, 0.33, d + 0.17), v3(0.34, 0.33, 0.07), 0.04, 0.0, CASTLE_SAND)
+    rounded(mut m, v3(0.0, 0.27, d + 0.245), v3(0.17, 0.2, 0.012), 0.01, 0.0, SHADE)
+    turned(mut m, v3(0.0, 0.47, d + 0.245), 2, 0.17, 0.17, 0.012, SHADE)
+    for k in 0..3u64 {
+        rounded(mut m, v3(0.0, 0.14 - k.to_f32() * 0.04, d + 0.3 + k.to_f32() * 0.13), v3(0.26, 0.04, 0.09), 0.02, 0.0, CASTLE_SAND)
+    }
+    // Keep.
+    rounded(mut m, v3(0.0, 0.55, -0.1), v3(0.56, 0.5, 0.56), 0.08, 0.0, CASTLE_SAND)
+    tower(mut m, v3(0.0, 0.0, -0.1), 0.4, 1.6)
+    turned(mut m, v3(0.0, 2.72, -0.1), 1, 0.018, 0.018, 0.3, DARK)
+    rounded(mut m, v3(0.21, 2.9, -0.1), v3(0.2, 0.11, 0.012), 0.01, 0.0, RED)
+    // Shells pressed into the sand.
+    for i in 0..10u32 {
+        let a = i.to_f32() * 0.63 + 0.2
+        ball(mut m, v3(std.f32.sin(a) * 1.48, 0.15, std.f32.cos(a) * 1.48), v3(0.07, 0.035, 0.06), if i % 2 == 0 { WHITE } else { v3(0.95, 0.55, 0.55) })
+    }
+}
+
+/// A white cloth: the instance tints it.
+fn flag(mut m: Vec<f32>) {
+    turned(mut m, v3(0.0, 0.8, 0.0), 1, 0.035, 0.03, 0.8, v3(0.45, 0.28, 0.13))
+    ball(mut m, v3(0.0, 1.65, 0.0), v3(0.065, 0.065, 0.065), YELLOW)
+    rounded(mut m, v3(0.36, 1.36, 0.0), v3(0.34, 0.2, 0.015), 0.012, 0.0, v3(2.0, 2.0, 2.0))
+}
+
+/// The sides of the sand platform.
+fn slab(mut m: Vec<f32>) {
+    let half = PLATFORM + 0.06
+    let color = v3(0.66, 0.45, 0.24)
+    rounded(mut m, v3(0.0, -0.62, half), v3(half, 0.6, 0.1), 0.08, 0.0, color)
+    rounded(mut m, v3(0.0, -0.62, 0.0 - half), v3(half, 0.6, 0.1), 0.08, 0.0, color)
+    rounded(mut m, v3(half, -0.62, 0.0), v3(0.1, 0.6, half), 0.08, 0.0, color)
+    rounded(mut m, v3(0.0 - half, -0.62, 0.0), v3(0.1, 0.6, half), 0.08, 0.0, color)
+}
+
+pub fn build_mesh(mut m: Vec<f32>, id: u32) {
+    if id == MESH_HULL { hull(mut m) }
+    else if id == MESH_LINK { link(mut m) }
+    else if id == MESH_BLADE { blade(mut m) }
+    else if id == MESH_MOLD { mold_walls(mut m) }
+    else if id == MESH_CASTLE { castle(mut m) }
+    else if id == MESH_FLAG { flag(mut m) }
+    else if id == MESH_WHEEL { wheel(mut m) }
+    else if id == MESH_ARM { arm(mut m) }
+    else if id == MESH_ROD { rod(mut m) }
+    else { slab(mut m) }
+}

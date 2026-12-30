@@ -1,0 +1,79 @@
+/// One global time step, after Algorithm 1 of the paper.
+namespace fluid
+
+pub fn step(mut s: Sim, input: [f32]) {
+    s.impact = 0.0
+    control(mut s, input)
+    drain_controls(mut s, input)
+    let g = s.gravity().scale(s.dt)
+    for b in 0..s.bodies.len() {
+        // Only the metal ball is denser than water. While the floor holds it, it does not fall,
+        // or the solve would let water flow into the place it never leaves.
+        let grounded = s.bodies[b].kind == BALL && s.bodies[b].resting && s.bodies[b].vel.y < 0.2
+        s.bodies[b].grounded = grounded
+        if grounded { s.bodies[b].vel = v3(s.bodies[b].vel.x * 0.9, 0.0, s.bodies[b].vel.z * 0.9) }
+        else { s.bodies[b].vel = s.bodies[b].vel.add(g) }
+    }
+    water_drag(mut s)
+    if s.step_count % 8 == 0 { sort_particles(mut s) }
+
+    suction(mut s)
+    stamp_bodies(mut s)
+    open_fractions(mut s)
+    open_port(mut s)
+    to_grid(mut s)
+    for i in 0..NODES {
+        s.u0[i] = s.u[i]
+        s.v0[i] = s.v[i]
+        s.w0[i] = s.w[i]
+    }
+    grid_forces(mut s)
+    viscosity(mut s)
+    project(mut s)
+    extrapolate(mut s)
+    to_particles(mut s)
+    // Volume correction, every second step: the error grows slowly.
+    if s.drift > 0.0 && s.step_count % 2 == 0 {
+        density_solve(mut s)
+        displace(mut s)
+    }
+    move_bodies(mut s)
+    // The distances follow the toys before the particles are pushed out of them.
+    stamp_bodies(mut s)
+    advect(mut s)
+    evict(mut s)
+    outflow(mut s)
+    white_water(mut s)
+    goals(mut s)
+
+    s.last_dt = s.dt
+    s.time += s.dt
+    s.step_count += 1
+    statistics(mut s)
+}
+
+/// Volume is the space the phase field calls liquid; energy is summed over particles.
+fn statistics(mut s: Sim) {
+    let filled = 0.0
+    for c in 0..NODES { filled += std.f32.min(s.mc[c] / PPC, 1.0) }
+    s.volume = filled * DX * DX * DX
+    let filling = s.game.scene == FALLS && s.n + 600 < s.game.full
+    if s.volume_start == 0.0 && !filling { s.volume_start = s.volume }
+    let kinetic = 0.0
+    let potential = 0.0
+    for i in 0..s.n {
+        kinetic += s.vx[i] * s.vx[i] + s.vy[i] * s.vy[i] + s.vz[i] * s.vz[i]
+        potential += s.py[i]
+    }
+    let mass = RHO * DX * DX * DX / PPC
+    s.kinetic = 0.5 * mass * kinetic
+    s.potential = mass * GRAVITY * s.gravity_scale * potential
+}
+
+pub fn Sim.apply_settings(mut s: Sim, input: [f32]) {
+    s.dt = clampf(input[16], 0.004, 0.1)
+    s.method = input[17].to_u32()
+    s.viscosity = input[18]
+    s.gravity_scale = clampf(input[19], 0.1, 2.0)
+    s.drift = if input[20] > 0.5 { 0.0 } else { DRIFT }
+}
