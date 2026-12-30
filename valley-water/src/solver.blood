@@ -639,6 +639,43 @@ pub fn snapshot(mut s: Sim, mut state: [f32], mut extra: [f32], mut stats: [f64]
     s.lip_volume = 0.0
 }
 
+/// Ground, fixed rocks and the player's rocks over one window of an nx-wide grid, for the GPU water.
+pub fn bed_window(nx: u64, i0: u64, j0: u64, w: u64, h: u64, rocks: [f32], mut out: [f32]) {
+    if out.len() < w * h { return }
+    let dx = LX / nx.to_f32()
+    let bed = Vec.filled<f32>(w * h, 0.0)
+    for j in 0..h {
+        for i in 0..w {
+            bed[j * w + i] = ground(((i + i0).to_f32() + 0.5) * dx, ((j + j0).to_f32() + 0.5) * dx)
+        }
+    }
+    let all = fixed_rocks()
+    for k in 0..rocks.len() / 7 {
+        let o = k * 7
+        all.push(Rock {
+            x: rocks[o], y: rocks[o + 1], z: rocks[o + 2],
+            rx: rocks[o + 3], ry: rocks[o + 4], rz: rocks[o + 5],
+            seed: rocks[o + 6].to_u32(),
+        })
+    }
+    for k in 0..all.len() {
+        let r = all[k]
+        let a = std.num.max((hi(r.x - r.rx * 1.3, 0.0) / dx).to_u64(), i0)
+        let b = std.num.min(((r.x + r.rx * 1.3) / dx).to_u64() + 1, i0 + w)
+        let c = std.num.max((hi(r.z - r.rz * 1.3, 0.0) / dx).to_u64(), j0)
+        let d = std.num.min(((r.z + r.rz * 1.3) / dx).to_u64() + 1, j0 + h)
+        for j in c..d {
+            for i in a..b {
+                let o = (j - j0) * w + i - i0
+                bed[o] = hi(bed[o], rock_top(r, (i.to_f32() + 0.5) * dx, (j.to_f32() + 0.5) * dx))
+            }
+        }
+    }
+    for k in 0..w * h {
+        out[k] = bed[k]
+    }
+}
+
 /// The bed of the owned rows, rocks included.
 pub fn bed(s: Sim, mut out: [f32]) {
     for k in 0..(s.own1 - s.own0) * s.nx {

@@ -3,6 +3,11 @@ function createRenderer(gl, wasm, quality, engine) {
   if (!gl.getExtension('EXT_color_buffer_float')) throw new Error('float targets');
   gl.getExtension('OES_texture_float_linear');
   const { nx, nz } = engine;
+  const gpu = engine.gpu;
+  const fx = gpu ? createGpuFx(gl, gpu, quality.particles) : null;
+  // The GPU water is drawn with one vertex for every few cells; its normals still come from each cell.
+  const stride = gpu ? Math.max(1, Math.round(nx / 2048)) : 1;
+  const meshNx = quality.meshNx ?? nx;
   const dx = engine.sizes.lx / nx;
   const sun = normalize([0.42, 0.6, 0.62]);
 
@@ -13,7 +18,7 @@ function createRenderer(gl, wasm, quality, engine) {
     if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
     return shader;
   };
-  const UNITS = { uState: 0, uExtra: 1, uBed: 2, uNoise: 3, uShadow: 4, uScene: 5, uDepth: 6 };
+  const UNITS = { uState: 0, uExtra: 1, uBed: 2, uNoise: 3, uShadow: 4, uScene: 5, uDepth: 6, uOcc: 7 };
   const programs = {};
   for (const [name, [vs, fs]] of Object.entries(SHADERS)) {
     const program = gl.createProgram();
@@ -32,7 +37,7 @@ function createRenderer(gl, wasm, quality, engine) {
   }
 
   function takeMesh(id, detail = 0, spacing = 0) {
-    const handle = wasm.valley_mesh(id, nx, nz, detail, spacing);
+    const handle = wasm.valley_mesh(id, meshNx, meshNx / 2, detail, spacing);
     const info = lend(wasm, 2, Uint32Array);
     wasm.valley_mesh_info(handle, ...info.args);
     const [floats, count] = info.view;
@@ -107,9 +112,9 @@ function createRenderer(gl, wasm, quality, engine) {
     gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, format, type, data);
   };
-  const stateTex = texture(gl.RGBA32F, nx, nz);
-  const extraTex = texture(gl.RG32F, nx, nz);
-  const bedTex = texture(gl.R32F, nx, nz);
+  const stateTex = gpu ? gpu.display : texture(gl.RGBA32F, nx, nz);
+  const extraTex = gpu ? gpu.marks : texture(gl.RG32F, nx, nz);
+  const bedTex = gpu ? gpu.bed : texture(gl.R32F, nx, nz);
   const noiseSize = 512;
   const noiseTex = texture(gl.RGBA8, noiseSize, noiseSize, gl.LINEAR, gl.REPEAT, 10);
   {
@@ -131,7 +136,7 @@ function createRenderer(gl, wasm, quality, engine) {
   const shadowMatrix = sunMatrix(sun);
 
   // --- water, fall and drops -------------------------------------------------
-  const TILE = 16;
+  const TILE = gpu ? 32 : 16;
   const patch = gl.createVertexArray();
   let patchCount = 0;
   const tileBuffer = gl.createBuffer();
@@ -152,6 +157,8 @@ function createRenderer(gl, wasm, quality, engine) {
     attribute(0, 2, 2, 0);
     buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices));
     gl.bindBuffer(gl.ARRAY_BUFFER, tileBuffer);
+    // The GPU water names no tiles, but the draw call still reads one for each patch.
+    if (gpu) gl.bufferData(gl.ARRAY_BUFFER, 65536 * 8, gl.STATIC_DRAW);
     attribute(1, 2, 2, 0, 1);
     gl.bindVertexArray(null);
   }
@@ -175,7 +182,11 @@ function createRenderer(gl, wasm, quality, engine) {
 
   // --- targets ----------------------------------------------------------------
   let target = null;
-  function resize(width, height) {
+  let screen = [2, 2];
+  function resize(canvasWidth, canvasHeight, scale = 1) {
+    screen = [canvasWidth, canvasHeight];
+    const width = Math.round(canvasWidth * scale);
+    const height = Math.round(canvasHeight * scale);
     if (target) {
       target.delete();
     }
@@ -268,18 +279,25 @@ function createRenderer(gl, wasm, quality, engine) {
     gl.uniform3fv(p.at('uFocus'), scene.camera.subarray(30, 33));
     gl.uniform1f(p.at('uTime'), scene.time);
     gl.uniform4f(p.at('uGrid'), nx, nz, dx, 0);
+    gl.uniform1f(p.at('uFine'), gpu ? 1 : 0);
     return p;
   }
 
   return {
     resize,
     water(state, extra) {
+      if (gpu) return;
       put(stateTex, nx, nz, gl.RGBA, gl.FLOAT, state);
       put(extraTex, nx, nz, gl.RG, gl.FLOAT, extra);
     },
-    bed(data) { put(bedTex, nx, nz, gl.RED, gl.FLOAT, data); shadowStale = true; },
+    bed(data) {
+      if (!gpu) put(bedTex, nx, nz, gl.RED, gl.FLOAT, data);
+      shadowStale = true;
+    },
+    particles: fx?.count ?? 0,
     rocks(list) { rocks = list; shadowStale = true; },
     tiles(list, count) {
+      if (gpu) return;
       gl.bindBuffer(gl.ARRAY_BUFFER, tileBuffer);
       gl.bufferData(gl.ARRAY_BUFFER, list.subarray(0, count * 2), gl.DYNAMIC_DRAW);
       tileCount = count;
@@ -310,6 +328,10 @@ function createRenderer(gl, wasm, quality, engine) {
     shadowStale() { shadowStale = true; },
     render(scene) {
       const { width, height } = target;
+      if (gpu) {
+        gpu.show();
+        fx.update(scene.step);
+      }
       bind(0, stateTex); bind(1, extraTex); bind(2, bedTex); bind(3, noiseTex);
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
@@ -347,14 +369,19 @@ function createRenderer(gl, wasm, quality, engine) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, target.msaa);
       bind(5, target.opaque.color);
       bind(6, target.opaque.depth);
-      if (tileCount) {
+      if (tileCount || gpu) {
         const p = common('water', scene);
+        const across = nx / (TILE * stride);
+        gl.uniform1i(p.at('uCull'), gpu ? 1 : 0);
+        gl.uniform1i(p.at('uStride'), stride);
+        gl.uniform1i(p.at('uAcross'), across);
+        if (gpu) bind(7, gpu.occupancy);
         gl.uniform2f(p.at('uScreen'), width, height);
         gl.uniform2f(p.at('uNearFar'), 0.5, 700);
         gl.uniform1f(p.at('uLip'), (Math.floor(120 / dx - 0.5) + 0.5) * dx);
         gl.uniform1i(p.at('uReflect'), quality.reflect ? 1 : 0);
         gl.bindVertexArray(patch);
-        gl.drawElementsInstanced(gl.TRIANGLES, patchCount, gl.UNSIGNED_SHORT, 0, tileCount);
+        gl.drawElementsInstanced(gl.TRIANGLES, patchCount, gl.UNSIGNED_SHORT, 0, gpu ? across * (nz / (TILE * stride)) : tileCount);
       }
       gl.enable(gl.BLEND);
       gl.depthMask(false);
@@ -372,11 +399,28 @@ function createRenderer(gl, wasm, quality, engine) {
         gl.bindVertexArray(dropVao);
         gl.drawArraysInstanced(gl.TRIANGLE_FAN, 0, 4, dropCount);
       }
+      if (fx) {
+        const uniforms = (program) => {
+          gl.useProgram(program.program);
+          gl.uniformMatrix4fv(program.at('uViewProj'), false, scene.camera.subarray(0, 16));
+          gl.uniformMatrix4fv(program.at('uShadowMatrix'), false, shadowMatrix);
+          gl.uniform3fv(program.at('uEye'), scene.camera.subarray(16, 19));
+          gl.uniform3fv(program.at('uSun'), sun);
+          gl.uniform1f(program.at('uTime'), scene.time);
+        };
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        bind(0, null); bind(1, null);
+        fx.drawParticles(uniforms, width, height);
+        gl.disable(gl.DEPTH_TEST);
+        fx.drawMist(uniforms, scene.camera, engine.info.fallFlow);
+        gl.enable(gl.DEPTH_TEST);
+        bind(0, stateTex); bind(1, extraTex);
+      }
       gl.depthMask(true);
       gl.disable(gl.BLEND);
       resolve(target.final);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, width, height);
+      gl.viewport(0, 0, screen[0], screen[1]);
       gl.disable(gl.DEPTH_TEST);
       gl.useProgram(programs.post.program);
       bind(5, target.final.color);

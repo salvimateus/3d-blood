@@ -29,10 +29,14 @@
   button:active { translate: 0 1px; }
   button[aria-pressed="true"] { background: var(--accent); color: oklch(18% 0.03 240); }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  summary { cursor: pointer; margin-top: 0.4rem; font-weight: 600; }
+  details p { display: flex; gap: 0.3rem; margin-top: 0.4rem; }
+  #panel { max-height: calc(100dvh - 5rem); overflow: auto; }
+  #notice { top: 0.6rem; left: 50%; translate: -50% 0; padding: 0.5rem 0.9rem; font-size: 0.875rem; }
   .sep { width: 1px; background: var(--line); margin-inline: 0.2rem; }
   #hint { top: 0.6rem; right: 0.6rem; max-width: min(22rem, 100vw - 22rem); padding: 0.45rem 0.65rem; font-size: 0.875rem; }
   #padhint { position: fixed; right: 0.6rem; top: 6rem; opacity: 0.8; font-size: 0.6875rem; text-shadow: 0 1px 2px #000; }
-  #loading { position: fixed; inset: 50% auto auto 50%; translate: -50% -50%; background: var(--glass); padding: 0.8rem 1.1rem; border-radius: 0.6rem; text-align: center; }
+  #loading { position: fixed; inset: 0; display: grid; place-content: end center; padding-bottom: 4rem; text-align: center; background: #111820 url("STILL") center / cover; font-size: 1rem; font-weight: 600; text-shadow: 0 1px 6px #000, 0 0 2px #000; z-index: 2; }
   #reticle { position: fixed; top: 50%; left: 50%; width: 1.4rem; height: 1.4rem; translate: -50% -50%; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 2px #0008; pointer-events: none; }
   .clean .card, .clean #padhint { display: none; }
   @media (max-width: 40rem) {
@@ -62,7 +66,19 @@
     <dt>Física</dt><dd id="physics">–</dd>
     <dt>Grade</dt><dd id="cells">–</dd>
     <dt>Partículas</dt><dd id="particles">–</dd>
+    <dt>Pior quadro (5 s)</dt><dd id="worst">–</dd>
+    <dt>Tempo de GPU</dt><dd id="gpu">–</dd>
   </dl>
+  <details id="more">
+    <summary>Exigir mais</summary>
+    <label for="cells">Células: <span id="cells-label"></span></label>
+    <input id="cells" type="range" min="0" step="1" aria-label="Células da água">
+    <label for="amount">Partículas: <span id="amount-label"></span></label>
+    <input id="amount" type="range" min="0" step="1">
+    <label for="scale">Escala de desenho: <span id="scale-label"></span></label>
+    <input id="scale" type="range" min="0" step="1">
+    <p><button type="button" id="apply">Ligar o Extremo</button> <button type="button" id="leave" hidden>Voltar ao Ultra</button></p>
+  </details>
 </section>
 <p class="card" id="hint"></p>
 <p id="padhint">Controle Xbox: aperte um botão para ativar</p>
@@ -88,6 +104,7 @@
   <button type="button" data-do="quality" id="quality">Qualidade</button>
 </nav>
 <div id="reticle" hidden></div>
+<p class="card" id="notice" role="status" hidden>A placa de vídeo não aguentou o modo Extremo. Voltamos ao Ultra.</p>
 <p id="loading">Construindo o vale…</p>
 <!--SCRIPT-->
 </body>

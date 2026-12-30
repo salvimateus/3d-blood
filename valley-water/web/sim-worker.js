@@ -42,7 +42,18 @@ async function run({ steps, gateFrom, gateTo }) {
   self.postMessage({ type: 'state', state, extra, stats, steps, busy, copy: performance.now() - began }, [state.buffer, extra.buffer, stats.buffer]);
 }
 
+// Rows of the bed for the GPU water, then this worker is done.
+function bedRows({ bytes, nx, j0, h }) {
+  const wasm = loadWasm(bytes);
+  const out = lend(wasm, nx * h);
+  const rocks = lend(wasm, 8);
+  wasm.valley_bed_window(nx, 0, j0, nx, h, rocks.args[0], 0, ...out.args);
+  const data = out.view.slice();
+  self.postMessage({ data }, [data.buffer]);
+}
+
 self.onmessage = ({ data }) => {
+  if (data.type === 'window') { bedRows(data); return; }
   if (data.type === 'start') {
     strip = createStrip(loadWasm(data.bytes), data.nx, data.nz, data.own0, data.own1);
     prev = data.prev && inbox(data.prev);

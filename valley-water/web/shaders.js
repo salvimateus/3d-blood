@@ -264,6 +264,8 @@ void main() {
     }
     albedo *= mix(1.0, 0.45, wet);
     gloss = max(gloss, soaked * 0.3 + wet * 0.05);
+    // Extremo: wet stone mirrors the sky.
+    if (uFine > 0.5 && (vMaterial == 1 || vMaterial == 4)) gloss = max(gloss, soaked * 0.85);
     shine = 90.0;
   }
 
@@ -274,10 +276,10 @@ void main() {
   vec3 sun = SUN_COLOR * face * shadow;
   // Light that the moving surface gathers on the bed.
   if (under > 0.0 && p.y < texture(uBed, uv).r + depth + 0.05) {
-    vec2 q = p.xz * 0.23 - water.gb * uTime * 0.04;
+    vec2 q = p.xz * 0.23 - vec2(uTime * 0.05, uTime * 0.011);
     float a = texture(uNoise, q + vec2(uTime * 0.021, uTime * 0.013)).b;
     float b = texture(uNoise, q * 1.31 - vec2(uTime * 0.017, uTime * 0.023)).b;
-    sun *= 1.0 + (pow(min(a, b), 2.0) * 3.2 - 0.25) * under * exp(-depth * 0.7);
+    sun *= 1.0 + (pow(min(a, b), 2.0) * (uFine > 0.5 ? 4.2 : 3.2) - (uFine > 0.5 ? 0.3 : 0.25)) * under * exp(-depth * (uFine > 0.5 ? 0.45 : 0.7));
   }
   vec3 ambient = mix(vec3(0.16, 0.12, 0.085), vec3(0.34, 0.46, 0.68), n.y * 0.5 + 0.5) * ao;
   vec3 c = albedo * (sun + ambient);
@@ -305,6 +307,8 @@ layout(location = 0) in vec2 aCell;
 layout(location = 1) in vec2 aTile;
 out vec3 vWorld, vNormal;
 out vec4 vFlow; // velocity, foam, mud
+uniform sampler2D uOcc;
+uniform int uCull, uStride, uAcross;
 
 ivec2 keep(ivec2 c) { return clamp(c, ivec2(0), ivec2(uGrid.xy) - 1); }
 
@@ -348,13 +352,26 @@ float level(ivec2 c, out vec4 flow, out float wet) {
 
 void main() {
   ivec2 c = ivec2(aTile + aCell);
+  if (uCull == 1) {
+    // The GPU water lists no tiles: every patch is drawn and the dry ones collapse.
+    ivec2 tile = ivec2(gl_InstanceID % uAcross, gl_InstanceID / uAcross);
+    ivec2 blocks = ivec2(uGrid.xy) / 32;
+    bool live = false;
+    for (int j = 0; j < uStride && !live; j++) for (int i = 0; i < uStride; i++) {
+      if (texelFetch(uOcc, min(tile * uStride + ivec2(i, j), blocks - 1), 0).r > 0.5) { live = true; break; }
+    }
+    if (!live) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vWorld = vec3(0.0); vNormal = vec3(0.0); vFlow = vec4(0.0); return; }
+    c = (tile * 32 + ivec2(aCell)) * uStride;
+  }
   vec4 flow, other;
   float here;
   float y = level(c, flow, here);
   float dx = uGrid.z;
   float wl, wr, wd, wu;
-  float l = level(c - ivec2(1, 0), other, wl), r = level(c + ivec2(1, 0), other, wr);
-  float d = level(c - ivec2(0, 1), other, wd), u = level(c + ivec2(0, 1), other, wu);
+  int s = uCull == 1 ? uStride : 1;
+  float l = level(c - ivec2(s, 0), other, wl), r = level(c + ivec2(s, 0), other, wr);
+  float d = level(c - ivec2(0, s), other, wd), u = level(c + ivec2(0, s), other, wu);
+  dx *= float(s);
   l = mix(y, l, wl); r = mix(y, r, wr); d = mix(y, d, wd); u = mix(y, u, wu);
   // A step of the fall or a shore must not tip the light.
   float most = dx * 0.7;
@@ -362,7 +379,7 @@ void main() {
   float sz = clamp(u - y, -most, most) + clamp(y - d, -most, most);
   vNormal = normalize(vec3(-sx, 2.0 * dx, -sz));
   vFlow = flow;
-  vec2 at = (vec2(keep(c)) + 0.5) * dx;
+  vec2 at = (vec2(keep(c)) + 0.5) * uGrid.z;
   vWorld = vec3(at.x, y, at.y);
   gl_Position = uViewProj * vec4(vWorld, 1.0);
 }`;
@@ -413,7 +430,22 @@ void main() {
   vec2 slope = (w1.rg - 0.5) * (0.06 + 0.5 * racing) + (w2.rg - 0.5) * (0.04 + 0.42 * racing)
     + (w3.rg - 0.5) * 0.11 + (w4.rg - 0.5) * 0.085;
   slope *= smoothstep(0.0, 0.15, depth);
-  vec3 n = normalize(vNormal + vec3(-slope.x, 0.0, -slope.y));
+  vec3 surface = vNormal;
+  if (uFine > 0.5) {
+    // Waves as small as one cell of the fine grid.
+    vec2 cell = vec2(uGrid.z) / WORLD;
+    float here_ = texture(uState, uv).r;
+    float he = texture(uState, uv + vec2(cell.x, 0.0)).r, hw = texture(uState, uv - vec2(cell.x, 0.0)).r;
+    float hn = texture(uState, uv + vec2(0.0, cell.y)).r, hs = texture(uState, uv - vec2(0.0, cell.y)).r;
+    if (min(min(he, hw), min(hn, hs)) > 0.02 && here_ > 0.02) {
+      float sx = texture(uBed, uv + vec2(cell.x, 0.0)).r + he - texture(uBed, uv - vec2(cell.x, 0.0)).r - hw;
+      float sz = texture(uBed, uv + vec2(0.0, cell.y)).r + hn - texture(uBed, uv - vec2(0.0, cell.y)).r - hs;
+      surface = normalize(vec3(-clamp(sx / (2.0 * uGrid.z), -1.2, 1.2), 1.0, -clamp(sz / (2.0 * uGrid.z), -1.2, 1.2)));
+    }
+    // Finer ripples than the noise of the other qualities.
+    slope += (riding(p, flow, 1.6, 0.8, 0.35).rg - 0.5) * (0.03 + 0.22 * racing) * smoothstep(0.0, 0.15, depth);
+  }
+  vec3 n = normalize(surface + vec3(-slope.x, 0.0, -slope.y));
 
   vec3 to = uEye - vWorld;
   float dist = length(to);
@@ -428,6 +460,8 @@ void main() {
   float shadow = sunlight(vWorld, vec3(0.0, 1.0, 0.0));
   vec3 light = SUN_COLOR * max(uSun.y, 0.0) * (0.35 + 0.65 * shadow) + vec3(0.34, 0.46, 0.68);
   vec3 absorb = mix(vec3(0.55, 0.17, 0.13), vec3(0.75, 1.05, 1.7), mud);
+  // Extremo keeps the bed in sight through shallow water.
+  if (uFine > 0.5) absorb *= 0.6;
   vec3 scatter = mix(vec3(0.010, 0.072, 0.078), vec3(0.055, 0.033, 0.015), mud);
   float deep = smoothstep(0.45, 1.4, depth) * (1.0 - mud);
   absorb *= 1.0 + deep * 1.6;
@@ -467,6 +501,7 @@ void main() {
   float shore = (1.0 - smoothstep(0.012, 0.07, depth)) * smoothstep(0.6, 2.2, speed);
   foam = max(foam, shore * 0.4);
   foam *= 0.25 + 0.75 * smoothstep(0.02, 0.22, depth);
+  if (uFine > 0.5) foam *= 0.82;
   if (foam > 0.04) {
     // Torn patches: layered noise pushed around by more noise, with a little lace at their rims.
     vec2 q = p + (riding(p, flow, 0.14, 2.3, 0.55).rg - 0.5) * 2.4;
@@ -476,9 +511,17 @@ void main() {
     float torn = (patches - 0.47) * 2.3 + (grain - 0.47) * 0.8 + (lace - 0.4) * 0.35 + 0.5;
     float cover = smoothstep(1.08 - foam * 0.86, 1.48 - foam * 0.78, torn);
     cover *= 0.42 + 0.45 * smoothstep(0.1, 0.9, foam) + 0.3 * (grain - 0.5);
+    if (uFine > 0.5) {
+      // Bubbles that only a fine picture can hold.
+      float bubbles = riding(q, flow, 5.5, 0.7, 0.2).b * 0.6 + riding(q, flow, 2.6, 1.1, 0.65).b * 0.4;
+      cover *= 0.45 + smoothstep(0.25, 0.75, bubbles) * 0.95;
+      cover = min(cover, 1.0) * smoothstep(0.08, 0.5, foam) * 0.9;
+    }
     vec3 white = mix(vec3(0.83, 0.87, 0.88), vec3(0.62, 0.55, 0.43), mud * 0.8);
     white *= (SUN_COLOR * (0.22 + 0.2 * max(dot(n, uSun), 0.0)) * (0.3 + 0.7 * shadow) + vec3(0.28, 0.34, 0.45)) * (0.82 + 0.3 * grain);
-    c = mix(c, white, cover);
+    // Thin foam is half water.
+    if (uFine > 0.5) white *= 1.12;
+    c = mix(c, white, uFine > 0.5 ? cover * (0.6 + 0.4 * cover) : cover);
   }
   c = haze(c, vWorld);
   // The edge thins into the ground, unevenly.
@@ -570,6 +613,7 @@ in vec3 vWorld;
 out vec4 color;
 uniform sampler2D uDepth;
 uniform vec2 uScreen, uNearFar;
+uniform float uThin;
 void main() {
   float r = dot(vQuad, vQuad);
   if (r > 1.0) discard;
@@ -594,7 +638,7 @@ void main() {
   } else {
     a = (1.0 - r) * 0.42 * smoothstep(0.0, 0.25, vLife);
   }
-  a *= soft * clamp(vDistance * 0.35 - 0.3, 0.0, 1.0);
+  a *= soft * clamp(vDistance * 0.35 - 0.3, 0.0, 1.0) * (1.0 - uThin);
   // No two drops catch the light alike.
   c *= 0.8 + 0.35 * fract(vSeed * 7.31);
   color = vec4(c * a, a);

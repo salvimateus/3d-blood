@@ -69,6 +69,11 @@ pub fn valley_reset(handle: u64) {
     std.hot.box_put<Sim>(handle, move s)
 }
 
+@export("valley_bed_window")
+pub fn valley_bed_window(nx: u32, i0: u32, j0: u32, w: u32, h: u32, rocks: [f32], mut out: [f32]) {
+    bed_window(nx.to_u64(), i0.to_u64(), j0.to_u64(), w.to_u64(), h.to_u64(), rocks, mut out)
+}
+
 /// A mesh or a list of instances: 0 terrain, 1 rocks, 2 dam, 3 gate, 4 wheel, 5 log, 6 boat,
 /// 7 and 8 pines, 9 grass tuft, 10 the player's rock, 11 tree places, 12 grass places.
 @export("valley_mesh")
@@ -221,6 +226,8 @@ pub fn root(connect: u32) -> u32 {
         valley_bed(h, mut small)
         valley_rocks(h, small)
         valley_reset(h)
+        let none: [f32; 8] = [0.0; 8]
+        valley_bed_window(64, 0, 0, 2, 2, none, mut small)
         let ints: [u32; 16] = [0; 16]
         let bytes: [u8; 64] = [0; 64]
         let mesh = valley_mesh(0, 4, 4, 2, 4.0)

@@ -17,10 +17,14 @@ const script = [
   read('web/shaders.js'),
   read('web/render.js'),
   read('web/sound.js'),
+  read('web/gpu-solver.js'),
+  read('web/gpu-engine.js'),
+  read('web/gpu-fx.js'),
   read('web/main.js'),
 ].join('\n').replaceAll('</script', '<\\/script');
 
-const html = read('web/index.html').replace('<!--SCRIPT-->', () => `<script type="module">\n${script}</script>`);
+const still = readFileSync(join(root, 'web/still.jpg')).toString('base64');
+const html = read('web/index.html').replace('STILL', () => `data:image/jpeg;base64,${still}`).replace('<!--SCRIPT-->', () => `<script type="module">\n${script}</script>`);
 const output = join(root, process.argv.includes('--wip') ? 'dist/wip.html' : 'dist/index.html');
 mkdirSync(dirname(output), { recursive: true });
 // Written aside and renamed, so that nobody ever opens half a page.

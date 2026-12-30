@@ -13,6 +13,7 @@ const store = {
 
 const QUALITY = {
   ultra: { nx: 1280, nz: 640, workers: clamp(threads - 6, 2, 8), rockDetail: 6, treeSides: 16, treeSpacing: 2.5, grassSpacing: 0.48, shadow: 4096, samples: 4, reflect: true, drops: 160000, rich: 6, dpr: 2 },
+  extremo: { nx: 4096, nz: 2048, workers: 0, meshNx: 2048, rockDetail: 8, treeSides: 18, treeSpacing: 1.9, grassSpacing: 0.34, shadow: 8192, samples: 4, reflect: true, drops: 60000, rich: 0, dpr: 2, particles: 1 << 20 },
   alta: { nx: 640, nz: 320, workers: clamp(threads - 4, 1, 3), rockDetail: 3, treeSides: 10, treeSpacing: 3.2, grassSpacing: 0.9, shadow: 2048, samples: 4, reflect: false, drops: 45000, rich: 0.8, dpr: 1 },
 };
 const touch = matchMedia('(pointer: coarse)').matches;
@@ -22,6 +23,27 @@ const qualityName = QUALITY[chosen] ? chosen : 'alta';
 const quality = { ...QUALITY[qualityName] };
 if (query.has('nx')) { quality.nx = number('nx', quality.nx); quality.nz = quality.nx / 2; }
 if (query.has('workers')) quality.workers = number('workers', 1);
+const extreme = qualityName === 'extremo';
+// What "Exigir mais" offers. Extremo is never remembered: the page always starts in Ultra or Alta.
+const CELLS = [1280, 2048, 3072, 4096, 6144];
+const PARTICLES = [1 << 18, 1 << 19, 1 << 20, 1 << 21, 1 << 22];
+const SCALES = [1, 1.5, 2];
+let renderScale = 1;
+if (extreme) {
+  const cells = number('cells', quality.nx);
+  quality.nx = CELLS.includes(cells) ? cells : 4096;
+  quality.nz = quality.nx / 2;
+  quality.particles = clamp(number('particles', quality.particles), PARTICLES[0], PARTICLES.at(-1));
+  renderScale = SCALES.includes(number('scale', 1)) ? number('scale', 1) : 1;
+}
+// The grid that Blood reads for the camera, the floating things and the sound.
+const worldNx = extreme ? 640 : quality.nx;
+const reload = (changes) => {
+  const next = new URLSearchParams(location.search);
+  for (const key of ['q', 'nx', 'cells', 'particles', 'scale', 'lost', 'warm', 'view']) next.delete(key);
+  for (const [key, value] of Object.entries(changes)) next.set(key, value);
+  location.search = next.toString();
+};
 
 const GATE_SPEED = 0.3;
 const OUTLET = [56, 54.2];
@@ -37,21 +59,22 @@ function start() {
     renderer.water(engine.state.view, engine.extra.view);
   };
   try {
-    engine = createEngine(bytes, wasm, quality, onState);
+    engine = extreme ? createGpuEngine(gl, bytes, wasm, quality, () => {}) : createEngine(bytes, wasm, quality, onState);
     renderer = createRenderer(gl, wasm, quality, engine);
   } catch (error) {
     console.error(error);
+    if (extreme) return reload({ q: 'ultra', lost: '1' });
     return fail('Não foi possível preparar os gráficos neste navegador.');
   }
   engine.onError = (message) => { console.error(message); fail('A simulação parou. Recarregue a página.'); };
   const sound = createSound();
 
-  const world = wasm.valley_world(quality.nx, quality.nz, quality.drops);
+  const world = wasm.valley_world(worldNx, worldNx / 2, quality.drops);
   const input = lend(wasm, 10);
   const drops = lend(wasm, quality.drops * 8);
   const fall = lend(wasm, 40000);
   const bodies = lend(wasm, 16 * 17);
-  const tiles = lend(wasm, (quality.nx / 16) * (quality.nz / 16) * 2);
+  const tiles = lend(wasm, (worldNx / 16) * (worldNx / 32) * 2);
   const camera = lend(wasm, 33);
   const info = lend(wasm, 12);
   const rockList = lend(wasm, 48 * 7);
@@ -133,10 +156,7 @@ function start() {
     hide() { document.body.classList.toggle('clean'); },
     quality() {
       store.set('valley-q', qualityName === 'ultra' ? 'alta' : 'ultra');
-      const next = new URLSearchParams(location.search);
-      next.delete('q');
-      next.delete('nx');
-      location.search = next.toString();
+      reload({});
     },
   };
   const press = (name, value) => actions[name]?.(value);
@@ -297,8 +317,8 @@ function start() {
     panelAt = now;
     const { stats, stepMs, speed, dt, gateFlow } = engine.info;
     const depth = (x, z) => {
-      const i = Math.floor(x / 220 * quality.nx);
-      const c = Math.floor(z / 110 * quality.nz) * quality.nx + i;
+      const i = Math.floor(x / 220 * worldNx);
+      const c = Math.floor(z / 110 * (worldNx / 2)) * worldNx + i;
       return engine.state.view[c * 4];
     };
     text('opening', `${Math.round(gate * 100)}%`);
@@ -307,8 +327,10 @@ function start() {
     text('lower', `${depth(188, 56) < 0.03 ? 'seco' : `${fixed(depth(188, 56))} m`} · ${fixed(stats.lower, 0)} m³`);
     text('fps', `${Math.round(fps)}`);
     text('physics', `${fixed(stepMs, 1)} ms/passo · ${Math.round(speed * (slow ? 0.3 : 1) * 100)}% do tempo real`);
-    text('cells', `${quality.nx}×${quality.nz} · ${quality.workers} threads · dt ${fixed(dt * 1000, 1)} ms`);
-    text('particles', dropCount.toLocaleString('pt-BR'));
+    text('cells', `${quality.nx}×${quality.nz} · ${extreme ? 'GPU' : `${quality.workers} threads`} · dt ${fixed(dt * 1000, 1)} ms`);
+    text('particles', (dropCount + renderer.particles).toLocaleString('pt-BR'));
+    text('worst', `${fixed(Math.max(0, ...spikes.map((s) => s[1])), 0)} ms`);
+    text('gpu', engine.info.gpuMs == null ? (extreme ? 'sem medida' : '–') : `${fixed(engine.info.gpuMs, 1)} ms na água`);
     text('hint', device === 'pad' && !sound.running ? `${HINTS.pad} · clique uma vez para ligar o som` : HINTS[device]);
     if (document.activeElement !== slider) slider.value = Math.round(target * 100);
     $('slow').setAttribute('aria-pressed', slow);
@@ -318,7 +340,32 @@ function start() {
     text('mute', sound.muted ? 'Som desligado' : 'Som ligado');
     $('padhint').hidden = Boolean(pad) || !desktop || now > 20000;
   }
-  text('quality', `Qualidade: ${qualityName === 'ultra' ? 'Ultra' : 'Alta'}`);
+  text('quality', `Qualidade: ${{ extremo: 'Extremo', ultra: 'Ultra', alta: 'Alta' }[qualityName]}`);
+  if (query.has('lost')) $('notice').hidden = false;
+
+  // --- "Exigir mais" --------------------------------------------------------
+  const sliders = [['cells', CELLS, extreme ? quality.nx : 4096, (v) => `${v}×${v / 2} (${fixed(v * v / 2e6, 1)} milhões)`],
+    ['amount', PARTICLES, extreme ? quality.particles : 1 << 20, (v) => `${fixed(v / 1e6, 2)} milhões`],
+    ['scale', SCALES, renderScale, (v) => `${v * 100}%`]];
+  const chosenValue = {};
+  for (const [id, values, current, label] of sliders) {
+    const input = $(id);
+    input.max = values.length - 1;
+    input.value = Math.max(0, values.indexOf(current));
+    const show = () => {
+      chosenValue[id] = values[input.value];
+      $(`${id}-label`).textContent = label(chosenValue[id]);
+      // The render scale changes at once; cells and particles rebuild the valley.
+      if (id === 'scale' && extreme) { renderScale = chosenValue[id]; canvas.width = 0; }
+    };
+    input.addEventListener('input', show);
+    show();
+  }
+  $('apply').addEventListener('click', () => reload({ q: 'extremo', cells: chosenValue.cells, particles: chosenValue.amount, scale: chosenValue.scale }));
+  $('apply').textContent = extreme ? 'Aplicar' : 'Ligar o Extremo';
+  $('leave').hidden = !extreme;
+  $('leave').addEventListener('click', () => reload({ q: 'ultra' }));
+  if (extreme) $('more').open = true;
 
   // The buttons and hints leave the picture after a while with no input.
   let stirred = performance.now();
@@ -332,12 +379,19 @@ function start() {
     if (canvas.width === width && canvas.height === height) return;
     canvas.width = width;
     canvas.height = height;
-    renderer.resize(width, height);
+    renderer.resize(width, height, renderScale);
   }
 
   let last = performance.now();
   let lost = false;
-  canvas.addEventListener('webglcontextlost', (event) => { event.preventDefault(); lost = true; fail('A placa de vídeo reiniciou. Recarregando…'); });
+  canvas.addEventListener('webglcontextlost', (event) => {
+    event.preventDefault();
+    lost = true;
+    fail('A placa de vídeo reiniciou. Recarregando…');
+    // Extremo asked too much of it: start again in Ultra and say why.
+    if (extreme) setTimeout(() => reload({ q: 'ultra', lost: '1' }), 1500);
+  });
+  const spikes = [];
   canvas.addEventListener('webglcontextrestored', () => location.reload());
   document.addEventListener('visibilitychange', () => { sound.pause(document.hidden || paused); last = performance.now(); });
 
@@ -345,7 +399,11 @@ function start() {
     requestAnimationFrame(frame);
     if (lost) return;
     const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
+    const frameMs = now - last;
     last = now;
+    if (ready && !document.hidden) spikes.push([now, frameMs]);
+    while (spikes.length && now - spikes[0][0] > 5000) spikes.shift();
+    engine.pace?.(frameMs);
     size();
     frames += 1;
     if (now - fpsAt > 500) { fps = frames * 1000 / (now - fpsAt); frames = 0; fpsAt = now; }
@@ -369,6 +427,7 @@ function start() {
     // The spray keeps the pace of the water, also when the water runs slow.
     const sceneDt = dt * scale * engine.info.speed;
     scene.time += sceneDt;
+    scene.step = sceneDt;
     const distance = scene.camera.length ? Math.hypot(scene.camera[16] - 60, scene.camera[18] - 55) : 40;
     const pan = clamp(distance, 6, 80);
     input.view.set([sceneDt, dt, aspect(), quality.rich, move.yaw, move.pitch, move.zoom, move.right * pan, move.forward * pan, 16]);
@@ -402,9 +461,27 @@ function start() {
     get idle() { return engine.idle; },
     get fps() { return fps; },
     get soundRunning() { return sound.running; },
-    get info() { return { ...engine.info, gate, drops: dropCount, mode: cameraMode, quality: qualityName, nx: quality.nx, workers: quality.workers, renderer: gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER), error: gl.getError() }; },
+    get info() { return { ...engine.info, particles: renderer.particles, worst: Math.max(0, ...spikes.map((s) => s[1])), gate, drops: dropCount, mode: cameraMode, quality: qualityName, nx: quality.nx, workers: quality.workers, renderer: gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER), error: gl.getError() }; },
     press,
     open(value) { target = value; },
+    // For the comparison with the solver of the workers.
+    // The gate opens by the same rule as in tools/run.mjs, one step at a time, from a fresh start.
+    compare(seconds) {
+      const { gpu } = engine;
+      gpu.reset();
+      const steps = Math.round(seconds / gpu.dt);
+      for (let n = 1; n <= steps; n++) {
+        const open = Math.min(1, n * gpu.dt / 3.3);
+        gpu.advance(1, open, open);
+      }
+      const state = gpu.readState();
+      const h = new Float32Array(gpu.nx * gpu.nz);
+      for (let c = 0; c < h.length; c++) h[c] = state[c * 4];
+      const bytes = new Uint8Array(h.buffer);
+      let text = '';
+      for (let k = 0; k < bytes.length; k += 32768) text += String.fromCharCode(...bytes.subarray(k, k + 32768));
+      return btoa(text);
+    },
     command,
     addRock: (x, z) => addRock([x, z]),
     drop: (kind, x, z) => command(3 + kind, x, z),
