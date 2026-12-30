@@ -130,6 +130,8 @@ test "a push is taken by steps, a hard blow by a fall, and the body gets up by i
             for _ in 0..40u32 { c.step(mut w, Command {}, DT) }
             c.kick(v2(-push, 0.0))
             let long: f32 = 0.0
+            let bent: f32 = 0.0
+            let fallen_for: u32 = 0
             for _ in 0..480u32 {
                 c.step(mut w, Command {}, DT)
                 w.step()
@@ -137,6 +139,19 @@ test "a push is taken by steps, a hard blow by a fall, and the body gets up by i
                 assert(c.p.finite())
                 // No bone of the fallen body grows.
                 if c.mode == FALLEN {
+                    fallen_for += 1
+                    // After the first moments the joints are inside what they may do.
+                    if fallen_for > 20 {
+                        for i in 0..c.n {
+                            let (hip, knee) = c.joints(w, i)
+                            let (hl, hh, kl, kh) = c.limits(i)
+                            let hm = (hl + hh) * 0.5
+                            let km = (kl + kh) * 0.5
+                            let dh = std.f32.abs(std.f32.atan2(std.f32.sin(hip - hm), std.f32.cos(hip - hm))) - (hh - hl) * 0.5
+                            let dk = std.f32.abs(std.f32.atan2(std.f32.sin(knee - km), std.f32.cos(knee - km))) - (kh - kl) * 0.5
+                            bent = std.f32.max(bent, std.f32.max(dh, dk))
+                        }
+                    }
                     for j in 0..c.links {
                         let l = w.links[(c.first_link + j).to_u64()]
                         if l.hard && w.parts[l.a.to_u64()].active {
@@ -146,6 +161,8 @@ test "a push is taken by steps, a hard blow by a fall, and the body gets up by i
                 }
             }
             assert(long < 0.03)
+            let _ = dbg("body $kind push $push: joints past their limit by $bent rad")
+            assert(bent < 0.35)
             // On its feet again in every case.
             assert(c.mode == GROUNDED)
             assert(c.p.y > c.s.height * 0.75)

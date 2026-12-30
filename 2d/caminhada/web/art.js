@@ -5,7 +5,7 @@ const PPM = 300;
 function makeAtlas() {
   const canvas = document.createElement('canvas');
   canvas.width = 2048;
-  canvas.height = 1536;
+  canvas.height = 2048;
   const g = canvas.getContext('2d');
   let seed = 7;
   const rnd = (a = 0, b = 1) => { seed = (seed * 48271) % 2147483647; return a + (b - a) * (seed / 2147483647); };
@@ -256,8 +256,17 @@ function makeAtlas() {
   });
 
   // 13 spider abdomen: waist to tail, pointing back, so its back is down.
-  part(168, 24, 30, 92, true, (L) => {
-    const p = shape([-6, -8, 8, -46, 54, -72, 106, -74, 160, -74, L + 24, -36, L + 22, 4, L + 20, 46, 150, 70, 100, 70, 46, 70, 6, 36, -6, 8, -10, 2, -10, -2, -6, -8]);
+  part(168, 30, 90, 116, true, (L) => {
+    // Spinnerets, under the hair of the end.
+    for (const [x, y, a] of [[L + 33, 6, 0.1], [L + 30, 24, 0.42], [L + 21, 39, 0.72]]) {
+      g.save();
+      g.translate(x, y);
+      g.rotate(a);
+      fill(shape([-4, -8, 10, -8, 28, -5, 34, 0, 28, 5, 10, 8, -4, 8, -6, 2, -6, -2, -4, -8]), '#a8735a', '#3a2028', -8, 8);
+      bristle([4, -6, 20, -3, 26, 0, 20, 3, 4, 6], 40, 8, '#8a6350', 0.8, 0.6);
+      g.restore();
+    }
+    const p = shape([-6, -8, 8, -46, 54, -72, 106, -74, 162, -76, L + 36, -46, L + 34, -2, L + 32, 40, 150, 70, 100, 70, 46, 70, 6, 36, -6, 8, -10, 2, -10, -2, -6, -8]);
     fill(p, '#5a3a32', '#1d1016', -74, 70);
     g.save();
     g.clip(p);
@@ -275,10 +284,9 @@ function makeAtlas() {
     g.restore();
     fur(p, [-12, -76, L + 26, 72], 2600, 0.25, 12, ['rgba(196,148,110,0.45)', 'rgba(20,10,14,0.6)', 'rgba(130,86,66,0.55)'], 1, 0.5);
     disc(74, -44, 36, 15, 'rgba(255,220,190,0.14)', -0.15);
-    const edge = [-4, -12, 10, -46, 54, -70, 106, -74, 150, -72, L + 16, -42, L + 24, 0, L + 14, 40, 150, 68, 100, 71, 50, 68, 8, 38];
+    const edge = [-4, -12, 10, -46, 54, -70, 106, -74, 150, -72, L + 6, -62, L + 24, -38, L + 29, -10, L + 24, 22, L + 4, 50, 150, 68, 100, 71, 50, 68, 8, 38];
     bristle(edge, 620, 15, '#2a1718', 1.1, 0.9);
     bristle(edge, 140, 24, '#8a6350', 0.8, 0.9);
-    disc(L + 18, 22, 7, 5, '#160b0e');
   });
 
   // 14 spider fore body with the eyes and the fangs.
@@ -305,7 +313,7 @@ function makeAtlas() {
   });
 
   // 15 femur, 16 tibia of the spider, both hairy and banded.
-  const spiderLeg = (L, thick, thin, bands) => {
+  const spiderLeg = (L, thick, thin, bands, rim = false) => {
     const p = shape([-8, -thick * 0.7, 10, -thick * 1.25, L * 0.55, -thick * 1.15, L * 0.8, -thin * 1.3, L * 0.9, -thin, L + 6, -thin * 1.3, L + 8, 0, L + 6, thin * 1.3, L * 0.9, thin, L * 0.8, thin * 1.3, L * 0.55, thick * 1.1, 10, thick * 1.25, -8, thick * 0.7, -14, 6, -14, -6, -8, -thick * 0.7]);
     fill(p, '#553730', '#1c1014', -thick, thick);
     g.save();
@@ -319,6 +327,7 @@ function makeAtlas() {
       bristle(side > 0 ? [edge[6], edge[7], edge[4], edge[5], edge[2], edge[3], edge[0], edge[1]] : edge, L * 0.9, 12, '#261516', 0.9, side < 0 ? 0.6 : -0.6);
       bristle(side > 0 ? [edge[6], edge[7], edge[4], edge[5], edge[2], edge[3], edge[0], edge[1]] : edge, L * 0.12, 22, '#76523f', 0.8, side < 0 ? 0.6 : -0.6);
     }
+    if (rim) stroke([-6, -thick * 0.8, L * 0.35, -thick * 1.35, L * 0.65, -thick * 0.9, L + 2, -thin * 1.1], 2.6, 'rgba(240,190,140,0.55)');
   };
   part(165, 28, 24, 44, false, (L) => spiderLeg(L, 15, 9, [[0.68, 14]]));
   part(186, 24, 24, 38, false, (L) => spiderLeg(L, 10, 4.5, [[0.12, 12], [0.55, 11]]));
@@ -374,6 +383,10 @@ function makeAtlas() {
     for (let x = 26; x < 90; x += 16) stroke([x, 6, x + 3, 10, x + 5, 13, x + 8, 16], 2.6, '#101a26');
     stroke([6, -6, 30, -7, 60, -4, 90, -2], 2, 'rgba(190,255,230,0.45)');
   });
+
+  // 21, 22 the near legs of the spider.
+  part(165, 28, 24, 44, false, (L) => spiderLeg(L, 15, 9, [[0.68, 14]], true));
+  part(186, 24, 24, 38, false, (L) => spiderLeg(L, 10, 4.5, [[0.12, 12], [0.55, 11]], true));
 
   return { canvas, parts };
 }

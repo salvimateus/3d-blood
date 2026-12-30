@@ -47,6 +47,11 @@ pub struct Creature {
     links: u32 = 0
     rise_from: V2 = V2 {}
     rise_lean: f32 = 0.0
+    /// The joints of a fall: side of the face, and the bend of each hip, knee and neck when it started.
+    fall_face: f32 = 1.0
+    fall_hip: [f32; 8] = [0.0; 8]
+    fall_knee: [f32; 8] = [0.0; 8]
+    fall_neck: f32 = 0.0
     /// Time without a foot on anything.
     loose: f32 = 0.0
     /// Blows taken lately; they fade in a moment.
@@ -491,6 +496,14 @@ pub fn Creature.fall(mut c: Creature, mut w: World) {
     }
     w.elements_dirty = true
     c.mode = FALLEN
+    c.fall_face = c.face
+    let spine = pos[1].sub(pos[0])
+    c.fall_neck = clampf(turn_of(spine, pos[2].sub(pos[1])) * c.face, -0.8, 0.8)
+    for i in 0..c.n {
+        let (hip, knee) = c.joints(w, i)
+        c.fall_hip[i] = hip
+        c.fall_knee[i] = knee
+    }
     c.t = 0.0
     c.coil = -1.0
     c.falls += 1
@@ -498,11 +511,76 @@ pub fn Creature.fall(mut c: Creature, mut w: World) {
     for i in 0..c.n { c.legs[i].planted = false }
 }
 
+/// Signed angle from one direction to another.
+pub fn turn_of(a: V2, b: V2) -> f32 { std.f32.atan2(a.cross(b), a.dot(b)) }
+
+/// The joints of leg `i` of a fallen body: the hip against the spine and the knee against the thigh.
+pub fn Creature.joints(c: Creature, w: World, i: u64) -> (f32, f32) {
+    let a = c.first_part.to_u64()
+    let root = if c.legs[i].pair * 2 >= c.s.pairs && c.s.pairs > 1 { a + 1 } else { a }
+    let p = w.parts[root].p
+    let knee = w.parts[a + 3 + i * 2].p
+    let spine = w.parts[a + 1].p.sub(w.parts[a].p)
+    let thigh = knee.sub(p)
+    (turn_of(spine.neg(), thigh) * c.fall_face, turn_of(thigh, w.parts[a + 4 + i * 2].p.sub(knee)) * c.fall_face)
+}
+
+/// What each joint may do: a human hip and knee; for the animals, near the bend that they fell with.
+pub fn Creature.limits(c: Creature, i: u64) -> (f32, f32, f32, f32) {
+    if c.s.kind == TRAVELER {
+        // Facing right, a thigh raised forward turns counterclockwise; the knee folds backward only.
+        return (-0.5, 2.1, -2.4, -0.05)
+    }
+    let h = c.fall_hip[i]
+    let k = c.fall_knee[i]
+    let low: f32 = if k < 0.0 { -2.5 } else { 0.15 }
+    let high: f32 = if k < 0.0 { -0.15 } else { 2.5 }
+    (h - 0.9, h + 0.9, low, high)
+}
+
+/// Turns the particle `child` about `pivot` and takes away the speed that pushed past the limit.
+fn World.bend(mut w: World, pivot: u64, child: u64, angle: f32) {
+    let p = w.parts[pivot].p
+    w.parts[child].p = p.add(w.parts[child].p.sub(p).rotate(angle))
+    w.parts[child].v = w.parts[child].v.lerp(w.parts[pivot].v, 0.15)
+}
+
+/// How far `angle` is outside the range, on the circle: the way back to the nearer end.
+fn past(angle: f32, low: f32, high: f32) -> f32 {
+    let mid = (low + high) * 0.5
+    let half = (high - low) * 0.5
+    let d = angle - mid
+    let turned = d - std.f32.floor((d + 3.1415927) / 6.2831853) * 6.2831853
+    if turned > half { half - turned } else if turned < -half { -half - turned } else { 0.0 }
+}
+
+fn Creature.limit_joints(c: Creature, mut w: World) {
+    let a = c.first_part.to_u64()
+    let spine = w.parts[a + 1].p.sub(w.parts[a].p)
+    let neck = turn_of(spine, w.parts[a + 2].p.sub(w.parts[a + 1].p)) * c.fall_face
+    let fix = past(neck, c.fall_neck - 0.6, c.fall_neck + 0.6)
+    if fix != 0.0 { w.bend(a + 1, a + 2, fix * 0.5 * c.fall_face) }
+    for i in 0..c.n {
+        let root = if c.legs[i].pair * 2 >= c.s.pairs && c.s.pairs > 1 { a + 1 } else { a }
+        let (hip_low, hip_high, knee_low, knee_high) = c.limits(i)
+        let (hip, _) = c.joints(w, i)
+        let h = past(hip, hip_low, hip_high)
+        if h != 0.0 {
+            w.bend(root, a + 3 + i * 2, h * 0.5 * c.fall_face)
+            w.bend(root, a + 4 + i * 2, h * 0.5 * c.fall_face)
+        }
+        let (_, knee) = c.joints(w, i)
+        let k = past(knee, knee_low, knee_high)
+        if k != 0.0 { w.bend(a + 3 + i * 2, a + 4 + i * 2, k * 0.6 * c.fall_face) }
+    }
+}
+
 /// Keeps every bone of the fallen body at its length, after the solver has moved the particles.
 pub fn Creature.tie(c: Creature, mut w: World) {
     if c.mode != FALLEN { return }
     let dt: f32 = 0.016666667
     for _ in 0..12u32 {
+        c.limit_joints(mut w)
         for k in 0..c.links {
             let l = w.links[(c.first_link + k).to_u64()]
             let a = l.a.to_u64()

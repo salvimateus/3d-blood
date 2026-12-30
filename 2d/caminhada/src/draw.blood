@@ -22,6 +22,8 @@ pub const PART_SHELL: f32 = 17.0
 pub const PART_BUG_HEAD: f32 = 18.0
 pub const PART_BUG_UPPER: f32 = 19.0
 pub const PART_BUG_LOWER: f32 = 20.0
+pub const PART_FEMUR_NEAR: f32 = 21.0
+pub const PART_TIBIA_NEAR: f32 = 22.0
 
 /// One part from `a` to `b`; `side` scales its width and mirrors it when negative.
 pub fn part(mut f: Frame, id: f32, a: V2, b: V2, side: f32, light: f32) {
@@ -94,7 +96,7 @@ fn leg_art(c: Creature, mut f: Frame, g: Figure, i: u64) {
     let size = c.s.size
     let flip = g.face
     let near = c.legs[i].near
-    let light: f32 = if near { 1.0 } else if c.s.kind == SPIDER { 0.42 } else { 0.58 }
+    let light: f32 = if near { 1.0 } else if c.s.kind == SPIDER { 1.0 } else { 0.58 }
     let k = size / 300.0 * flip
     if c.s.kind == TRAVELER {
         part(mut f, PART_THIGH, g.hips[i], g.knees[i], k, light)
@@ -107,8 +109,15 @@ fn leg_art(c: Creature, mut f: Frame, g: Figure, i: u64) {
         part(mut f, PART_WOLF_SHIN, g.ankles[i], heel, k * 0.85, light)
         part(mut f, PART_PAW, heel, g.toes[i].add(c.legs[i].normal.scale(0.022 * size)), k, light)
     } else if c.s.kind == SPIDER {
-        part(mut f, PART_FEMUR, g.hips[i], g.knees[i], k, light)
-        part(mut f, PART_TIBIA, g.knees[i], g.ankles[i], k, light)
+        part(mut f, if near { PART_FEMUR_NEAR } else { PART_FEMUR }, g.hips[i], g.knees[i], k, light)
+        part(mut f, if near { PART_TIBIA_NEAR } else { PART_TIBIA }, g.knees[i], g.ankles[i], k, light)
+        // The far legs are paler and thin into the air, apart from the body in front of them.
+        if !near {
+            f.sprites[f.sprites.len() - 1] = 0.62
+            f.sprites[f.sprites.len() - 2] = 1.45
+            f.sprites[f.sprites.len() - 9] = 0.62
+            f.sprites[f.sprites.len() - 10] = 1.45
+        }
         line(mut f.lines, g.ankles[i], c.legs[i].foot, 0.012 * size, 0.004 * size, if near { rgb(0x241a18) } else { rgb(0x17100f) }, 0.0)
     } else {
         part(mut f, PART_BUG_UPPER, g.hips[i], g.knees[i], k, light)
