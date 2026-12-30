@@ -1,0 +1,434 @@
+/// From the state of the controller to the bones: gaits, leg IK, air poses and the parts that swing.
+namespace dog
+
+/// A rigid or scaled move: the images of the three axes and of the origin.
+@derive(Copy)
+pub struct Move {
+    x: V3
+    y: V3
+    z: V3
+    t: V3
+}
+
+pub fn still() -> Move { Move { x: v3(1.0, 0.0, 0.0), y: v3(0.0, 1.0, 0.0), z: v3(0.0, 0.0, 1.0), t: v3(0.0, 0.0, 0.0) } }
+
+pub fn Move.dir(m: Move, v: V3) -> V3 { m.x.scale(v.x).add(m.y.scale(v.y)).add(m.z.scale(v.z)) }
+
+pub fn Move.point(m: Move, p: V3) -> V3 { m.dir(p).add(m.t) }
+
+/// `a` after `b`.
+pub fn after(a: Move, b: Move) -> Move { Move { x: a.dir(b.x), y: a.dir(b.y), z: a.dir(b.z), t: a.point(b.t) } }
+
+/// The same linear part, around a fixed point.
+pub fn around(m: Move, pivot: V3) -> Move { Move { x: m.x, y: m.y, z: m.z, t: pivot.sub(m.dir(pivot)) } }
+
+pub fn shift_by(t: V3) -> Move { Move { t, ..still() } }
+
+pub fn turn_x(a: f32) -> Move {
+    let c = std.f32.cos(a)
+    let s = std.f32.sin(a)
+    Move { y: v3(0.0, c, s), z: v3(0.0, 0.0 - s, c), ..still() }
+}
+
+pub fn turn_y(a: f32) -> Move {
+    let c = std.f32.cos(a)
+    let s = std.f32.sin(a)
+    Move { x: v3(c, 0.0, 0.0 - s), z: v3(s, 0.0, c), ..still() }
+}
+
+pub fn turn_z(a: f32) -> Move {
+    let c = std.f32.cos(a)
+    let s = std.f32.sin(a)
+    Move { x: v3(c, s, 0.0), y: v3(0.0 - s, c, 0.0), ..still() }
+}
+
+/// The point of the bind pose that stands on the position of the player.
+pub const BODY_ORIGIN: V3 = V3 { x: 0.0, y: 0.0, z: -0.07 }
+
+pub const POSE_WALK: u32 = 1
+pub const POSE_TROT: u32 = 2
+pub const POSE_GALLOP: u32 = 3
+pub const POSE_TAKEOFF: u32 = 4
+pub const POSE_APEX: u32 = 5
+pub const POSE_FALL: u32 = 6
+pub const POSE_LAND: u32 = 7
+pub const POSE_CROUCH: u32 = 8
+pub const POSE_SLIDE: u32 = 9
+pub const POSE_SKID: u32 = 10
+pub const POSE_SIT: u32 = 11
+pub const POSE_FLIP: u32 = 12
+
+/// The smoothed state of the body. Everything that eases or swings lives here.
+@repr(C) @derive(Copy)
+pub struct Anim {
+    phase: f32 = 0.0
+    speed: f32 = 0.0
+    moving: f32 = 0.0
+    air: f32 = 0.0
+    crouch: f32 = 0.0
+    slide: f32 = 0.0
+    skid: f32 = 0.0
+    sit: f32 = 0.0
+    squash: f32 = 0.0
+    squash_speed: f32 = 0.0
+    pitch: f32 = 0.0
+    roll: f32 = 0.0
+    lean: f32 = 0.0
+    ear: f32 = 0.0
+    ear_speed: f32 = 0.0
+    sway: f32 = 0.0
+    sway_speed: f32 = 0.0
+    lift: f32 = 0.0
+    lift_speed: f32 = 0.0
+    tag: f32 = 0.0
+    tag_speed: f32 = 0.0
+    head_yaw: f32 = 0.0
+    head_pitch: f32 = 0.0
+    wag: f32 = 0.0
+    pant: f32 = 0.0
+    happy: f32 = 0.0
+    excite: f32 = 0.0
+    bark: f32 = 0.0
+    tired: f32 = 0.0
+    idle: f32 = 0.0
+    ground: [f32; 4] = [0.0; 4]
+    stance: [u32; 4] = [0; 4]
+}
+
+/// What the animation needs to know about this frame.
+@derive(Copy)
+pub struct Motion {
+    pos: V3
+    vel: V3
+    accel: V3
+    yaw: f32
+    turn: f32
+    grounded: bool
+    crouched: bool
+    slide: f32
+    skid: f32
+    flip: f32
+    time: f32
+    dt: f32
+    reduced: bool
+    celebrate: bool
+    sprinting: bool
+    look: V3
+    look_weight: f32
+    pose: u32
+    pose_phase: f32
+}
+
+/// Where the paws landed in this frame, for dust and sound.
+@derive(Copy)
+pub struct Steps {
+    count: u32 = 0
+    at: [V3; 4] = [V3 {}; 4]
+}
+
+fn spring(mut x: f32, mut v: f32, goal: f32, stiff: f32, damp: f32, dt: f32) {
+    let left = dt
+    while left > 0.0 {
+        let h = fmin(left, 0.008)
+        v += ((goal - x) * stiff - v * damp) * h
+        x += v * h
+        left -= h
+    }
+}
+
+fn ease(value: f32, goal: f32, rate: f32, dt: f32) -> f32 { value + (goal - value) * (1.0 - std.f32.exp(0.0 - rate * dt)) }
+
+fn frac(x: f32) -> f32 { x - std.f32.floor(x) }
+
+/// A short event at a random moment of each period.
+pub fn now_and_then(time: f32, period: f32, length: f32, seed: u32) -> f32 {
+    let slot = std.f32.floor(time / period)
+    let since = time - slot * period - hash3(slot.to_u32(), seed, 41) * (period - length)
+    if since <= 0.0 || since >= length { 0.0 } else { std.f32.sin(since / length * std.f32.PI) }
+}
+
+/// Offset of one paw in a gait cycle: forward, up and how far it folds.
+@derive(Copy)
+struct Stride {
+    z: f32
+    y: f32
+    fold: f32
+    down: bool
+}
+
+fn stride_at(cycle: f32, stride: f32, duty: f32, lift: f32) -> Stride {
+    let half = stride * duty * 0.5
+    if cycle < duty {
+        // On the ground the paw goes back exactly as fast as the body goes forward.
+        Stride { z: half - stride * cycle, y: 0.0, fold: 0.0, down: true }
+    } else {
+        let u = (cycle - duty) / (1.0 - duty)
+        let s = std.f32.sin(u * std.f32.PI)
+        Stride { z: mixf(0.0 - half, half, smooth(0.0, 1.0, u)), y: lift * s, fold: s, down: false }
+    }
+}
+
+fn leg_offset(leg: u32, trot: f32, gallop: f32) -> f32 {
+    // Walk: four beats. Trot: diagonal pairs. Gallop: the hind pair drives, the fore pair catches.
+    let walk: f32 = if leg == 0 { 0.25 } else if leg == 1 { 0.75 } else if leg == 2 { 0.0 } else { 0.5 }
+    let trotting: f32 = if leg == 0 { 0.5 } else if leg == 1 { 1.0 } else if leg == 2 { 0.0 } else { 0.5 }
+    let galloping: f32 = if leg == 0 { 0.54 } else if leg == 1 { 0.66 } else if leg == 2 { 0.0 } else { 0.11 }
+    mixf(mixf(walk, trotting, trot), galloping, gallop)
+}
+
+/// Bone that takes the bind segment a-b onto the posed segment c-d, in the plane of the leg.
+fn segment(a: V3, b: V3, c: V3, d: V3) -> Move {
+    let angle = std.f32.atan2(d.z - c.z, d.y - c.y) - std.f32.atan2(b.z - a.z, b.y - a.y)
+    let m = turn_x(angle)
+    Move { t: c.sub(m.dir(a)), ..m }
+}
+
+/// Two-bone IK for the upper part of a leg, then the low part and the paw. `foot` is the goal of the ankle.
+fn solve_leg(front: bool, side: f32, trunk: Move, foot: V3, cannon: f32, paw: f32, leg: u32, model: Move, mut u: [f32]) {
+    let j0 = if front { v3(F0.x * side, F0.y, F0.z) } else { v3(R0.x * side, R0.y, R0.z) }
+    let j1 = if front { v3(F1.x * side, F1.y, F1.z) } else { v3(R1.x * side, R1.y, R1.z) }
+    let j2 = if front { v3(F2.x * side, F2.y, F2.z) } else { v3(R2.x * side, R2.y, R2.z) }
+    let j3 = if front { v3(F3.x * side, F3.y, F3.z) } else { v3(R3.x * side, R3.y, R3.z) }
+    let top = trunk.point(j0)
+    let hock = foot.sub(turn_x(cannon).dir(j3.sub(j2)))
+    let first = std.f32.hypot(j1.y - j0.y, j1.z - j0.z)
+    let second = std.f32.hypot(j2.y - j1.y, j2.z - j1.z)
+    let dy = hock.y - top.y
+    let dz = hock.z - top.z
+    let far = fmax(std.f32.hypot(dy, dz), 0.001)
+    let longest = first + second - 0.004
+    if far > longest {
+        // The shoulder glides toward a paw that it cannot reach.
+        let pull = (far - longest) / far
+        top.y += dy * pull
+        top.z += dz * pull
+    }
+    let dist = std.f32.clamp(far, fabs(first - second) + 0.03, longest)
+    let cosine = std.f32.clamp((first * first + dist * dist - second * second) / (2.0 * first * dist), -1.0, 1.0)
+    let bend = std.f32.atan2(std.f32.sqrt(1.0 - cosine * cosine), cosine)
+    let way = (j1.y - j0.y) * (j2.z - j0.z) - (j1.z - j0.z) * (j2.y - j0.y)
+    let aim = std.f32.atan2(hock.z - top.z, hock.y - top.y) + (if way > 0.0 { 0.0 - bend } else { bend })
+    let knee = v3(j1.x + (top.x - j0.x), top.y + std.f32.cos(aim) * first, top.z + std.f32.sin(aim) * first)
+    let base = leg.to_u64() * 4 + 11
+    put_bone(mut u, base, after(model, segment(j0, j1, top, knee)))
+    put_bone(mut u, base + 1, after(model, segment(j1, j2, knee, hock)))
+    put_bone(mut u, base + 2, after(model, segment(j2, j3, hock, foot)))
+    let flat = turn_x(paw)
+    put_bone(mut u, base + 3, after(model, Move { t: foot.sub(flat.dir(j3)), ..flat }))
+}
+
+/// Eases the state toward the frame, writes the 30 bones and reports the paws that touched down.
+pub fn pose_dog(mut a: Anim, m: Motion, w: World, mut u: [f32]) -> Steps {
+    let dt = m.dt
+    let time = m.time
+    let energy: f32 = if m.reduced { 0.35 } else { 1.0 }
+    let speed = std.f32.hypot(m.vel.x, m.vel.z)
+    a.speed = ease(a.speed, speed, 14.0, dt)
+    let turning = fabs(m.turn)
+    a.moving = ease(a.moving, fmax(smooth(0.05, 0.7, speed), smooth(0.8, 3.0, turning) * 0.6), 10.0, dt)
+    let trot = smooth(TROT_FROM, TROT_FULL, a.speed)
+    let gallop = smooth(GALLOP_FROM, GALLOP_FULL, a.speed)
+    let stride = mixf(mixf(WALK_STRIDE, TROT_STRIDE, trot), GALLOP_STRIDE, gallop)
+    let duty = mixf(mixf(WALK_DUTY, TROT_DUTY, trot), GALLOP_DUTY, gallop)
+    let rise = mixf(mixf(WALK_LIFT, TROT_LIFT, trot), GALLOP_LIFT, gallop)
+    if m.grounded && m.slide <= 0.0 && m.skid <= 0.0 {
+        // The cycle advances with the distance, so that paws do not slide.
+        a.phase = frac(a.phase + (fmax(speed, fmin(turning * 0.22, 0.9)) / stride) * dt)
+    }
+    a.air = ease(a.air, if m.grounded { 0.0 } else { 1.0 }, if m.grounded { 22.0 } else { 12.0 }, dt)
+    a.crouch = ease(a.crouch, if m.crouched { 1.0 } else { 0.0 }, 12.0, dt)
+    a.slide = ease(a.slide, if m.slide > 0.0 { 1.0 } else { 0.0 }, 14.0, dt)
+    a.skid = ease(a.skid, if m.skid > 0.0 { 1.0 } else { 0.0 }, 16.0, dt)
+    let resting = m.grounded && speed < 0.1 && turning < 0.5 && !m.crouched && !m.celebrate
+    a.idle = if resting { a.idle + dt } else { 0.0 }
+    a.sit = ease(a.sit, if a.idle > SIT_AFTER { 1.0 } else { 0.0 }, 3.2, dt)
+    a.tired = if m.sprinting && speed > 5.0 { fmin(a.tired + dt * 0.7, 3.0) } else { fmax(a.tired - dt * 0.35, 0.0) }
+    a.excite = fmax(a.excite - dt * 0.55, 0.0)
+    a.bark = fmax(a.bark - dt, 0.0)
+
+    if m.pose != 0 {
+        a.moving = if m.pose <= POSE_GALLOP { 1.0 } else { 0.0 }
+        a.phase = m.pose_phase
+        a.speed = if m.pose == POSE_WALK { 1.2 } else if m.pose == POSE_TROT { 3.0 } else if m.pose == POSE_GALLOP { 6.0 } else { 0.0 }
+        a.air = if m.pose == POSE_TAKEOFF || m.pose == POSE_APEX || m.pose == POSE_FALL || m.pose == POSE_FLIP { 1.0 } else { 0.0 }
+        a.crouch = if m.pose == POSE_CROUCH || m.pose == POSE_SLIDE { 1.0 } else { 0.0 }
+        a.slide = if m.pose == POSE_SLIDE { 1.0 } else { 0.0 }
+        a.skid = if m.pose == POSE_SKID { 1.0 } else { 0.0 }
+        a.sit = if m.pose == POSE_SIT { 1.0 } else { 0.0 }
+        a.squash = if m.pose == POSE_LAND { 0.11 } else { 0.0 }
+    } else {
+        spring(mut a.squash, mut a.squash_speed, 0.0, 190.0, 17.0, dt)
+    }
+    let g_trot = smooth(TROT_FROM, TROT_FULL, a.speed)
+    let g_gallop = smooth(GALLOP_FROM, GALLOP_FULL, a.speed)
+
+    // Air: stretch at takeoff, tuck at the top, reach before the landing.
+    let vy: f32 = if m.pose == POSE_TAKEOFF { 6.0 } else if m.pose == POSE_FALL { -6.0 } else if m.pose != 0 { 0.0 } else { m.vel.y }
+    let stretch = smooth(1.5, 5.0, vy) * a.air
+    let reach = smooth(-0.5, -4.5, vy) * a.air
+    let tuck = clamp01(a.air - stretch - reach)
+    let flip: f32 = if m.pose == POSE_FLIP { 0.5 } else { m.flip }
+    let curl = if flip > 0.0 { std.f32.sin((1.0 - flip) * std.f32.PI) } else { 0.0 }
+
+    // Trunk.
+    let cycle = a.phase * std.f32.TAU
+    let grounded_gait = a.moving * (1.0 - a.air) * (1.0 - a.crouch * 0.6)
+    let walk_bob = std.f32.sin(cycle * 2.0) * 0.011
+    let trot_bob = (fabs(std.f32.sin(cycle)) - 0.5) * 0.045
+    let gallop_bob = std.f32.sin(cycle + 0.6) * 0.075
+    let bob = mixf(mixf(walk_bob, trot_bob, g_trot), gallop_bob, g_gallop) * grounded_gait * energy
+    let flex = std.f32.sin(cycle + 2.4) * 0.17 * g_gallop * grounded_gait + curl * 0.45 + stretch * -0.16 + tuck * 0.14
+    let rock = std.f32.sin(cycle + 1.2) * 0.085 * g_gallop * grounded_gait
+    let breath = std.f32.sin(time * (2.0 + a.tired * 1.4)) * BREATH
+    let drop = a.crouch * 0.30 + a.slide * 0.06 + a.squash
+    let air_pitch = std.f32.clamp(0.0 - vy * 0.040, -0.22, 0.22) * a.air
+    let forward_push = m.accel.x * std.f32.sin(m.yaw) + m.accel.z * std.f32.cos(m.yaw)
+    let surge = std.f32.clamp(forward_push * 0.0035, -0.10, 0.10) * (1.0 - a.air)
+    // In the air the body lies along its path: nose up on the way up, level at the top.
+    let trunk_pitch = rock + air_pitch + (stretch * -0.16 + reach * 0.10) - surge - a.skid * 0.17 + a.slide * 0.05
+    let root = after(shift_by(v3(0.0, bob - drop, 0.0)), around(turn_x(trunk_pitch), v3(0.0, 0.72, -0.05)))
+    // Sitting: the chest stays over the front paws and the hips go down.
+    let sit_turn = around(turn_x(-0.60 * a.sit), v3(0.0, 0.69, 0.36))
+    let trunk = after(root, sit_turn)
+    let pelvis = after(trunk, around(turn_x(0.0 - flex), v3(0.0, 0.80, -0.02)))
+    let chest = after(trunk, after(around(turn_x(flex), v3(0.0, 0.80, -0.02)), around(Move { x: v3(1.0 + breath, 0.0, 0.0), y: v3(0.0, 1.0 + breath * 0.5, 0.0), ..still() }, v3(0.0, 0.73, 0.10))))
+
+    // Ground under the body: pitch and roll follow it.
+    let side_x = std.f32.cos(m.yaw)
+    let side_z = 0.0 - std.f32.sin(m.yaw)
+    let fore_x = std.f32.sin(m.yaw)
+    let fore_z = std.f32.cos(m.yaw)
+    for leg in 0..4u32 {
+        let lx: f32 = if leg % 2 == 0 { 0.15 } else { -0.15 }
+        let lz: f32 = if leg < 2 { 0.45 } else { -0.45 }
+        let x = m.pos.x + side_x * lx + fore_x * lz
+        let z = m.pos.z + side_z * lx + fore_z * lz
+        let (under, height) = floor_under(w, x, z, 0.03, m.pos.y + 0.34)
+        let off: f32 = if under > 0 && m.grounded && m.pos.y - height < 0.34 { height - m.pos.y } else { 0.0 }
+        a.ground[leg.to_u64()] = ease(a.ground[leg.to_u64()], off, 14.0, dt)
+    }
+    let front_high = (a.ground[0] + a.ground[1]) * 0.5
+    let rear_high = (a.ground[2] + a.ground[3]) * 0.5
+    a.pitch = ease(a.pitch, 0.0 - std.f32.atan2(front_high - rear_high, 0.9) * 0.8, 10.0, dt)
+    let banking = std.f32.clamp(m.turn * speed * 0.011, -0.20, 0.20) * energy
+    a.lean = ease(a.lean, if m.grounded { banking } else { 0.0 }, 8.0, dt)
+    a.roll = ease(a.roll, std.f32.atan2((a.ground[0] + a.ground[2] - a.ground[1] - a.ground[3]) * 0.5, 0.3) * 0.4, 10.0, dt)
+
+    // The model: place, heading, slope, squash and the spin of the second jump.
+    let wide = 1.0 + a.squash * 0.35 - stretch * 0.02
+    let tall = 1.0 - a.squash * 0.55 + stretch * STRETCH
+    let size = Move { x: v3(wide, 0.0, 0.0), y: v3(0.0, tall, 0.0), z: v3(0.0, 0.0, 1.0 + a.squash * 0.2 + stretch * STRETCH), ..still() }
+    let spin = if flip > 0.0 && !m.reduced { around(turn_x((1.0 - flip) * std.f32.TAU), v3(0.0, 0.66, -0.07)) } else { still() }
+    let ground_roll = after(turn_x(a.pitch), turn_z(a.roll - a.lean))
+    let model = after(shift_by(m.pos), after(turn_y(m.yaw), after(around(ground_roll, BODY_ORIGIN), after(spin, after(size, shift_by(BODY_ORIGIN.scale(-1.0)))))))
+
+    // Legs.
+    let steps = Steps {}
+    for leg in 0..4u32 {
+        let front = leg < 2
+        let side: f32 = if leg % 2 == 0 { 1.0 } else { -1.0 }
+        let home = if front { v3(F3.x * side, F3.y, F3.z) } else { v3(R3.x * side, R3.y, R3.z) }
+        let step = stride_at(frac(a.phase + leg_offset(leg, g_trot, g_gallop)), stride, duty, rise)
+        let gait = a.moving * (1.0 - a.air) * (1.0 - a.skid)
+        let lift_scale = 1.0 - a.crouch * 0.55
+        let foot = v3(home.x, home.y + step.y * gait * lift_scale + a.ground[leg.to_u64()], home.z + step.z * gait * (1.0 - a.crouch * 0.25))
+        let cannon = step.fold * gait * (if front { 1.25 } else { -0.45 })
+        let paw = step.fold * gait * (if front { 0.9 } else { 0.35 })
+
+        // Airborne poses, then the landing reach.
+        // Takeoff: fore legs thrust forward, hind legs trail. Top: all tucked. Fall: fore legs reach.
+        let air_y = if front { stretch * 0.36 + tuck * 0.40 + reach * 0.13 } else { stretch * 0.13 + tuck * 0.36 + reach * 0.28 }
+        let air_z = if front { stretch * 0.36 + tuck * -0.02 + reach * 0.36 } else { stretch * -0.46 + tuck * 0.20 + reach * -0.12 }
+        foot.y += air_y + curl * 0.22
+        foot.z += air_z + (if front { curl * -0.20 } else { curl * 0.30 })
+        cannon += (if front { tuck * 1.8 + stretch * -0.75 + reach * -0.45 } else { tuck * -0.85 + stretch * 1.05 + reach * -0.30 }) + curl * (if front { 1.6 } else { -1.0 })
+        paw += (if front { tuck * 1.2 + reach * -0.3 } else { stretch * 1.0 })
+
+        // Skid and slide: the fore legs brace ahead.
+        foot.z += (if front { a.skid * 0.24 + a.slide * 0.30 } else { a.skid * 0.08 + a.slide * 0.14 })
+        cannon += if front { -0.35 * a.skid - 0.9 * a.slide } else { -0.5 * a.slide }
+
+        // Sitting: hind paws come under the hips with the hocks on the ground.
+        if !front {
+            foot.z = mixf(foot.z, home.z + 0.30, a.sit)
+            foot.x = mixf(foot.x, home.x * 1.25, a.sit)
+            cannon = mixf(cannon, -1.22, a.sit)
+        } else {
+            foot.z = mixf(foot.z, home.z + 0.02, a.sit)
+        }
+        solve_leg(front, side, if front { chest } else { pelvis }, foot, cannon, paw, leg, model, mut u)
+
+        let down = step.down && gait > 0.5
+        if down && a.stance[leg.to_u64()] == 0 && speed > 0.4 {
+            steps.at[steps.count.to_u64()] = model.point(v3(foot.x, 0.0, foot.z))
+            steps.count += 1
+        }
+        a.stance[leg.to_u64()] = if step.down { 1 } else { 0 }
+    }
+
+    // Head: toward the travel or toward something near; low when crouched, level when sitting.
+    let want_yaw = std.f32.clamp(m.turn * 0.09, -0.35, 0.35)
+    let want_pitch: f32 = 0.0
+    if m.look_weight > 0.0 {
+        let d = m.look.sub(m.pos.add(v3(fore_x * 0.6, 1.2, fore_z * 0.6)))
+        let off = std.f32.atan2(d.x * side_x + d.z * side_z, d.x * fore_x + d.z * fore_z)
+        let reach_of = smooth(2.3, 1.5, fabs(off)) * m.look_weight
+        want_yaw = mixf(want_yaw, std.f32.clamp(off, -0.75, 0.75), reach_of)
+        // Only a small dip toward things on the ground: a lowered head reads as a glare.
+        want_pitch = mixf(want_pitch, std.f32.clamp(std.f32.atan2(d.y, fmax(std.f32.hypot(d.x, d.z), 0.3)) * 0.5, -0.07, 0.40), reach_of)
+    } else if resting {
+        want_yaw = std.f32.sin(time * 0.37) * 0.22 + std.f32.sin(time * 0.151 + 2.0) * 0.28
+        want_pitch = std.f32.sin(time * 0.23) * 0.06
+    }
+    let bark = std.f32.sin(clamp01(a.bark / 0.32) * std.f32.PI)
+    a.head_yaw = ease(a.head_yaw, want_yaw * energy, 5.0, dt)
+    a.head_pitch = ease(a.head_pitch, want_pitch * energy + bark * 0.22, 9.0, dt)
+    let low = a.crouch * 0.50 + a.slide * 0.1 + g_gallop * 0.20 * grounded_gait
+    let nod = a.head_pitch + 0.085 - low + a.sit * -0.60 + std.f32.sin(cycle * 2.0) * 0.025 * grounded_gait
+    let turn = a.head_yaw
+    let tilt = smooth(0.0, 0.3, a.excite) * smooth(1.0, 0.55, a.excite) * (if m.celebrate { 0.0 } else { 1.0 })
+    let neck = after(chest, around(after(turn_y(turn * 0.45), turn_x(0.0 - nod * 0.5 + low * 0.45 + curl * 0.45)), v3(0.0, 0.92, 0.34)))
+    let head = after(neck, around(after(turn_y(turn * 0.55), after(turn_x(0.0 - nod * 0.5 - low * 0.5), turn_z(tilt * 0.30))), v3(0.0, 1.165, 0.535)))
+
+    // A relaxed pant while happy, a harder one after a sprint.
+    let cycle_time = time - std.f32.floor(time / PANT_PERIOD) * PANT_PERIOD
+    let now_happy: f32 = if m.celebrate || a.excite > 0.15 || (a.idle > 2.5 && cycle_time > 4.0 && cycle_time < 16.0) { 1.0 } else { 0.0 }
+    a.happy = ease(a.happy, now_happy, 4.0, dt)
+    a.pant = ease(a.pant, if a.tired > 0.9 && speed < 3.0 { 1.0 } else { 0.0 }, 3.0, dt)
+    let quick = std.f32.sin(time * 19.0)
+    let mouth = fmax(a.pant * (0.245 + quick * 0.022), a.happy * (0.135 + quick * 0.010)) + bark * 0.26
+    put_bone(mut u, 0, after(model, pelvis))
+    put_bone(mut u, 1, after(model, trunk))
+    put_bone(mut u, 2, after(model, chest))
+    put_bone(mut u, 3, after(model, neck))
+    put_bone(mut u, 4, after(model, head))
+    put_bone(mut u, 5, after(model, after(head, around(turn_x(mouth), grown(v3(0.0, 1.158, 0.625))))))
+
+    // Ears, tail and tag have inertia.
+    let wind = smooth(2.5, 7.0, a.speed)
+    spring(mut a.ear, mut a.ear_speed, 0.0 - wind * 0.45 - a.crouch * 0.35 + surge * 2.0 + vy * 0.035 * a.air, 110.0, 9.0, dt)
+    for e in 0..2u32 {
+        let ear_side: f32 = if e == 0 { 1.0 } else { -1.0 }
+        let flick = now_and_then(time + e.to_f32() * 1.7, 3.4, 0.34, 13 + e) * energy
+        let swivel = around(after(turn_y(ear_side * flick * -0.42), turn_x(std.f32.clamp(a.ear, -0.6, 0.35) * energy - flick * 0.20)), grown(v3(EAR_BASE.x * ear_side, EAR_BASE.y, EAR_BASE.z)))
+        put_bone(mut u, 6 + e.to_u64(), after(model, after(head, swivel)))
+        let raise = 0.0022 + a.excite * 0.005 + a.happy * 0.002
+        put_bone(mut u, 28 + e.to_u64(), after(model, after(head, shift_by(v3(0.0, raise, 0.0)))))
+    }
+    let happy_wag = fmax(a.excite, if m.celebrate { 1.0 } else { 0.0 })
+    a.wag = a.wag + dt * (2.4 + 9.0 * happy_wag) * (1.0 - smooth(1.0, 4.0, a.speed) * 0.5)
+    spring(mut a.sway, mut a.sway_speed, std.f32.clamp(m.turn * -0.09, -0.5, 0.5), 60.0, 7.0, dt)
+    let stream = wind * 0.55 + a.air * std.f32.clamp(0.0 - vy * 0.09, -0.35, 0.55) + a.crouch * 0.1
+    spring(mut a.lift, mut a.lift_speed, stream + curl * 0.5, 70.0, 8.0, dt)
+    let amp = WAG * (1.0 + happy_wag * 1.8) * energy * (1.0 - g_gallop * 0.6)
+    let tail = pelvis
+    for i in 0..3u32 {
+        let swing = std.f32.sin(a.wag - i.to_f32() * 0.75) * amp + a.sway * (0.4 + i.to_f32() * 0.2) * energy
+        let up = (if i == 0 { a.lift * 0.85 + a.sit * -0.55 + happy_wag * 0.2 } else { a.lift * 0.30 + a.sit * -0.25 }) + std.f32.sin(cycle + i.to_f32()) * 0.07 * grounded_gait
+        tail = after(tail, around(after(turn_z(swing), after(turn_y(swing * 0.5), turn_x(up))), tail_point(i)))
+        put_bone(mut u, 8 + i.to_u64(), after(model, tail))
+    }
+    spring(mut a.tag, mut a.tag_speed, std.f32.clamp(surge * 4.0 + vy * 0.06 * a.air + bob * 4.0 - wind * 0.4, -0.7, 0.7), 80.0, 4.5, dt)
+    put_bone(mut u, 27, after(model, after(neck, around(turn_x(a.tag), v3(0.0, 0.99, 0.60)))))
+    steps
+}

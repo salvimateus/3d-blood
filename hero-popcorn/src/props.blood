@@ -1,0 +1,148 @@
+/// The popcorn cannon, the podium, the hose and one popped kernel.
+namespace popcorn
+
+pub const CHAMBER_T: f32 = 0.36
+pub const CHAMBER_UP: f32 = 0.33
+pub const CHAMBER_SIDE: f32 = -0.09
+pub const CHAMBER_RADIUS: f32 = 0.20
+pub const MUZZLE_T: f32 = 1.36
+
+pub fn chamber_center() -> V3 { cannon_at(CHAMBER_T, CHAMBER_SIDE, CHAMBER_UP) }
+
+/// Frame whose y axis is the cannon axis.
+fn barrel_frame(t: f32) -> Xf { frame_of(cannon_at(t, 0.0, 0.0), cannon_side(), cannon_axis(), cannon_side().cross(cannon_axis())) }
+
+fn rod(mut m: Mesh, a: V3, b: V3, radius: f32, look: Paint) { tube(mut m, [a, b], [radius, radius], v3(0.31, 0.89, 0.33), 12, 16, look) }
+
+fn kettle(mut m: Mesh) {
+    let metal = paint(brass(), M_METAL, B_KETTLE)
+    let dim = paint(brass().scale(0.72), M_METAL, B_KETTLE)
+    let iron = paint(steel(), M_METAL, B_KETTLE)
+    let x = barrel_frame(0.0)
+    lathe(mut m, x, [v3(0.0, 0.0, 0.0), v3(0.17, 0.005, 0.0), v3(0.215, 0.06, 0.0), v3(0.195, 0.13, 0.0), v3(0.28, 0.19, 0.0), v3(0.335, 0.32, 0.0),
+        v3(0.335, 0.50, 0.0), v3(0.28, 0.63, 0.0), v3(0.19, 0.69, 0.0), v3(0.0, 0.70, 0.0)], 56, 48, metal)
+    torus(mut m, barrel_frame(0.20), 0.285, 0.033, 48, dim)
+    torus(mut m, barrel_frame(0.625), 0.275, 0.035, 48, dim)
+    torus(mut m, barrel_frame(0.13), 0.20, 0.028, 40, iron)
+
+    // Striped barrel, wide mouth and its dark inside.
+    lathe(mut m, x, [v3(0.19, 0.66, 0.0), v3(0.20, 0.82, 0.0), v3(0.205, 1.02, 0.0), v3(0.235, 1.14, 0.0), v3(0.31, 1.25, 0.0), v3(0.33, 1.29, 0.0)],
+        56, 32, paint(red(), M_STRIPES, B_KETTLE))
+    torus(mut m, barrel_frame(1.30), 0.30, 0.052, 56, metal)
+    torus(mut m, barrel_frame(0.98), 0.21, 0.026, 40, metal)
+    lathe(mut m, x, [v3(0.29, 1.31, 0.0), v3(0.23, 1.28, 0.0), v3(0.17, 1.17, 0.0), v3(0.0, 1.15, 0.0)], 40, 16, paint(dark(), M_CLOTH, B_KETTLE))
+
+    // Collar and lid of the glass chamber, leaning to the front.
+    let c = chamber_center()
+    let up = cannon_up().add(cannon_side().scale(-0.16)).unit()
+    torus(mut m, aim(c.sub(up.scale(0.115)), up), 0.175, 0.045, 40, dim)
+    lathe(mut m, aim(c.add(up.scale(0.155)), up), [v3(0.135, 0.0, 0.0), v3(0.15, 0.03, 0.0), v3(0.09, 0.07, 0.0), v3(0.0, 0.08, 0.0)], 32, 16, metal)
+    ball(mut m, c.add(up.scale(0.26)), v3(0.04, 0.04, 0.04), 12, paint(red(), M_GLOSS, B_KETTLE))
+
+    // Hose inlet under the rear.
+    rod(mut m, cannon_at(0.22, 0.02, -0.24), cannon_at(0.20, 0.03, -0.37), 0.065, iron)
+}
+
+fn handles(mut m: Mesh) {
+    let grip_look = paint(sole(), M_LEATHER, B_CANNON)
+    let iron = paint(steel(), M_METAL, B_CANNON)
+    let rear = grip_rear()
+    rod(mut m, rear.center.add(rear.along.scale(-0.17)), rear.center.add(rear.along.scale(0.17)), HANDLE_RADIUS, grip_look)
+    for side in 0..2 {
+        let s: f32 = if side == 0 { 1.0 } else { -1.0 }
+        let end = rear.center.add(rear.along.scale(s * 0.17))
+        rod(mut m, end, cannon_at(0.05, 0.0, s * 0.13), 0.035, iron)
+        ball(mut m, end, v3(0.06, 0.06, 0.06), 12, paint(brass(), M_METAL, B_CANNON))
+    }
+    let front = grip_front()
+    let a = front.center.add(front.along.scale(-0.18))
+    let b = front.center.add(front.along.scale(0.18))
+    rod(mut m, a, b, HANDLE_RADIUS, grip_look)
+    rod(mut m, a, cannon_at(0.63, 0.15, 0.03), 0.038, iron)
+    rod(mut m, b, cannon_at(0.98, 0.15, 0.03), 0.038, iron)
+    ball(mut m, a, v3(0.06, 0.06, 0.06), 12, paint(brass(), M_METAL, B_CANNON))
+    ball(mut m, b, v3(0.06, 0.06, 0.06), 12, paint(brass(), M_METAL, B_CANNON))
+}
+
+fn fittings(mut m: Mesh) {
+    let out = cannon_side().scale(-1.0)
+
+    // Cart wheel.
+    let hub = cannon_at(0.46, -0.385, -0.20)
+    let wheel = aim(hub, out)
+    let wood = paint(boot(), M_LEATHER, B_WHEEL)
+    torus(mut m, wheel, 0.175, 0.043, 40, paint(sole(), M_LEATHER, B_WHEEL))
+    torus(mut m, wheel, 0.142, 0.022, 40, paint(red(), M_GLOSS, B_WHEEL))
+    for i in 0..3 {
+        let turn = i.to_f32() / 6.0
+        let spoke = wheel.x.scale(cos_turn(turn) * 0.15).add(wheel.z.scale(sin_turn(turn) * 0.15))
+        rod(mut m, hub.sub(spoke), hub.add(spoke), 0.022, wood)
+    }
+    ball(mut m, hub.add(out.scale(0.02)), v3(0.055, 0.055, 0.055), 16, paint(brass(), M_METAL, B_WHEEL))
+    rod(mut m, hub, cannon_at(0.46, -0.24, -0.17), 0.045, paint(steel(), M_METAL, B_KETTLE))
+
+    // Crank.
+    let axle = cannon_at(0.27, -0.33, 0.08)
+    let tip = axle.add(out.scale(0.06)).add(cannon_up().scale(0.16))
+    rod(mut m, cannon_at(0.27, -0.22, 0.08), axle.add(out.scale(0.04)), 0.055, paint(steel(), M_METAL, B_KETTLE))
+    rod(mut m, axle.add(out.scale(0.05)), tip, 0.03, paint(steel(), M_METAL, B_CRANK))
+    rod(mut m, tip, tip.add(out.scale(0.11)), 0.045, paint(red(), M_GLOSS, B_CRANK))
+
+    // Pressure gauge.
+    let dial = cannon_at(0.63, -0.30, 0.15)
+    let face_out = out.add(cannon_up().scale(0.35)).unit()
+    let gauge = aim(dial, face_out)
+    lathe(mut m, gauge, [v3(0.0, -0.10, 0.0), v3(0.085, -0.09, 0.0), v3(0.115, -0.02, 0.0), v3(0.115, 0.02, 0.0), v3(0.09, 0.03, 0.0)], 32, 16,
+        paint(steel(), M_METAL, B_KETTLE))
+    lathe(mut m, gauge, [v3(0.095, 0.022, 0.0), v3(0.05, 0.03, 0.0), v3(0.0, 0.032, 0.0)], 32, 8, paint(white(), M_GLOSS, B_KETTLE))
+    torus(mut m, gauge.then(at(0.0, 0.025, 0.0)), 0.098, 0.018, 36, paint(brass(), M_METAL, B_KETTLE))
+    let center = dial.add(face_out.scale(0.045))
+    rod(mut m, center, center.add(cannon_up().scale(0.062)).add(cannon_axis().scale(-0.025)), 0.012, paint(red(), M_GLOSS, B_NEEDLE))
+    ball(mut m, center, v3(0.018, 0.018, 0.018), 8, paint(dark(), M_GLOSS, B_KETTLE))
+}
+
+fn podium(mut m: Mesh) {
+    let top = paint(podium_top(), M_PODIUM, B_STATIC)
+    let side = paint(podium_side(), M_PODIUM, B_STATIC)
+    lathe(mut m, identity(), [v3(1.31, 0.0, 0.0), v3(0.9, 0.0, 0.0), v3(0.45, 0.0, 0.0), v3(0.0, 0.0, 0.0)], 96, 6, top)
+    lathe(mut m, identity(), [v3(1.37, -0.06, 0.0), v3(1.36, -0.018, 0.0), v3(1.31, 0.0, 0.0)], 96, 6, top)
+    lathe(mut m, identity(), [v3(1.37, -0.24, 0.0), v3(1.37, -0.06, 0.0)], 96, 4, side)
+    torus(mut m, at(0.0, -0.06, 0.0), 1.372, 0.022, 96, paint(yellow(), M_GLOSS, B_STATIC))
+    torus(mut m, at(0.0, -0.24, 0.0), 1.385, 0.04, 96, paint(yellow(), M_GLOSS, B_STATIC))
+    torus(mut m, at(0.0, 0.0, 0.0), 1.05, 0.012, 96, paint(yellow(), M_GLOSS, B_STATIC))
+}
+
+pub fn build_cannon(mut m: Mesh) {
+    kettle(mut m)
+    handles(mut m)
+    fittings(mut m)
+}
+
+pub fn build_podium(mut m: Mesh) { podium(mut m) }
+
+/// The transparent shell, drawn after everything else.
+pub fn build_glass(mut m: Mesh) { ball(mut m, chamber_center(), v3(CHAMBER_RADIUS, CHAMBER_RADIUS, CHAMBER_RADIUS), 32, paint(white(), M_GLASS, B_KETTLE)) }
+
+/// One popped kernel of radius about 1: a cluster of puffs around a golden heart.
+pub fn build_kernel(mut m: Mesh) {
+    let puff = paint(kernel(), M_KERNEL, 0)
+    ball(mut m, v3(0.0, 0.0, 0.0), v3(0.62, 0.55, 0.6), 10, puff)
+    ball(mut m, v3(0.45, 0.22, 0.1), v3(0.48, 0.45, 0.45), 9, puff)
+    ball(mut m, v3(-0.42, 0.28, 0.08), v3(0.5, 0.42, 0.46), 9, puff)
+    ball(mut m, v3(0.02, 0.45, -0.3), v3(0.45, 0.46, 0.42), 9, puff)
+    ball(mut m, v3(-0.08, 0.1, 0.48), v3(0.42, 0.4, 0.4), 9, puff)
+    ball(mut m, v3(0.05, -0.38, 0.0), v3(0.3, 0.34, 0.3), 8, paint(gold(), M_KERNEL, 0))
+}
+
+pub const HOSE_SIDES: u64 = 14
+pub const HOSE_RINGS: u64 = 40
+
+/// The hose from the tank to the cannon, rebuilt for the pose of the frame.
+pub fn build_hose(mut m: Mesh, bones: [Xf], scale: f32) {
+    let chest = bones[B_TANK.to_u64()].then(rot_y(TWIST))
+    let cannon = bones[B_KETTLE.to_u64()]
+    let outlet = chest.point(v3(-0.12, 0.86, -0.62))
+    let path = [outlet, chest.point(v3(-0.32, 0.66, -0.62)), chest.point(v3(-0.64, 0.52, -0.30)),
+        cannon.point(cannon_at(0.04, 0.10, -0.44)), cannon.point(cannon_at(0.19, 0.04, -0.45)), cannon.point(cannon_at(0.20, 0.03, -0.34))]
+    tube(mut m, path, [0.055 * scale, 0.055 * scale], v3(0.21, 0.55, 0.81), HOSE_SIDES, HOSE_RINGS, paint(dark().scale(2.2), M_LEATHER, B_STATIC))
+}

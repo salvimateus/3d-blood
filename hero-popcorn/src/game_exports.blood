@@ -1,0 +1,168 @@
+/// What JavaScript calls for the playable scene.
+namespace popcorn
+
+pub const STATE_BYTES: u64 = 65536
+
+/// Sizes: state bytes, input, events, hud, instance floats, hero instance floats and the room of each mesh.
+@export("popcorn_game_sizes")
+pub fn popcorn_game_sizes(mut out: [u32]) {
+    if out.len() < 16 { return }
+    out[0] = STATE_BYTES.to_u32()
+    out[1] = INPUT_FLOATS.to_u32()
+    out[2] = EVENT_FLOATS.to_u32()
+    out[3] = HUD_WORDS.to_u32()
+    let room: u64 = 0
+    for i in 0..MESHES {
+        out[6 + i] = mesh_room(i.to_u32()).to_u32()
+        room += mesh_room(i.to_u32())
+    }
+    out[4] = (room * INSTANCE_WORDS).to_u32()
+    out[5] = MESHES.to_u32()
+}
+
+/// `counts` receives: indices, vertices, overflow.
+@export("popcorn_unit_mesh")
+pub fn popcorn_unit_mesh(mesh: u32, mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let m = Mesh.new()
+    build_unit(mut m, mesh)
+    let ok = copy_out(m, mut verts, mut indices)
+    counts[0] = m.indices.len().to_u32()
+    counts[1] = m.count().to_u32()
+    counts[2] = if ok { 0 } else { 1 }
+}
+
+fn set_row(mut u: [f32], row: u64, x: f32, y: f32, z: f32, w: f32) {
+    u[row * 4] = x
+    u[row * 4 + 1] = y
+    u[row * 4 + 2] = z
+    u[row * 4 + 3] = w
+}
+
+fn Game.view(mut g: Game, mut u: [f32], aspect: f32, reduced: bool) {
+    let fov = (if aspect < 1.0 { VIEW_FOV * 1.15 } else { VIEW_FOV }) + g.widen * SPRINT_FOV
+    let tan = std.f32.tan(fov * 0.5)
+    let fw = g.forward
+    let right = fw.cross(v3(0.0, 1.0, 0.0)).unit()
+    let up = right.cross(fw)
+    let eye = g.eye
+    let fy = 1.0 / tan
+    let fx = fy / aspect
+    let near: f32 = 0.2
+    let far: f32 = 220.0
+    let a = (far + near) / (far - near)
+    let b = -2.0 * far * near / (far - near)
+    set_row(mut u, 0, right.x * fx, up.x * fy, fw.x * a, fw.x)
+    set_row(mut u, 1, right.y * fx, up.y * fy, fw.y * a, fw.y)
+    set_row(mut u, 2, right.z * fx, up.z * fy, fw.z * a, fw.z)
+    set_row(mut u, 3, 0.0 - right.dot(eye) * fx, 0.0 - up.dot(eye) * fy, 0.0 - fw.dot(eye) * a + b, 0.0 - fw.dot(eye))
+
+    // The sun shadow covers the ground around the hero and ahead of him.
+    let back = v3(-0.45, 0.72, -0.5).unit()
+    let side = v3(0.0, 1.0, 0.0).cross(back).unit()
+    let top = back.cross(side)
+    let c = g.body.position().add(v3(std.f32.sin(g.yaw) * 5.0, 0.0, std.f32.cos(g.yaw) * 5.0))
+    let s: f32 = 1.0 / 14.0
+    let d: f32 = 1.0 / 30.0
+    set_row(mut u, 4, side.x * s, top.x * s, 0.0 - back.x * d, 0.0)
+    set_row(mut u, 5, side.y * s, top.y * s, 0.0 - back.y * d, 0.0)
+    set_row(mut u, 6, side.z * s, top.z * s, 0.0 - back.z * d, 0.0)
+    set_row(mut u, 7, 0.0 - side.dot(c) * s, 0.0 - top.dot(c) * s, back.dot(c) * d, 1.0)
+
+    set_row(mut u, 8, eye.x, eye.y, eye.z, g.clock)
+    let flash = if g.motion.since_shot < 0.3 { track(g.motion.since_shot, [0.0, 1.0, 0.05, 1.0, 0.2, 0.0]) * (0.55 + g.motion.shot_power * 0.45) } else { 0.0 }
+    set_row(mut u, 9, aspect, g.clock, flash, 1.0)
+
+    let world = solids(g.moving, 0.0)
+    let p = g.before.mix(g.body.position(), clamp01(g.accum / STEP))
+    let floor = floor_below(world.view_of(), p.x, p.y, p.z, BODY_RADIUS * 0.6)
+    let height = std.f32.max(p.y - floor, 0.0)
+    let size = if floor < -20.0 { 0.0 } else { 0.62 * (1.0 - std.f32.min(height, 8.0) * 0.055) }
+    set_row(mut u, 11, p.x, floor + 0.015, p.z, size)
+    let lines = if reduced { 0.0 } else { g.widen }
+    let fade = if g.fade <= 0.0 { 0.0 } else { 1.0 - std.f32.abs(g.fade - FALL_FADE_SECONDS) / FALL_FADE_SECONDS }
+    let hit = if reduced { 0.0 } else { g.freeze / HIT_STOP }
+    set_row(mut u, 12, lines, clamp01(fade * 1.3), hit, g.motion.charge)
+    set_row(mut u, 13, right.x * tan * aspect, right.y * tan * aspect, right.z * tan * aspect, 0.0)
+    set_row(mut u, 14, up.x * tan, up.y * tan, up.z * tan, 0.0)
+    set_row(mut u, 15, fw.x, fw.y, fw.z, 0.0)
+}
+
+/// Advances the game by one frame and writes everything that the frame draws.
+/// `hud`: 0 kernels, 1 tickets, 2 device, 3 paused, 4 menu item, 5 charge percent, 6 finished, 7 started,
+/// 8 hero popcorn instances, 9 checkpoint, 10..18 instance count of each mesh.
+@export("popcorn_play")
+pub fn popcorn_play(mut g: Game, input: [f32], mut uniforms: [f32], mut instances: [f32], mut hero: [f32], mut hose: [f32], mut events: [f32], mut hud: [u32]) {
+    let aspect = std.f32.max(input[1], 0.1)
+    let reduced = input[2] > 0.5
+    g.advance(input, mut events)
+    g.view(mut uniforms, aspect, reduced)
+
+    let at_point = g.before.mix(g.body.position(), clamp01(g.accum / STEP))
+    let bones = g.hero_bones(at_point, reduced)
+    for i in 0..BONES.to_u64() {
+        let m = bones[i]
+        set_row(mut uniforms, 19 + i * 3, m.x.x, m.y.x, m.z.x, m.o.x)
+        set_row(mut uniforms, 20 + i * 3, m.x.y, m.y.y, m.z.y, m.o.y)
+        set_row(mut uniforms, 21 + i * 3, m.x.z, m.y.z, m.z.z, m.o.z)
+    }
+    // The hose is already in the world, so its bone must not move it again.
+    let still = 19 + B_STATIC.to_u64() * 3
+    set_row(mut uniforms, still, 1.0, 0.0, 0.0, 0.0)
+    set_row(mut uniforms, still + 1, 0.0, 1.0, 0.0, 0.0)
+    set_row(mut uniforms, still + 2, 0.0, 0.0, 1.0, 0.0)
+    let muzzle = bones[B_KETTLE.to_u64()].point(cannon_at(MUZZLE_T + 0.08, 0.0, 0.0))
+    set_row(mut uniforms, 10, muzzle.x, muzzle.y, muzzle.z, 0.0)
+
+    let kernels = Kernels { count: 0 }
+    hat_popcorn(mut kernels, mut hero, bones.view_of())
+    chamber_popcorn(mut kernels, mut hero, bones.view_of(), g.clock, g.motion.charge)
+    // Model sizes become world sizes.
+    for i in 0..kernels.count {
+        hero[i * INSTANCE_FLOATS + 3] *= HERO_SCALE
+    }
+
+    let pipe = Mesh.new()
+    build_hose(mut pipe, bones.view_of(), HERO_SCALE)
+    for i in 0..std.num.min(pipe.verts.len(), hose.len()) {
+        hose[i] = pipe.verts[i]
+    }
+
+    let canvas = Canvas.new()
+    canvas.level(mut instances, g)
+    canvas.items(mut instances, g, reduced)
+
+    hud[0] = g.count_kernels()
+    hud[1] = (g.tickets & 1) + ((g.tickets >> 1) & 1) + ((g.tickets >> 2) & 1)
+    hud[2] = g.device
+    hud[3] = g.paused
+    hud[4] = g.menu
+    hud[5] = (g.motion.charge * 100.0).to_u32()
+    hud[6] = if g.finished >= 0.0 { 1 } else { 0 }
+    hud[7] = g.started
+    hud[8] = kernels.count.to_u32()
+    hud[9] = g.checkpoint
+    for i in 0..MESHES {
+        hud[10 + i] = canvas.counts[i].to_u32()
+    }
+}
+
+/// Position and view for scripted play: x, y, z, yaw, pitch, grounded, vertical speed, clock, targets down, crouched.
+@export("popcorn_probe")
+pub fn popcorn_probe(g: Game, mut out: [f32]) {
+    out[0] = g.body.x
+    out[1] = g.body.y
+    out[2] = g.body.z
+    out[3] = g.yaw
+    out[4] = g.pitch
+    out[5] = g.body.grounded.to_f32()
+    out[6] = g.body.vy
+    out[7] = g.moving.time
+    let down: f32 = 0.0
+    for i in 0..TARGET_COUNT.to_u64() {
+        if g.hits[i] > 0.0 { down += 1.0 }
+    }
+    out[8] = down
+    out[9] = g.body.crouched.to_f32()
+    out[10] = g.moving.bridge
+    out[11] = g.moving.balloon
+}

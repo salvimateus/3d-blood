@@ -1,0 +1,55 @@
+/// Unit meshes of the fair, drawn many times with instances.
+namespace popcorn
+
+pub const M_BOX: u32 = 0
+pub const M_CYL: u32 = 1
+pub const M_CONE: u32 = 2
+pub const M_BALL: u32 = 3
+pub const M_RING: u32 = 4
+pub const M_PAIL: u32 = 5
+pub const M_DUCK: u32 = 6
+pub const M_FLASK: u32 = 7
+pub const M_PUFF: u32 = 8
+pub const MESHES: u64 = 9
+pub const M_GROUND: f32 = 12.0
+
+/// How many instances of each mesh a frame may hold.
+pub fn mesh_room(mesh: u32) -> u64 {
+    let room: [u64; 9] = [700, 500, 400, 800, 160, 16, 32, 32, 1500]
+    room[mesh.to_u64()]
+}
+
+pub fn build_unit(mut m: Mesh, mesh: u32) {
+    let body = paint(v3(1.0, 1.0, 1.0), M_CLOTH, 0)
+    let zero = v3(0.0, 0.0, 0.0)
+    if mesh == M_BOX {
+        blob(mut m, identity(), v3(0.5, 0.5, 0.5), 0.12, 0.12, 28, body)
+    } else if mesh == M_CYL {
+        lathe(mut m, identity(), [v3(0.0, -0.5, 0.0), v3(0.46, -0.5, 0.0), v3(0.5, -0.46, 0.0), v3(0.5, -0.44, 0.0), v3(0.5, 0.44, 0.0),
+            v3(0.5, 0.46, 0.0), v3(0.46, 0.5, 0.0), v3(0.0, 0.5, 0.0)], 32, 28, body)
+    } else if mesh == M_CONE {
+        lathe(mut m, identity(), [v3(0.0, 0.0, 0.0), v3(0.5, 0.0, 0.0), v3(0.5, 0.04, 0.0), v3(0.26, 0.5, 0.0), v3(0.03, 0.97, 0.0), v3(0.0, 1.0, 0.0)], 32, 20, body)
+    } else if mesh == M_BALL {
+        ball(mut m, zero, v3(0.5, 0.5, 0.5), 16, body)
+    } else if mesh == M_RING {
+        torus(mut m, identity(), 0.5, 0.07, 40, body)
+    } else if mesh == M_PAIL {
+        lathe(mut m, identity(), [v3(0.0, 0.0, 0.0), v3(0.39, 0.0, 0.0), v3(0.4, 0.02, 0.0), v3(0.5, 0.96, 0.0), v3(0.54, 0.98, 0.0),
+            v3(0.54, 1.02, 0.0), v3(0.48, 1.02, 0.0), v3(0.0, 0.98, 0.0)], 40, 28, body)
+    } else if mesh == M_DUCK {
+        // A cardboard duck that faces +x.
+        ball(mut m, v3(-0.05, 0.0, 0.0), v3(0.5, 0.32, 0.12), 18, body)
+        ball(mut m, v3(0.27, 0.36, 0.0), v3(0.24, 0.24, 0.11), 16, body)
+        tube(mut m, [v3(-0.4, 0.05, 0.0), v3(-0.56, 0.22, 0.0)], [0.14, 0.03], v3(0.0, 0.0, 1.0), 10, 12, body)
+        ball(mut m, v3(0.54, 0.32, 0.0), v3(0.16, 0.07, 0.09), 12, paint(v3(1.0, 0.45, 0.15), M_CLOTH, 0))
+        ball(mut m, v3(-0.08, 0.04, 0.11), v3(0.27, 0.16, 0.05), 12, paint(v3(1.0, 0.82, 0.6), M_CLOTH, 0))
+        for side in [-1.0f32, 1.0] {
+            ball(mut m, v3(0.34, 0.43, side * 0.1), v3(0.05, 0.06, 0.03), 8, paint(v3(0.06, 0.05, 0.08), M_GLOSS, 0))
+        }
+    } else if mesh == M_FLASK {
+        lathe(mut m, identity(), [v3(0.0, 0.0, 0.0), v3(0.26, 0.0, 0.0), v3(0.3, 0.05, 0.0), v3(0.3, 0.55, 0.0), v3(0.2, 0.68, 0.0),
+            v3(0.11, 0.78, 0.0), v3(0.11, 0.95, 0.0), v3(0.15, 0.97, 0.0), v3(0.14, 1.02, 0.0), v3(0.0, 1.02, 0.0)], 24, 30, body)
+    } else {
+        build_kernel(mut m)
+    }
+}

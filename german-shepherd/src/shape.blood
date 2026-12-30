@@ -1,0 +1,345 @@
+/// The dog as distance fields. +z is forward, +y is up, +x is its left, the ground is y = 0.
+namespace dog
+
+pub const G_BODY: u32 = 0
+pub const G_HEAD: u32 = 1
+pub const G_PAWS: u32 = 2
+pub const G_JAW: u32 = 3
+pub const G_TAIL: u32 = 4
+pub const G_EARS: u32 = 5
+pub const G_NOSE: u32 = 6
+
+// Joints of the legs of the positive side, from the shoulder or hip down to the paw.
+pub const F0: V3 = V3 { x: 0.150, y: 0.690, z: 0.385 }
+pub const F1: V3 = V3 { x: 0.150, y: 0.545, z: 0.268 }
+pub const F2: V3 = V3 { x: 0.152, y: 0.200, z: 0.298 }
+pub const F3: V3 = V3 { x: 0.154, y: 0.062, z: 0.362 }
+pub const R0: V3 = V3 { x: 0.100, y: 0.765, z: -0.395 }
+pub const R1: V3 = V3 { x: 0.142, y: 0.475, z: -0.255 }
+pub const R2: V3 = V3 { x: 0.130, y: 0.250, z: -0.582 }
+pub const R3: V3 = V3 { x: 0.132, y: 0.062, z: -0.535 }
+
+pub const PAW_FRONT: V3 = V3 { x: 0.154, y: 0.040, z: 0.384 }
+pub const PAW_REAR: V3 = V3 { x: 0.132, y: 0.040, z: -0.515 }
+pub const BROW_AT: V3 = V3 { x: 0.040, y: 1.292, z: 0.698 }
+
+/// The head is modelled a little small and then grown around the top of the neck.
+pub const HEAD_GROWTH: f32 = 0.11
+pub const HEAD_HEART: V3 = V3 { x: 0.0, y: 1.160, z: 0.550 }
+
+pub fn grown(p: V3) -> V3 { p.add(p.sub(HEAD_HEART).scale(HEAD_GROWTH * smooth(-0.075, 0.085, neck_cut(p)))) }
+
+pub const EAR_BASE: V3 = V3 { x: 0.064, y: 1.298, z: 0.566 }
+
+pub const NECK_LOW: V3 = V3 { x: 0.0, y: 0.83, z: 0.29 }
+pub const NECK_HIGH: V3 = V3 { x: 0.0, y: 1.18, z: 0.565 }
+
+/// Parts that the fields share and that are found once.
+@derive(Copy)
+pub struct Shape {
+    eye: V3
+    gaze: V3
+    right: V3
+    up: V3
+}
+
+/// A point of the positive side in the frame of the eye: across (outward), up from the slanted axis, out.
+pub fn eye_local(s: Shape, q: V3) -> V3 {
+    let r = q.sub(s.eye)
+    let u = r.dot(s.right)
+    v3(u, r.dot(s.up) - EYE_SLANT * u, r.dot(s.gaze))
+}
+
+/// Distance in the plane of the face to the opening between the lids.
+pub fn eye_opening(at: V3) -> f32 {
+    let k = clamp01(1.0 - (at.x / EYE_WIDE) * (at.x / EYE_WIDE))
+    let tall = EYE_TALL * std.f32.pow(k, 0.72)
+    let across = fabs(at.x) - EYE_WIDE
+    // The upper lid rises toward the inner corner: a soft, calm look, with no slant to the nose.
+    let over = tall * (0.80 - 0.08 * clamp01(at.x / EYE_WIDE + 0.2) + 0.30 * clamp01(0.0 - at.x / EYE_WIDE))
+    let almond = fmax(fmax(at.y - over, 0.0 - at.y - tall * 0.80), across)
+    // The small corner of the tear duct.
+    let duct = v3(fmax(fabs(at.x + EYE_WIDE) - 0.0030, 0.0), at.y + 0.0018, 0.0).length() - 0.0022
+    fmin(almond, duct)
+}
+
+pub fn paw_center(front: bool, side: f32) -> V3 {
+    let c = if front { PAW_FRONT } else { PAW_REAR }
+    v3(c.x * side, c.y, c.z)
+}
+
+pub fn tail_point(i: u32) -> V3 {
+    if i == 0 { v3(0.0, 0.805, -0.485) } else if i == 1 { v3(0.0, 0.735, -0.640) } else if i == 2 { v3(0.0, 0.560, -0.735) } else if i == 3 { v3(0.0, 0.385, -0.765) } else { v3(0.0, 0.235, -0.730) }
+}
+
+fn tail_radius(i: u32) -> f32 {
+    if i == 0 { 0.066 } else if i == 1 { 0.060 } else if i == 2 { 0.055 } else if i == 3 { 0.043 } else { 0.016 }
+}
+
+/// Distance to the tail and the position along it, 0 at the root and 1 at the tip.
+pub fn tail_at(p: V3) -> (f32, f32) {
+    let best: f32 = 10.0
+    let along: f32 = 0.0
+    for i in 0..4u32 {
+        let a = tail_point(i)
+        let b = tail_point(i + 1)
+        let ab = b.sub(a)
+        let t = clamp01(p.sub(a).dot(ab) / ab.dot(ab))
+        let d = p.sub(a.add(ab.scale(t))).length() - mixf(tail_radius(i), tail_radius(i + 1), t)
+        if d < best {
+            best = d
+            along = (i.to_f32() + t) / 4.0
+        }
+    }
+    (best, along)
+}
+
+/// Frame of one ear: up its axis, across it and the way it faces.
+@derive(Copy)
+pub struct Ear {
+    base: V3
+    up: V3
+    face: V3
+    across: V3
+}
+
+pub fn ear_frame(side: f32) -> Ear {
+    let up = v3(EAR_LEAN * side, 1.0, 0.04).unit()
+    let facing = v3(0.45 * side, -0.02, 1.0)
+    let face = facing.sub(up.scale(facing.dot(up))).unit()
+    Ear { base: v3(EAR_BASE.x * side, EAR_BASE.y, EAR_BASE.z), up, face, across: up.cross(face) }
+}
+
+pub fn ear_half_width(t: f32) -> f32 {
+    // The root narrows to nothing inside the skull, so that the leaf flows out of it.
+    EAR_HALF * std.f32.pow(fmax(1.0 - t, 0.0), 0.74) * smooth(-0.38, 0.20, t) + 0.0040
+}
+
+/// Height along the ear (0 to 1), offset across it and through it, in the frame of the cup.
+pub fn ear_coords(e: Ear, p: V3) -> V3 {
+    let q = p.sub(e.base)
+    let t = q.dot(e.up) / EAR_LENGTH
+    let a = q.dot(e.across)
+    let k = a / ear_half_width(clamp01(t))
+    // The leaf is cupped: its edges come forward.
+    let b = q.dot(e.face) - 0.040 * (fmin(k * k, 1.4) - 0.35) * (1.0 - clamp01(t))
+    v3(a, t, b)
+}
+
+fn sd_ear(e: Ear, p: V3) -> f32 {
+    let c = ear_coords(e, p)
+    let t = c.y
+    let flat = fmax(fabs(c.x) - ear_half_width(clamp01(t)), fmax((t - 1.0) * EAR_LENGTH, (-0.10 - t) * EAR_LENGTH))
+    let thick = fabs(c.z) - mixf(0.0085, 0.0028, clamp01(t))
+    let outside = v3(fmax(flat, 0.0), fmax(thick, 0.0), 0.0).length()
+    (fmin(fmax(flat, thick), 0.0) + outside) * 0.85 - 0.003
+}
+
+/// One front leg, seen with x mirrored to the positive side.
+fn front_leg(q: V3) -> f32 {
+    let d = sd_flat(q, v3(0.100, 0.885, 0.245), F0, 0.072, 0.070, 1.40)
+    d = smin(d, sd_flat(q, F0, F1, 0.070, 0.058, 1.20), 0.04)
+    // Point of the elbow.
+    d = smin(d, sd_sphere(q, v3(0.146, 0.548, 0.250), 0.056), 0.030)
+    let leg = sd_flat(q, v3(0.150, 0.520, 0.292), v3(0.151, 0.350, 0.300), 0.072, 0.052, 1.10)
+    leg = smin(leg, sd_cone(q, v3(0.151, 0.350, 0.298), F2, 0.050, 0.038), 0.025)
+    // Wrist, with the small pad behind it.
+    leg = smin(leg, sd_sphere(q, v3(0.152, 0.196, 0.296), 0.043), 0.016)
+    leg = smin(leg, sd_sphere(q, v3(0.152, 0.182, 0.272), 0.020), 0.014)
+    leg = smin(leg, sd_cone(q, F2, F3, 0.038, 0.043), 0.014)
+    smin(d, leg, 0.03)
+}
+
+/// One rear leg: thigh forward to the stifle, shank back to the hock, then the long foot down.
+fn rear_leg(q: V3) -> f32 {
+    let d = sd_flat(q, R0, R1, 0.138, 0.070, 1.62)
+    d = smin(d, sd_flat(q, v3(0.085, 0.685, -0.475), v3(0.126, 0.405, -0.418), 0.092, 0.054, 1.50), 0.06)
+    // The body of the thigh, between its two edges.
+    d = smin(d, sd_ellipsoid(q, v3(0.102, 0.605, -0.378), v3(0.082, 0.150, 0.125)), 0.06)
+    let shank = sd_flat(q, R1, R2, 0.072, 0.036, 1.38)
+    // The tendon stands clear behind the shank and ends in the point of the hock.
+    shank = smin(shank, sd_flat(q, v3(0.120, 0.430, -0.428), v3(0.128, 0.268, -0.606), 0.040, 0.019, 1.45), 0.028)
+    d = smin(d, shank, 0.035)
+    let low = sd_cone(q, R2, R3, 0.040, 0.040)
+    low = smin(low, sd_sphere(q, v3(0.128, 0.256, -0.598), 0.025), 0.016)
+    smin(d, low, 0.015)
+}
+
+/// A compact arched paw: four short toes that touch each other.
+fn sd_paw(q: V3, c: V3) -> f32 {
+    let r = q.sub(c)
+    if r.length() > 0.20 { return r.length() - 0.13 }
+    let d = sd_ellipsoid(r, v3(0.0, 0.006, -0.008), v3(0.056, 0.044, 0.056))
+    let toes: f32 = 10.0
+    for i in 0..4u32 {
+        let x = (i.to_f32() - 1.5) * 0.0250
+        let reach: f32 = if i == 1 || i == 2 { 0.048 } else { 0.034 }
+        let toe = sd_cone(r, v3(x * 0.7, 0.010, 0.008), v3(x * 1.08, -0.016, reach), 0.0215, 0.0180)
+        toes = smin(toes, toe, 0.004)
+    }
+    fmax(smin(d, toes, 0.010), -0.004 - q.y)
+}
+
+/// Height of the mouth line; it lifts at the corner.
+pub fn lip_height(z: f32) -> f32 { 1.139 + 0.018 * smooth(0.750, 0.680, z) - 0.002 * smooth(0.76, 0.85, z) }
+
+/// One cross-section of the head: its depth along z, its top and bottom, its half width near
+/// each of them and the radius of its corners.
+@derive(Copy)
+struct Section {
+    z: f32
+    top: f32
+    low: f32
+    over: f32
+    under: f32
+    round: f32
+}
+
+fn section(i: u64) -> Section {
+    if i == 0 { return Section { z: 0.480, top: 1.292, low: 1.165, over: 0.054, under: 0.052, round: 0.050 } }
+    if i == 1 { return Section { z: 0.540, top: 1.318, low: 1.130, over: SKULL_HALF * 0.95, under: 0.062, round: 0.078 } }
+    if i == 2 { return Section { z: 0.600, top: 1.324, low: 1.110, over: SKULL_HALF, under: 0.054, round: 0.080 } }
+    if i == 3 { return Section { z: 0.660, top: 1.308, low: 1.108, over: SKULL_HALF * 0.86, under: 0.051, round: 0.062 } }
+    if i == 4 { return Section { z: 0.696, top: 1.268, low: 1.116, over: SKULL_HALF * 0.70, under: 0.053, round: 0.034 } }
+    if i == 5 { return Section { z: 0.734, top: 1.228, low: 1.128, over: MUZZLE_HALF_BASE * 0.84, under: MUZZLE_HALF_BASE * 1.15, round: 0.022 } }
+    if i == 6 { return Section { z: 0.800, top: 1.222, low: 1.128, over: MUZZLE_HALF_TIP * 0.98, under: MUZZLE_HALF_BASE, round: 0.022 } }
+    Section { z: 0.882, top: 1.210, low: 1.128, over: MUZZLE_HALF_TIP * 0.85, under: MUZZLE_HALF_TIP * 1.14, round: 0.022 }
+}
+
+/// The long lean wedge of skull and muzzle: the sections joined along z, so that every width is a number.
+fn sd_wedge(q: V3) -> f32 {
+    let z = std.f32.clamp(q.z, 0.480, 0.882)
+    let i: u64 = 0
+    while i < 6 && z > section(i + 1).z { i += 1 }
+    let a = section(i)
+    let b = section(i + 1)
+    let t = smooth(0.0, 1.0, (z - a.z) / (b.z - a.z)) * 0.35 + clamp01((z - a.z) / (b.z - a.z)) * 0.65
+    let top = mixf(a.top, b.top, t)
+    let low = mixf(a.low, b.low, t)
+    let round = mixf(a.round, b.round, t)
+    let h = clamp01((q.y - low) / (top - low))
+    let wide = mixf(mixf(a.under, b.under, t), mixf(a.over, b.over, t), smooth(0.15, 0.95, h))
+    let ax = q.x - (wide - round)
+    let ay = fabs(q.y - (top + low) * 0.5) - ((top - low) * 0.5 - round)
+    let flat = v3(fmax(ax, 0.0), fmax(ay, 0.0), 0.0).length() + fmin(fmax(ax, ay), 0.0) - round
+    let cap: f32 = 0.020
+    let bx = flat + cap
+    let bz = fmax(0.480 - q.z, q.z - 0.882) + cap
+    (v3(fmax(bx, 0.0), fmax(bz, 0.0), 0.0).length() + fmin(fmax(bx, bz), 0.0) - cap) * 0.75
+}
+
+/// Skull and upper muzzle without the eyes. `q` has x mirrored.
+fn head_solid(q: V3) -> f32 {
+    let d = sd_wedge(q)
+    // Cheekbone: from below the eye back to the ear, the widest line of the face.
+    d = smin(d, sd_cone(q, v3(0.050, 1.214, 0.672), v3(CHEEKBONE_HALF - 0.022, 1.226, 0.592), 0.018, 0.024), 0.022)
+    // Brow ridge, higher at its inner end: a lifted, open look.
+    d = smin(d, sd_cone(q, v3(0.028, 1.290, 0.680), v3(0.062, 1.270, 0.666), 0.0090, 0.0090), 0.022)
+    // Whisker pads.
+    d = smin(d, sd_ellipsoid(q, v3(0.0200, 1.164, 0.848), v3(0.0210, 0.0220, 0.036)), 0.010)
+    // The upper lips hang over the lower jaw at the sides.
+    let lips = lip_height(q.z) - 0.012 * smooth(0.012, 0.034, q.x) * smooth(0.876, 0.820, q.z) * smooth(0.705, 0.750, q.z)
+    d = fmax(d, fmin(lips - q.y, (q.z - 0.705) * 1.5))
+    // The groove under the nose.
+    let philtrum = sd_cone(q, v3(0.0, 1.180, 0.885), v3(0.0, 1.142, 0.880), 0.0012, 0.0014)
+    d = fmax(d, 0.0 - philtrum)
+    // Throat under the back of the jaw.
+    smin(d, sd_ellipsoid(q, v3(0.0, 1.158, 0.585), v3(0.050, 0.052, 0.090)), 0.035)
+}
+
+/// Cuts the almond between the lids, down to the eyeball.
+fn open_eyes(s: Shape, q: V3, d: f32) -> f32 {
+    let at = eye_local(s, q)
+    if fabs(at.x) > 0.05 || fabs(at.y) > 0.04 || at.z < -0.01 || at.z > 0.07 { return d }
+    let hole = fmax(eye_opening(at), 0.006 - at.z)
+    fmax(d, 0.0 - hole)
+}
+
+fn sd_neck(q: V3) -> f32 {
+    let neck = sd_flat(q, NECK_LOW, NECK_HIGH, 0.190, 0.090, 0.96)
+    smin(neck, sd_flat(q, v3(0.0, 0.93, 0.30), v3(0.0, 1.222, 0.515), 0.136, 0.076, 0.94), 0.04)
+}
+
+pub fn main_field(s: Shape, p: V3) -> f32 {
+    let q = v3(fabs(p.x), p.y, p.z)
+
+    // High on the head nothing of the trunk or the legs is near.
+    if p.y > 1.09 {
+        let high = open_eyes(s, q, head_solid(q))
+        return smin(high, sd_neck(q), 0.040)
+    }
+    let torso = sd_ellipsoid(q, v3(0.0, 0.735, 0.175), v3(0.212, 0.250, 0.312))
+    torso = smin(torso, sd_ellipsoid(q, v3(0.0, 0.705, 0.355), v3(0.176, 0.178, 0.142)), 0.06)
+    torso = smin(torso, sd_flat(q, v3(0.0, 0.885, 0.240), v3(0.0, 0.842, -0.020), 0.110, 0.090, 0.86), 0.07)
+    torso = smin(torso, sd_flat(q, v3(0.0, 0.775, 0.020), v3(0.0, 0.770, -0.340), 0.148, 0.134, 1.02), 0.07)
+    torso = smin(torso, sd_ellipsoid(q, v3(0.0, 0.752, -0.400), v3(0.150, 0.138, 0.170)), 0.06)
+
+    let legs = smin(front_leg(q), rear_leg(q), 0.03)
+    let d = smin(torso, legs, 0.045)
+
+    d = smin(d, sd_neck(q), 0.065)
+    if p.y > 0.98 { d = smin(d, head_solid(q), 0.040) }
+    if p.y < 0.22 {
+        let paws = fmin(sd_paw(q, PAW_FRONT), sd_paw(q, PAW_REAR))
+        d = smin(d, paws, 0.014)
+    }
+    d
+}
+
+/// The lower jaw is narrower than the upper lips, and its top hides inside them when closed.
+fn jaw_field(q: V3) -> f32 {
+    let d = sd_flat(q, v3(0.0, 1.142, 0.640), v3(0.0, 1.128, 0.846), 0.035, 0.0205, 0.84)
+    d = smin(d, sd_cone(q, v3(0.027, 1.145, 0.630), v3(0.020, 1.128, 0.770), 0.025, 0.019), 0.020)
+    // The chin.
+    d = smin(d, sd_ellipsoid(q, v3(0.0, 1.128, 0.826), v3(0.024, 0.017, 0.024)), 0.016)
+    fmax(d, q.y - lip_height(q.z) - 0.003)
+}
+
+fn nose_field(q: V3) -> f32 {
+    let d = sd_ellipsoid(q, v3(0.0, 1.188, 0.878), v3(0.0315, 0.0250, 0.0240))
+    // The wings of the nostrils.
+    d = smin(d, sd_ellipsoid(q, v3(0.0180, 1.180, 0.882), v3(0.0185, 0.0180, 0.0185)), 0.008)
+    // Comma-shaped nostrils: a hole and a slit that curls out and back.
+    let hole = sd_ellipsoid(q, v3(0.0160, 1.184, 0.903), v3(0.0070, 0.0080, 0.0115))
+    let slit = sd_cone(q, v3(0.0185, 1.180, 0.902), v3(0.0315, 1.174, 0.885), 0.0040, 0.0020)
+    let groove = sd_cone(q, v3(0.0, 1.188, 0.904), v3(0.0, 1.161, 0.897), 0.0012, 0.0020)
+    fmax(fmax(fmax(d, 0.0 - hole), 0.0 - slit), 0.0 - groove)
+}
+
+pub fn field(s: Shape, group: u32, p: V3) -> f32 {
+    if group == G_BODY || group == G_HEAD || group == G_PAWS { return main_field(s, p) }
+    if group == G_JAW { return jaw_field(v3(fabs(p.x), p.y, p.z)) }
+    if group == G_TAIL {
+        let (d, _) = tail_at(p)
+        return d
+    }
+    if group == G_EARS { return sd_ear(ear_frame(if p.x < 0.0 { -1.0 } else { 1.0 }), p) }
+    nose_field(v3(fabs(p.x), p.y, p.z))
+}
+
+/// Signed distance to the cut between the body mesh and the finer head mesh.
+pub fn neck_cut(p: V3) -> f32 { (p.y - 1.095) * 0.60 + (p.z - 0.535) * 0.80 }
+
+/// Which part of the shared surface each mesh keeps. The bands overlap to hide the joint.
+pub fn keeps(group: u32, p: V3) -> bool {
+    if group == G_BODY { return neck_cut(p) < 0.010 && p.y > 0.092 }
+    if group == G_HEAD { return neck_cut(p) > -0.010 }
+    if group == G_PAWS { return p.y < 0.104 }
+    true
+}
+
+pub fn gradient(s: Shape, group: u32, p: V3, e: f32) -> V3 {
+    v3(field(s, group, v3(p.x + e, p.y, p.z)) - field(s, group, v3(p.x - e, p.y, p.z)),
+        field(s, group, v3(p.x, p.y + e, p.z)) - field(s, group, v3(p.x, p.y - e, p.z)),
+        field(s, group, v3(p.x, p.y, p.z + e)) - field(s, group, v3(p.x, p.y, p.z - e))).unit()
+}
+
+/// Finds the eye of the positive side: set back under the skin, looking forward and a little out.
+pub fn find_shape() -> Shape {
+    let gaze = v3(EYE_OUT, 0.02, 1.0).unit()
+    let from = v3(EYE_X, EYE_Y, 0.695).sub(gaze.scale(0.070))
+    let t: f32 = 0.0
+    while t < 0.2 && head_solid(from.add(gaze.scale(t))) < 0.0 { t += 0.0005 }
+    let right = v3(0.0, 1.0, 0.0).cross(gaze).unit()
+    Shape { eye: from.add(gaze.scale(t - EYE_RADIUS - 0.0022)), gaze, right, up: gaze.cross(right) }
+}

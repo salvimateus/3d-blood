@@ -1,0 +1,99 @@
+namespace dog
+
+@repr(C) @derive(Copy)
+pub struct V3 {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+}
+
+@inline pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline pub fn V3.add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+@inline pub fn V3.sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+@inline pub fn V3.scale(a: V3, s: f32) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+@inline pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn V3.length(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+@inline pub fn V3.cross(a: V3, b: V3) -> V3 {
+    V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+@inline pub fn V3.unit(a: V3) -> V3 {
+    let m = a.length()
+    if m < 0.000001 { v3(0.0, 1.0, 0.0) } else { a.scale(1.0 / m) }
+}
+@inline pub fn V3.mix(a: V3, b: V3, t: f32) -> V3 { a.add(b.sub(a).scale(t)) }
+
+@inline pub fn clamp01(x: f32) -> f32 { std.f32.min(std.f32.max(x, 0.0), 1.0) }
+@inline pub fn fmin(a: f32, b: f32) -> f32 { std.f32.min(a, b) }
+@inline pub fn fmax(a: f32, b: f32) -> f32 { std.f32.max(a, b) }
+@inline pub fn fabs(a: f32) -> f32 { std.f32.abs(a) }
+@inline pub fn mixf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// Smooth step; `edge0` above `edge1` gives the falling curve.
+@inline pub fn smooth(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = clamp01((x - edge0) / (edge1 - edge0))
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Deterministic hash of three integers to [0, 1).
+@overflow(wrap)
+pub fn hash3(a: u32, b: u32, c: u32) -> f32 {
+    let h: u32 = a * 374_761_393 + b * 668_265_263 + c * 2_147_483_647
+    h = (h ^ (h >> 13)) * 1_274_126_177
+    h = (h ^ (h >> 16)) * 2_246_822_519
+    h = h ^ (h >> 13)
+    (h >> 8).to_f32() / 16_777_216.0
+}
+
+@overflow(wrap)
+@inline fn lattice(i: i32) -> u32 { i.to_u32() }
+
+/// Value noise in [-1, 1].
+pub fn noise(p: V3) -> f32 {
+    let fx = std.f32.floor(p.x)
+    let fy = std.f32.floor(p.y)
+    let fz = std.f32.floor(p.z)
+    let x = lattice(fx.to_i32() + 512)
+    let y = lattice(fy.to_i32() + 512)
+    let z = lattice(fz.to_i32() + 512)
+    let tx = smooth(0.0, 1.0, p.x - fx)
+    let ty = smooth(0.0, 1.0, p.y - fy)
+    let tz = smooth(0.0, 1.0, p.z - fz)
+    let a = mixf(hash3(x, y, z), hash3(x + 1, y, z), tx)
+    let b = mixf(hash3(x, y + 1, z), hash3(x + 1, y + 1, z), tx)
+    let c = mixf(hash3(x, y, z + 1), hash3(x + 1, y, z + 1), tx)
+    let d = mixf(hash3(x, y + 1, z + 1), hash3(x + 1, y + 1, z + 1), tx)
+    mixf(mixf(a, b, ty), mixf(c, d, ty), tz) * 2.0 - 1.0
+}
+
+@inline pub fn sd_sphere(p: V3, c: V3, r: f32) -> f32 { p.sub(c).length() - r }
+
+pub fn sd_ellipsoid(p: V3, c: V3, r: V3) -> f32 {
+    let q = p.sub(c)
+    let k0 = v3(q.x / r.x, q.y / r.y, q.z / r.z).length()
+    let k1 = v3(q.x / (r.x * r.x), q.y / (r.y * r.y), q.z / (r.z * r.z)).length()
+    if k1 < 0.000001 { 0.0 - fmin(r.x, fmin(r.y, r.z)) } else { k0 * (k0 - 1.0) / k1 }
+}
+
+/// Capsule whose radius goes from `ra` at `a` to `rb` at `b`.
+pub fn sd_cone(p: V3, a: V3, b: V3, ra: f32, rb: f32) -> f32 {
+    let ab = b.sub(a)
+    let t = clamp01(p.sub(a).dot(ab) / ab.dot(ab))
+    p.sub(a.add(ab.scale(t))).length() - mixf(ra, rb, t)
+}
+
+/// The same, but narrower from side to side by the factor `k`.
+pub fn sd_flat(p: V3, a: V3, b: V3, ra: f32, rb: f32, k: f32) -> f32 {
+    let ab = b.sub(a)
+    let t = clamp01(p.sub(a).dot(ab) / ab.dot(ab))
+    let d = p.sub(a.add(ab.scale(t)))
+    let r = mixf(ra, rb, t)
+    let q = v3(d.x * k, d.y, d.z)
+    let l = q.length()
+    if l < 0.000001 { 0.0 - r / k } else { (l - r) * l / v3(d.x * k * k, d.y, d.z).length() }
+}
+
+/// Union with a fillet of size `k`.
+@inline pub fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = clamp01(0.5 + 0.5 * (b - a) / k)
+    mixf(b, a, h) - k * h * (1.0 - h)
+}

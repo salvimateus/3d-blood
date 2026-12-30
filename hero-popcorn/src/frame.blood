@@ -1,0 +1,245 @@
+/// One frame: input, camera, bones, popcorn and hose.
+///
+/// state: clock, attack time (-1 idle), yaw, pitch, zoom, yaw speed, pitch speed, idle time, started.
+/// input: drag x, drag y, zoom factor, dragging, aspect, frozen time, reduced, start yaw, dt, clicked, frozen attack.
+namespace popcorn
+
+/// position 3, scale 1, rotation axis 3, angle 1.
+pub const INSTANCE_FLOATS: u64 = 8
+const SHADOW_SPHERES: u64 = 11
+const BONE_BASE: u64 = 19
+pub const UNIFORMS: u64 = 115
+
+fn set4(mut u: [f32], row: u64, x: f32, y: f32, z: f32, w: f32) {
+    u[row * 4] = x
+    u[row * 4 + 1] = y
+    u[row * 4 + 2] = z
+    u[row * 4 + 3] = w
+}
+
+struct Kernels {
+    count: u64
+}
+
+fn Kernels.put(mut k: Kernels, mut out: [f32], p: V3, scale: f32, seed: u32, angle: f32) {
+    let o = k.count * INSTANCE_FLOATS
+    if o + INSTANCE_FLOATS > out.len() || scale <= 0.0 { return }
+    let axis = v3(hash(seed + 1) - 0.5, hash(seed + 2) - 0.5, hash(seed + 3) - 0.5).unit()
+    out[o] = p.x
+    out[o + 1] = p.y
+    out[o + 2] = p.z
+    out[o + 3] = scale
+    out[o + 4] = axis.x
+    out[o + 5] = axis.y
+    out[o + 6] = axis.z
+    out[o + 7] = angle
+    k.count += 1
+}
+
+/// Popcorn heaped on the hat.
+fn hat_popcorn(mut k: Kernels, mut out: [f32], bones: [Xf]) {
+    let hat = bones[B_HAT.to_u64()].then(hat_frame())
+    for i in 0..HAT_COUNT {
+        let turn = i.to_f32() * 0.618034
+        let spread = std.f32.sqrt((i.to_f32() + 0.3) / HAT_COUNT.to_f32()) * 0.21
+        let p = v3(cos_turn(turn) * spread, HAT_HEIGHT + 0.03 + (0.21 - spread) * 0.55 + hash(i + 70) * 0.03, sin_turn(turn) * spread)
+        k.put(mut out, hat.point(p), 0.078 + hash(i + 90) * 0.022, i * 7, hash(i + 40) * 6.0)
+    }
+}
+
+/// Kernels that churn inside the glass chamber.
+fn chamber_popcorn(mut k: Kernels, mut out: [f32], bones: [Xf], clock: f32, agitation: f32) {
+    let shell = bones[B_KETTLE.to_u64()]
+    let c = chamber_center()
+    for i in 0..CHAMBER_COUNT {
+        let seed = i * 13 + 500
+        let turn = i.to_f32() * 0.618034 + clock * (0.04 + agitation * 0.5) * (hash(seed + 5) - 0.3)
+        let spread = std.f32.sqrt(hash(seed + 6)) * 0.135
+        // Most of them rest at the bottom; a few hop.
+        let base = -0.12 + i.to_f32() / CHAMBER_COUNT.to_f32() * 0.14
+        let beat = clock * (1.4 + hash(seed + 7) * 1.6 + agitation * 2.5) + hash(seed + 8)
+        let hop = std.f32.abs(sin_turn(beat * 0.5)) * (if hash(seed + 9) > 0.72 { 0.17 } else { 0.018 }) * (1.0 + agitation * 1.6)
+        let p = v3(cos_turn(turn) * spread, std.f32.min(base + hop, 0.13), sin_turn(turn) * spread)
+        let far = std.f32.max(p.length() / (CHAMBER_RADIUS - 0.045), 1.0)
+        k.put(mut out, shell.point(c.add(p.scale(1.0 / far))), 0.047, seed, clock * (hash(seed + 10) - 0.5) * (1.0 + agitation * 9.0) * 2.0)
+    }
+}
+
+/// Popcorn shot from the mouth: each kernel flies to its own spot on the podium, bounces and shrinks away.
+fn burst_popcorn(mut k: Kernels, mut out: [f32], attack: f32, muzzle: V3) {
+    for i in 0..BURST_COUNT {
+        let seed = i * 17 + 900
+        let age = attack - FIRE_AT - 0.04 - hash(seed) * 0.20
+        if age < 0.0 || age > BURST_LIFE { continue }
+        let size = 0.056 + hash(seed + 8) * 0.046
+        let ground = size * 0.6
+        // The spots cover the front left arc of the podium, where the cannon points.
+        let turn = -0.04 + hash(seed + 4) * 0.34
+        let reach = 0.72 + std.f32.sqrt(hash(seed + 11)) * 0.56
+        let spot = v3(cos_turn(turn) * reach, ground, sin_turn(turn) * reach)
+        let flight = 0.32 + hash(seed + 5) * 0.58
+        let p = muzzle.add(v3(hash(seed + 6) - 0.5, hash(seed + 7) - 0.5, hash(seed + 12) - 0.5).scale(0.26))
+        let vx = (spot.x - p.x) / flight
+        let vz = (spot.z - p.z) / flight
+        let vy = (ground - p.y) / flight + 0.5 * GRAVITY * flight
+        let left = age
+        for _ in 0..4 {
+            let fall = (vy + std.f32.sqrt(std.f32.max(vy * vy + 2.0 * GRAVITY * (p.y - ground), 0.0))) / GRAVITY
+            if left < fall { break }
+            left -= fall
+            p = v3(p.x + vx * fall, ground, p.z + vz * fall)
+            vy = (GRAVITY * fall - vy) * BOUNCE
+            // The first bounce scatters them; later ones lose speed.
+            vx = vx * 0.3 + (hash(seed + 13) - 0.5) * 0.35
+            vz = vz * 0.3 + (hash(seed + 14) - 0.5) * 0.35
+        }
+        p = v3(p.x + vx * left, p.y + vy * left - 0.5 * GRAVITY * left * left, p.z + vz * left)
+        p.y = std.f32.max(p.y, ground)
+        let grow = smooth(0.0, 0.07, age) * (1.0 - smooth(BURST_LIFE - 0.45, BURST_LIFE, age))
+        k.put(mut out, p, size * grow, seed, std.f32.min(age, 1.1) * (hash(seed + 9) - 0.5) * 16.0)
+    }
+}
+
+/// Writes the view and projection of the camera and returns the screen position of its target.
+fn camera(mut u: [f32], yaw: f32, pitch: f32, zoom: f32, aspect: f32) {
+    let tan = std.f32.tan(CAMERA_FOV * 0.5)
+    let reach = std.f32.max(FRAME_HALF_HEIGHT / tan, FRAME_HALF_WIDTH / (tan * aspect))
+    let distance = (reach + 0.9) / zoom
+    let target = v3(0.0, CAMERA_TARGET_Y, 0.1)
+    let back = v3(std.f32.sin(yaw) * std.f32.cos(pitch), std.f32.sin(pitch), std.f32.cos(yaw) * std.f32.cos(pitch))
+    let eye = target.add(back.scale(distance))
+    let fw = back.scale(-1.0)
+    let right = fw.cross(v3(0.0, 1.0, 0.0)).unit()
+    let up = right.cross(fw)
+    let fy = 1.0 / tan
+    let fx = fy / aspect
+    let near: f32 = 0.5
+    let far: f32 = 60.0
+    let a = (far + near) / (far - near)
+    let b = -2.0 * far * near / (far - near)
+    set4(mut u, 0, right.x * fx, up.x * fy, fw.x * a, fw.x)
+    set4(mut u, 1, right.y * fx, up.y * fy, fw.y * a, fw.y)
+    set4(mut u, 2, right.z * fx, up.z * fy, fw.z * a, fw.z)
+    set4(mut u, 3, 0.0 - right.dot(eye) * fx, 0.0 - up.dot(eye) * fy, 0.0 - fw.dot(eye) * a + b, 0.0 - fw.dot(eye))
+    set4(mut u, 8, eye.x, eye.y, eye.z, 0.0)
+}
+
+pub fn light_direction() -> V3 { v3(-0.45, 0.72, 0.62).unit() }
+
+fn light(mut u: [f32]) {
+    let back = light_direction()
+    let right = v3(0.0, 1.0, 0.0).cross(back).unit()
+    let up = back.cross(right)
+    let c = v3(0.0, 1.1, 0.1)
+    let s: f32 = 1.0 / 1.85
+    let d: f32 = 1.0 / 4.0
+    set4(mut u, 4, right.x * s, up.x * s, 0.0 - back.x * d, 0.0)
+    set4(mut u, 5, right.y * s, up.y * s, 0.0 - back.y * d, 0.0)
+    set4(mut u, 6, right.z * s, up.z * s, 0.0 - back.z * d, 0.0)
+    set4(mut u, 7, 0.0 - right.dot(c) * s, 0.0 - up.dot(c) * s, back.dot(c) * d, 1.0)
+}
+
+fn sphere(mut u: [f32], row: u64, p: V3, r: f32) { set4(mut u, row, p.x, p.y, p.z, r) }
+
+/// `counts` receives the number of popcorn instances.
+pub fn advance(mut state: [f32], input: [f32], mut uniforms: [f32], mut instances: [f32], mut hose: [f32], mut counts: [u32]) {
+    let aspect = std.f32.max(input[4], 0.1)
+    let frozen = input[5]
+    let calm = input[6] > 0.5
+    let dt = input[8]
+    if state[8] == 0.0 {
+        state[1] = -1.0
+        state[2] = if input[7] > -100.0 { input[7] } else { CAMERA_YAW }
+        state[3] = CAMERA_PITCH
+        state[4] = 1.0
+        state[7] = IDLE_BEFORE_ORBIT
+        state[8] = 1.0
+    }
+    state[0] += dt
+    if state[1] >= 0.0 {
+        state[1] += dt
+        if state[1] >= ATTACK_SECONDS { state[1] = -1.0 }
+    }
+    if input[9] > 0.5 && state[1] < 0.0 { state[1] = 0.0 }
+
+    // Orbit with inertia; the automatic turn comes back after a quiet moment.
+    let dragging = input[3] > 0.5
+    if dragging {
+        state[7] = 0.0
+        state[2] -= input[0] * 3.4
+        state[3] += input[1] * 2.4
+        if dt > 0.0 {
+            state[5] = std.f32.clamp(0.0 - input[0] * 3.4 / dt, -6.0, 6.0)
+            state[6] = std.f32.clamp(input[1] * 2.4 / dt, -4.0, 4.0)
+        }
+    } else {
+        // Keys give a nudge without a held pointer.
+        if input[0] != 0.0 || input[1] != 0.0 {
+            state[7] = 0.0
+            state[2] -= input[0] * 3.4
+            state[3] += input[1] * 2.4
+        }
+        state[7] += dt
+        state[2] += state[5] * dt
+        state[3] += state[6] * dt
+        let friction = std.f32.exp(0.0 - dt * 3.2)
+        state[5] *= friction
+        state[6] *= friction
+        if !calm && state[7] > IDLE_BEFORE_ORBIT && frozen < 0.0 {
+            state[2] += ORBIT_SPEED * dt * smooth(IDLE_BEFORE_ORBIT, IDLE_BEFORE_ORBIT + 2.0, state[7])
+        }
+    }
+    state[3] = std.f32.clamp(state[3], -0.02, 0.65)
+    state[4] = std.f32.clamp(state[4] / std.f32.max(input[2], 0.01), 0.75, 1.85)
+
+    let clock = if frozen >= 0.0 { frozen } else { state[0] }
+    let attack = if input[10] >= 0.0 { input[10] } else { state[1] }
+    let bones = pose(channels(clock, attack, calm))
+
+    camera(mut uniforms, state[2], state[3], state[4], aspect)
+    light(mut uniforms)
+    uniforms[35] = clock
+    let flash = if attack < 0.0 { 0.0 } else { track(attack, [0.50, 0.0, 0.55, 1.0, 0.80, 0.0]) }
+    set4(mut uniforms, 9, aspect, if calm { 0.0 } else { clock }, flash, 0.0)
+
+    let kernels = Kernels { count: 0 }
+    hat_popcorn(mut kernels, mut instances, bones.view_of())
+    let agitation = if attack < 0.0 { 0.0 } else { smooth(0.05, 0.45, attack) * (1.0 - smooth(1.1, 2.0, attack)) }
+    chamber_popcorn(mut kernels, mut instances, bones.view_of(), clock, agitation)
+    let muzzle = v3(0.0, 0.0, 0.0)
+    if attack >= FIRE_AT {
+        let shot = pose(channels(clock, FIRE_AT + 0.1, calm))
+        let kettle = shot[B_KETTLE.to_u64()]
+        muzzle = kettle.point(cannon_at(MUZZLE_T, 0.0, 0.0))
+        burst_popcorn(mut kernels, mut instances, attack, muzzle)
+    }
+    counts[0] = kernels.count.to_u32()
+    let now_muzzle = bones[B_KETTLE.to_u64()].point(cannon_at(MUZZLE_T + 0.08, 0.0, 0.0))
+    set4(mut uniforms, 10, now_muzzle.x, now_muzzle.y, now_muzzle.z, 0.0)
+
+    // Spheres for the soft contact shadow on the podium.
+    let root = bones[B_ROOT.to_u64()]
+    let chest = bones[B_CHEST.to_u64()]
+    let kettle = bones[B_KETTLE.to_u64()]
+    sphere(mut uniforms, SHADOW_SPHERES, root.point(v3(ankle_l().x, 0.14, ankle_l().z + 0.1)), 0.27)
+    sphere(mut uniforms, SHADOW_SPHERES + 1, root.point(v3(ankle_r().x, 0.14, ankle_r().z + 0.1)), 0.27)
+    sphere(mut uniforms, SHADOW_SPHERES + 2, bones[B_HIPS.to_u64()].point(v3(0.0, 0.75, 0.0)), 0.42)
+    sphere(mut uniforms, SHADOW_SPHERES + 3, chest.point(v3(0.0, 1.15, 0.0)), 0.5)
+    sphere(mut uniforms, SHADOW_SPHERES + 4, bones[B_HEAD.to_u64()].point(head_center()), 0.46)
+    sphere(mut uniforms, SHADOW_SPHERES + 5, kettle.point(cannon_at(0.42, 0.0, 0.0)), 0.34)
+    sphere(mut uniforms, SHADOW_SPHERES + 6, kettle.point(cannon_at(1.08, 0.0, 0.0)), 0.25)
+    sphere(mut uniforms, SHADOW_SPHERES + 7, kettle.point(cannon_at(0.0, 0.0, 0.0)), 0.2)
+
+    for i in 0..BONES.to_u64() {
+        let m = bones[i]
+        set4(mut uniforms, BONE_BASE + i * 3, m.x.x, m.y.x, m.z.x, m.o.x)
+        set4(mut uniforms, BONE_BASE + i * 3 + 1, m.x.y, m.y.y, m.z.y, m.o.y)
+        set4(mut uniforms, BONE_BASE + i * 3 + 2, m.x.z, m.y.z, m.z.z, m.o.z)
+    }
+
+    let pipe = Mesh.new()
+    build_hose(mut pipe, bones.view_of(), 1.0)
+    for i in 0..std.num.min(pipe.verts.len(), hose.len()) {
+        hose[i] = pipe.verts[i]
+    }
+}

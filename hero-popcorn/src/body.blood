@@ -1,0 +1,254 @@
+/// The character controller: one fixed step of movement and collision.
+namespace popcorn
+
+/// What the player asks for, already relative to the world.
+@derive(Copy)
+pub struct Intent {
+    move_x: f32 = 0.0
+    move_z: f32 = 0.0
+    sprint: bool = false
+    jump_pressed: bool = false
+    jump_held: bool = false
+    crouch: bool = false
+}
+
+pub const E_JUMP: u32 = 1
+pub const E_DOUBLE: u32 = 2
+pub const E_LAND: u32 = 4
+pub const E_BOUNCE: u32 = 8
+pub const E_SLIDE: u32 = 16
+
+@derive(Copy)
+@repr(C)
+pub struct Body {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+    vz: f32 = 0.0
+    grounded: u32 = 0
+    coyote: f32 = 0.0
+    buffer: f32 = 0.0
+    jumps: u32 = 0
+    crouched: u32 = 0
+    slide: f32 = 0.0
+    /// 1 while a released jump button can still shorten the rise.
+    cuttable: u32 = 0
+    /// Kind and number of the solid under the feet.
+    floor_kind: u32 = 0
+    floor_id: u32 = 0
+    /// Bits of what happened in this step, and the speed of a landing.
+    events: u32 = 0
+    impact: f32 = 0.0
+}
+
+pub fn Body.height(b: Body) -> f32 { if b.crouched != 0 { CROUCH_HEIGHT } else { STAND_HEIGHT } }
+pub fn Body.position(b: Body) -> V3 { v3(b.x, b.y, b.z) }
+
+fn overlaps(s: Block, x: f32, y: f32, z: f32, height: f32) -> bool {
+    x + BODY_RADIUS > s.min.x && x - BODY_RADIUS < s.max.x && y + height > s.min.y + 0.001 && y < s.max.y - 0.001
+        && z + BODY_RADIUS > s.min.z && z - BODY_RADIUS < s.max.z
+}
+
+fn blocked(world: [Block], x: f32, y: f32, z: f32, height: f32) -> bool {
+    for s in world {
+        if overlaps(s, x, y, z, height) { return true }
+    }
+    false
+}
+
+/// Slides along one horizontal axis and stops at walls, climbing small ledges.
+fn Body.shift_side(mut b: Body, world: [Block], dx: f32, dz: f32, on_floor: bool) {
+    let x = b.x + dx
+    let z = b.z + dz
+    for s in world {
+        if !overlaps(s, x, b.y, z, b.height()) { continue }
+        let rise = s.max.y - b.y
+        if on_floor && rise <= STEP_UP && !blocked(world, x, s.max.y, z, b.height()) {
+            b.y = s.max.y
+            continue
+        }
+        if dx > 0.0 { x = std.f32.min(x, s.min.x - BODY_RADIUS) }
+        if dx < 0.0 { x = std.f32.max(x, s.max.x + BODY_RADIUS) }
+        if dz > 0.0 { z = std.f32.min(z, s.min.z - BODY_RADIUS) }
+        if dz < 0.0 { z = std.f32.max(z, s.max.z + BODY_RADIUS) }
+        if dx != 0.0 { b.vx = 0.0 }
+        if dz != 0.0 { b.vz = 0.0 }
+    }
+    b.x = x
+    b.z = z
+}
+
+fn Body.shift_up(mut b: Body, world: [Block], dy: f32) {
+    let y = b.y + dy
+    for s in world {
+        if !overlaps(s, b.x, y, b.z, b.height()) { continue }
+        if dy <= 0.0 {
+            y = s.max.y
+            b.grounded = 1
+            b.floor_kind = s.kind
+            b.floor_id = s.id
+        } else {
+            y = s.min.y - b.height()
+        }
+        b.vy = 0.0
+    }
+    // The carousel is a round floor.
+    let flat = std.f32.hypot(b.x, b.z - CAROUSEL_Z)
+    if flat < CAROUSEL_RADIUS && dy <= 0.0 && b.y >= CAROUSEL_TOP - 0.3 && y < CAROUSEL_TOP {
+        y = CAROUSEL_TOP
+        b.vy = 0.0
+        b.grounded = 1
+        b.floor_kind = K_CAROUSEL
+    }
+    b.y = y
+}
+
+fn approach(value: f32, goal: f32, step: f32) -> f32 {
+    if value < goal { std.f32.min(value + step, goal) } else { std.f32.max(value - step, goal) }
+}
+
+/// Carries the body with the floor it stands on.
+fn Body.ride(mut b: Body, world: [Block], dt: f32) {
+    if b.grounded == 0 { return }
+    if b.floor_kind == K_CAROUSEL {
+        let turn = CAROUSEL_SPEED * dt
+        let c = std.f32.cos(turn)
+        let s = std.f32.sin(turn)
+        let dx = b.x
+        let dz = b.z - CAROUSEL_Z
+        b.x = dx * c + dz * s
+        b.z = CAROUSEL_Z + dz * c - dx * s
+        return
+    }
+    if b.floor_kind != K_CART && b.floor_kind != K_BALLOON && b.floor_kind != K_BUCKET { return }
+    for solid in world {
+        if solid.kind == b.floor_kind && solid.id == b.floor_id {
+            b.y = solid.max.y
+            b.shift_side(world, solid.shift.x, solid.shift.z, true)
+        }
+    }
+}
+
+pub fn Body.step(mut b: Body, world: [Block], i: Intent, dt: f32) {
+    b.events = 0
+    b.ride(world, dt)
+    let was_grounded = b.grounded != 0
+
+    let amount = std.f32.min(std.f32.hypot(i.move_x, i.move_z), 1.0)
+    let speed = std.f32.hypot(b.vx, b.vz)
+
+    // Crouch, and slide when it starts in a run.
+    if i.crouch && b.crouched == 0 {
+        b.crouched = 1
+        if was_grounded && speed > RUN_SPEED * 0.85 {
+            b.slide = SLIDE_SECONDS
+            b.vx *= SLIDE_BOOST / speed
+            b.vz *= SLIDE_BOOST / speed
+            b.events |= E_SLIDE
+        }
+    }
+    if !i.crouch && b.crouched != 0 && !blocked(world, b.x, b.y, b.z, STAND_HEIGHT) {
+        b.crouched = 0
+        b.slide = 0.0
+    }
+    b.slide = std.f32.max(b.slide - dt, 0.0)
+
+    let top: f32 = if b.crouched != 0 { CROUCH_SPEED } else if i.sprint { SPRINT_SPEED } else { RUN_SPEED }
+    if b.slide > 0.0 {
+        // A slide keeps its course and loses speed slowly.
+        let keep = std.f32.exp(0.0 - dt * 1.1)
+        b.vx *= keep
+        b.vz *= keep
+    } else {
+        let accel: f32 = if was_grounded { GROUND_ACCEL } else { AIR_ACCEL }
+        let gx = if amount > 0.01 { i.move_x * top } else { 0.0 }
+        let gz = if amount > 0.01 { i.move_z * top } else { 0.0 }
+        // In the air without input the momentum stays.
+        if was_grounded || amount > 0.01 {
+            b.vx = approach(b.vx, gx, accel * dt)
+            b.vz = approach(b.vz, gz, accel * dt)
+        }
+    }
+
+    b.coyote = if was_grounded { COYOTE_SECONDS } else { std.f32.max(b.coyote - dt, 0.0) }
+    b.buffer = if i.jump_pressed { BUFFER_SECONDS } else { std.f32.max(b.buffer - dt, 0.0) }
+    if b.buffer > 0.0 {
+        if b.coyote > 0.0 && !blocked(world, b.x, b.y + 0.05, b.z, b.height()) {
+            b.vy = JUMP_SPEED
+            b.jumps = 1
+            b.buffer = 0.0
+            b.coyote = 0.0
+            b.slide = 0.0
+            b.cuttable = 1
+            b.grounded = 0
+            b.events |= E_JUMP
+        } else if i.jump_pressed && !was_grounded && b.jumps < 2 {
+            b.vy = DOUBLE_JUMP_SPEED
+            b.jumps = 2
+            b.buffer = 0.0
+            b.cuttable = 1
+            b.events |= E_DOUBLE
+        }
+    }
+
+    let gravity: f32 = if b.vy > 0.0 {
+        if b.cuttable != 0 && !i.jump_held { RISE_GRAVITY * CUT_GRAVITY } else { RISE_GRAVITY }
+    } else { FALL_GRAVITY }
+    b.vy = std.f32.max(b.vy - gravity * dt, 0.0 - TERMINAL_SPEED)
+
+    let longest = std.f32.max(std.f32.max(std.f32.abs(b.vx), std.f32.abs(b.vy)), std.f32.abs(b.vz)) * dt
+    let parts = std.num.max(std.f32.ceil(longest / SUBSTEP).to_u64(), 1)
+    let h = dt / parts.to_f32()
+    b.grounded = 0
+    for _ in 0..parts {
+        let fall = b.vy
+        b.shift_side(world, b.vx * h, 0.0, was_grounded)
+        b.shift_side(world, 0.0, b.vz * h, was_grounded)
+        b.shift_up(world, b.vy * h)
+        if b.grounded != 0 && !was_grounded && fall < 0.0 { b.impact = 0.0 - fall }
+    }
+
+    // Small drops, such as a platform that dips, do not lift the feet off.
+    if b.grounded == 0 && was_grounded && b.vy <= 0.0 {
+        let floor = floor_below(world, b.x, b.y, b.z, BODY_RADIUS)
+        if b.y - floor < 0.08 {
+            b.y = floor
+            b.vy = 0.0
+            b.grounded = 1
+        }
+    }
+
+    if b.grounded != 0 {
+        b.cuttable = 0
+        if !was_grounded {
+            b.jumps = 0
+            b.events |= E_LAND
+        }
+        if b.floor_kind == K_TRAMPOLINE {
+            b.vy = TRAMPOLINE_SPEED
+            b.grounded = 0
+            b.jumps = 1
+            b.coyote = 0.0
+            b.cuttable = 0
+            b.events |= E_BOUNCE
+        }
+    } else if was_grounded && b.jumps == 0 && b.coyote <= dt {
+        b.jumps = 1
+    }
+    // A fall off a ledge leaves only the second jump.
+    if b.grounded == 0 && b.coyote <= 0.0 && b.jumps == 0 { b.jumps = 1 }
+}
+
+/// Height of the highest floor under a point, for the shadow and the debris.
+pub fn floor_below(world: [Block], x: f32, y: f32, z: f32, radius: f32) -> f32 {
+    let best: f32 = -30.0
+    for s in world {
+        if x + radius > s.min.x && x - radius < s.max.x && z + radius > s.min.z && z - radius < s.max.z && s.max.y <= y + 0.05 {
+            best = std.f32.max(best, s.max.y)
+        }
+    }
+    if std.f32.hypot(x, z - CAROUSEL_Z) < CAROUSEL_RADIUS && CAROUSEL_TOP <= y + 0.05 { best = std.f32.max(best, CAROUSEL_TOP) }
+    best
+}

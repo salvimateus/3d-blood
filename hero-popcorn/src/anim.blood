@@ -1,0 +1,205 @@
+/// Animation of the playable hero: poses for each movement, blended by weights.
+namespace popcorn
+
+/// Turn of the upper body that brings the hip-held cannon forward.
+pub const CARRY_TURN: f32 = -0.74
+const CARRY_GUN_YAW: f32 = -0.28
+
+/// What the animation needs to know of this instant.
+@derive(Copy)
+@repr(C)
+pub struct Motion {
+    /// Stride cycle in turns.
+    phase: f32 = 0.0
+    run: f32 = 0.0
+    sprint: f32 = 0.0
+    air: f32 = 0.0
+    rise: f32 = 0.0
+    crouch: f32 = 0.0
+    slide: f32 = 0.0
+    /// Weight of the showing-off idle.
+    present: f32 = 0.0
+    victory: f32 = -1.0
+    land: f32 = 0.0
+    land_speed: f32 = 0.0
+    since_shot: f32 = 10.0
+    since_double: f32 = 10.0
+    charge: f32 = 0.0
+    shot_power: f32 = 0.0
+    aim_turn: f32 = 0.0
+    aim_pitch: f32 = 0.0
+}
+
+fn mixf(a: f32, b: f32, w: f32) -> f32 { a + (b - a) * w }
+
+/// Blends every channel of two poses.
+pub fn blend_channels(a: Channels, b: Channels, w: f32) -> Channels {
+    Channels {
+        jump: mixf(a.jump, b.jump, w), shift: mixf(a.shift, b.shift, w), crouch: mixf(a.crouch, b.crouch, w),
+        lean: mixf(a.lean, b.lean, w), twist: mixf(a.twist, b.twist, w), breathe: mixf(a.breathe, b.breathe, w),
+        head_pitch: mixf(a.head_pitch, b.head_pitch, w), head_yaw: mixf(a.head_yaw, b.head_yaw, w), head_roll: mixf(a.head_roll, b.head_roll, w),
+        hat: mixf(a.hat, b.hat, w), gun_back: mixf(a.gun_back, b.gun_back, w), gun_lift: mixf(a.gun_lift, b.gun_lift, w),
+        gun_pitch: mixf(a.gun_pitch, b.gun_pitch, w), gun_yaw: mixf(a.gun_yaw, b.gun_yaw, w), swell: mixf(a.swell, b.swell, w),
+        stretch: mixf(a.stretch, b.stretch, w), lid_l: mixf(a.lid_l, b.lid_l, w), lid_r: mixf(a.lid_r, b.lid_r, w),
+        brow: mixf(a.brow, b.brow, w), stache: mixf(a.stache, b.stache, w), twitch: mixf(a.twitch, b.twitch, w),
+        grin: mixf(a.grin, b.grin, w), look: mixf(a.look, b.look, w), crank: a.crank, needle: mixf(a.needle, b.needle, w),
+        aim: mixf(a.aim, b.aim, w), tilt: mixf(a.tilt, b.tilt, w), foot_ly: mixf(a.foot_ly, b.foot_ly, w),
+        foot_lz: mixf(a.foot_lz, b.foot_lz, w), foot_ry: mixf(a.foot_ry, b.foot_ry, w), foot_rz: mixf(a.foot_rz, b.foot_rz, w),
+        tank_y: mixf(a.tank_y, b.tank_y, w), tank_tilt: mixf(a.tank_tilt, b.tank_tilt, w)
+    }
+}
+
+/// The heavy run: the belly, the head, the hat and the tank follow the steps late.
+fn running(base: Channels, m: Motion) -> Channels {
+    let c = base
+    let p = m.phase
+    let fast = m.sprint
+    let stride = 0.20 + 0.04 * fast
+    c.foot_lz = sin_turn(p) * stride
+    c.foot_rz = 0.0 - c.foot_lz
+    c.foot_ly = std.f32.max(cos_turn(p), 0.0) * (0.19 + 0.06 * fast)
+    c.foot_ry = std.f32.max(0.0 - cos_turn(p), 0.0) * (0.19 + 0.06 * fast)
+    let step = p * 2.0
+    c.crouch = 0.055 + cos_turn(step) * 0.045
+    c.shift = sin_turn(p) * 0.045
+    c.twist = sin_turn(p) * 0.09
+    c.lean = 0.15 + 0.14 * fast
+    c.breathe = cos_turn(step - 0.17) * 0.026
+    c.head_pitch = cos_turn(step - 0.22) * 0.075 - 0.08 - 0.08 * fast
+    c.head_roll = sin_turn(p - 0.12) * 0.05
+    c.hat = std.f32.max(cos_turn(step - 0.34), 0.0) * 0.07 - 0.015
+    c.tank_y = cos_turn(step - 0.28) * 0.045
+    c.tank_tilt = sin_turn(step - 0.3) * 0.13
+    c.gun_lift = cos_turn(step - 0.14) * 0.028
+    c.gun_pitch = sin_turn(step - 0.2) * 0.05 - 0.03
+    c.brow = -0.35 - 0.4 * fast
+    c.twitch = sin_turn(step - 0.4) * 0.06
+    c.grin = 0.3
+    c
+}
+
+fn airborne(base: Channels, m: Motion) -> Channels {
+    let c = base
+    // 1 while rising fast, 0 while falling.
+    let up = smooth(-2.0, 3.0, m.rise)
+    c.foot_ly = mixf(0.05, 0.20, up)
+    c.foot_ry = mixf(0.12, 0.17, up)
+    c.foot_lz = mixf(0.10, 0.12, up)
+    c.foot_rz = mixf(-0.10, -0.15, up)
+    c.crouch = -0.02
+    c.lean = mixf(0.12, -0.02, up)
+    c.gun_lift = mixf(0.13, 0.03, up)
+    c.gun_pitch = mixf(0.16, 0.06, up)
+    c.head_pitch = mixf(0.16, -0.12, up)
+    c.hat = mixf(0.11, -0.02, up)
+    c.tank_y = mixf(0.07, -0.04, up)
+    c.brow = 0.7
+    c.grin = 0.6
+    c.shift = 0.0
+    c.twist = 0.0
+    c
+}
+
+/// The full pose at this instant.
+pub fn play_channels(clock: f32, m: Motion, calm: bool) -> Channels {
+    let idle = channels(clock, -1.0, calm)
+    // The stance with the cannon ready at the hip.
+    let ready = idle
+    ready.head_yaw *= 0.3
+    let c = blend_channels(ready, running(ready, m), m.run)
+    c = blend_channels(c, airborne(c, m), m.air)
+    if m.crouch > 0.0 {
+        let low = c
+        low.crouch = 0.13
+        low.lean = 0.34
+        low.head_pitch = -0.24
+        low.gun_lift = -0.01
+        low.foot_ly *= 0.4
+        low.foot_ry *= 0.4
+        low.foot_lz *= 0.6
+        low.foot_rz *= 0.6
+        low.hat = 0.02
+        c = blend_channels(c, low, m.crouch)
+    }
+    if m.slide > 0.0 {
+        let glide = c
+        glide.tilt = -0.42
+        glide.lean = -0.05
+        glide.crouch = 0.19
+        glide.head_pitch = 0.22
+        glide.foot_lz = 0.27
+        glide.foot_rz = 0.12
+        glide.foot_ly = 0.04
+        glide.foot_ry = 0.0
+        glide.brow = 0.8
+        glide.grin = 1.0
+        c = blend_channels(c, glide, m.slide)
+    }
+    c.aim = CARRY_TURN + m.aim_turn
+    c.gun_yaw = CARRY_GUN_YAW
+    // The head keeps looking where he goes while the torso turns.
+    c.head_yaw -= CARRY_TURN * 0.9
+    c.head_yaw += m.aim_turn * 0.0
+    c.gun_pitch += m.aim_pitch
+    c.head_pitch -= m.aim_pitch * 0.45
+
+    if m.present > 0.0 {
+        let show = idle
+        c = blend_channels(c, show, m.present)
+    }
+    if m.victory >= 0.0 {
+        let loop_at = m.victory - std.f32.floor(m.victory / 2.1) * 2.1
+        let party = channels(clock, 1.45 + loop_at * 0.905, calm)
+        c = blend_channels(c, party, smooth(0.0, 0.3, m.victory))
+    }
+
+    // Landing squash, then a wobble back.
+    let thud = m.land
+    c.crouch += std.f32.max(thud, -0.3) * 0.16
+    c.head_pitch += thud * 0.22
+    c.hat -= std.f32.min(thud, 0.0) * 0.16
+    c.lean += thud * 0.10
+    c.tank_y -= thud * 0.06
+
+    // Charge: the cannon swells and shakes, and he braces.
+    let charge = m.charge
+    if charge > 0.0 {
+        c.swell += charge * 0.20 + std.f32.abs(sin_turn(clock * 9.0)) * 0.05 * charge
+        c.stretch -= charge * 0.08
+        c.gun_back += charge * 0.04
+        c.gun_yaw += sin_turn(clock * 17.0) * 0.022 * charge
+        c.gun_pitch += sin_turn(clock * 23.0) * 0.018 * charge
+        c.crouch += charge * 0.04
+        c.brow -= charge * 1.3
+        c.lid_l = std.f32.max(c.lid_l, charge * 0.38)
+        c.lid_r = std.f32.max(c.lid_r, charge * 0.38)
+        c.needle += charge * 2.4
+        c.crank += clock * 14.0
+    }
+    // Recoil.
+    let s = m.since_shot
+    if s < 0.6 {
+        let power = 0.6 + m.shot_power
+        let kick = track(s, [0.0, 0.0, 0.045, 1.0, 0.18, 0.25, 0.34, 0.0])
+        c.gun_back += kick * 0.10 * power
+        c.gun_pitch += kick * 0.13 * power
+        c.lean -= kick * 0.09 * power
+        c.head_pitch -= kick * 0.08 * power
+        c.swell += track(s, [0.0, 0.0, 0.05, -0.12, 0.13, 0.17, 0.26, -0.03, 0.4, 0.0]) * power
+        c.stretch += track(s, [0.0, 0.0, 0.05, 0.2, 0.13, -0.13, 0.26, 0.04, 0.4, 0.0]) * power
+        c.hat += track(s, [0.0, 0.0, 0.12, 0.07, 0.34, 0.0]) * power
+        c.brow -= kick * 0.8
+    }
+    // The second jump: a shot at the ground.
+    let d = m.since_double
+    if d < 0.55 {
+        let down = track(d, [0.0, 0.0, 0.07, 1.0, 0.26, 0.85, 0.55, 0.0])
+        c.gun_pitch -= down * 0.95
+        c.gun_lift += down * 0.05
+        c.head_pitch += down * 0.2
+        c.swell += track(d, [0.0, 0.2, 0.1, 0.22, 0.25, -0.05, 0.4, 0.0])
+        c.foot_ly += down * 0.08
+        c.foot_ry += down * 0.08
+    }
+    c
+}

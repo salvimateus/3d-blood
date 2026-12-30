@@ -1,0 +1,122 @@
+/// The functions that JavaScript calls. JavaScript owns every buffer and lends it on each call.
+namespace popcorn
+
+const MAX_VERTS: u64 = 130_000
+const MAX_INDICES: u64 = 720_000
+const KERNEL_VERTS: u64 = 1_400
+const KERNEL_INDICES: u64 = 7_000
+
+/// Sizes that JavaScript needs to allocate its buffers.
+@export("popcorn_sizes")
+pub fn popcorn_sizes(mut out: [u32]) {
+    if out.len() < 9 { return }
+    out[0] = VERTEX_FLOATS.to_u32()
+    out[1] = MAX_VERTS.to_u32()
+    out[2] = MAX_INDICES.to_u32()
+    out[3] = KERNEL_VERTS.to_u32()
+    out[4] = KERNEL_INDICES.to_u32()
+    out[5] = ((BURST_COUNT + CHAMBER_COUNT + HAT_COUNT).to_u64() * INSTANCE_FLOATS).to_u32()
+    out[6] = ((HOSE_SIDES + 1) * (HOSE_RINGS + 1)).to_u32()
+    out[7] = (HOSE_SIDES * HOSE_RINGS * 6).to_u32()
+    out[8] = UNIFORMS.to_u32()
+}
+
+pub fn copy_out(m: Mesh, mut verts: [f32], mut indices: [u32]) -> bool {
+    if m.verts.len() > verts.len() || m.indices.len() > indices.len() { return false }
+    for i in 0..m.verts.len() {
+        verts[i] = m.verts[i]
+    }
+    for i in 0..m.indices.len() {
+        indices[i] = m.indices[i]
+    }
+    true
+}
+
+fn occluders() -> [Occluder; 7] {
+    [
+        Occluder { center: head_center(), radius: 0.46, bone: B_HEAD },
+        Occluder { center: v3(0.0, 1.12, 0.0), radius: 0.44, bone: B_CHEST },
+        Occluder { center: v3(0.0, 0.74, 0.0), radius: 0.36, bone: B_HIPS },
+        Occluder { center: cannon_at(0.42, 0.0, 0.0), radius: 0.33, bone: B_KETTLE },
+        Occluder { center: cannon_at(0.95, 0.0, 0.0), radius: 0.21, bone: B_KETTLE },
+        Occluder { center: hat_base().add(v3(0.05, 0.15, 0.0)), radius: 0.2, bone: B_HAT },
+        Occluder { center: v3(0.0, -0.9, 0.0), radius: 0.7, bone: B_STATIC }
+    ]
+}
+
+/// `counts` receives: opaque indices, all indices, vertices, hose indices, overflow.
+/// The hose indices follow the others and point into the hose vertex buffer.
+@export("popcorn_build")
+pub fn popcorn_build(mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let m = Mesh.new()
+    build_hero(mut m)
+    build_cannon(mut m)
+    let hero = m.indices.len()
+    build_podium(mut m)
+    let opaque = m.indices.len()
+    build_glass(mut m)
+    m.occlude(occluders())
+    let total = m.indices.len()
+    let pipe = Mesh.new()
+    build_hose(mut pipe, pose(Channels {}).view_of(), 1.0)
+    for index in pipe.indices {
+        m.indices.push(index)
+    }
+    let ok = copy_out(m, mut verts, mut indices)
+    counts[0] = opaque.to_u32()
+    counts[1] = total.to_u32()
+    counts[2] = m.count().to_u32()
+    counts[3] = pipe.indices.len().to_u32()
+    counts[4] = if ok { 0 } else { 1 }
+    counts[5] = hero.to_u32()
+}
+
+/// `counts` receives: indices, vertices, overflow.
+@export("popcorn_kernel")
+pub fn popcorn_kernel(mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let m = Mesh.new()
+    build_kernel(mut m)
+    let ok = copy_out(m, mut verts, mut indices)
+    counts[0] = m.indices.len().to_u32()
+    counts[1] = m.count().to_u32()
+    counts[2] = if ok { 0 } else { 1 }
+}
+
+@export("popcorn_frame")
+pub fn popcorn_frame(mut state: [f32], input: [f32], mut uniforms: [f32], mut instances: [f32], mut hose: [f32], mut counts: [u32]) {
+    advance(mut state, input, mut uniforms, mut instances, mut hose, mut counts)
+}
+
+/// Anchor: the compiler only keeps in the .wasm what the root can reach.
+@export("popcorn_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let sizes: [u32; 9] = [0; 9]
+        let counts: [u32; 19] = [0; 19]
+        let small: [f32; 17] = [0.0; 17]
+        let indices: [u32; 6] = [0; 6]
+        let state: [f32; 16] = [0.0; 16]
+        let input: [f32; 11] = [0.0; 11]
+        let uniforms: [f32; 424] = [0.0; 424]
+        popcorn_sizes(mut sizes)
+        popcorn_build(mut small, mut indices, mut counts)
+        popcorn_kernel(mut small, mut indices, mut counts)
+        let instances: [f32; 8] = [0.0; 8]
+        popcorn_frame(mut state, input, mut uniforms, mut instances, mut small, mut counts)
+        let state = Game {}
+        let game_input: [f32; 18] = [0.0; 18]
+        let events: [f32; 97] = [0.0; 97]
+        let hud: [u32; 24] = [0; 24]
+        let big: [f32; 16] = [0.0; 16]
+        let hero: [f32; 8] = [0.0; 8]
+        let pipe: [f32; 16] = [0.0; 16]
+        let sizes_game: [u32; 16] = [0; 16]
+        let probe: [f32; 12] = [0.0; 12]
+        popcorn_game_sizes(mut sizes_game)
+        popcorn_unit_mesh(0, mut small, mut indices, mut counts)
+        popcorn_play(mut state, game_input, mut uniforms, mut big, mut hero, mut pipe, mut events, mut hud)
+        popcorn_probe(state, mut probe)
+        return sizes[0] + counts[0]
+    }
+    0
+}

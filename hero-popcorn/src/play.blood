@@ -1,0 +1,263 @@
+/// One frame of the playable scene: devices, fixed steps, camera and the output buffers.
+namespace popcorn
+
+/// Stick with a radial dead zone, rescaled so that the edge of the zone is zero.
+pub fn stick(x: f32, y: f32) -> V3 {
+    let m = std.f32.hypot(x, y)
+    if m < PAD_DEAD_ZONE { return v3(0.0, 0.0, 0.0) }
+    let amount = std.f32.min((m - PAD_DEAD_ZONE) / (1.0 - PAD_DEAD_ZONE), 1.0)
+    v3(x / m * amount, y / m * amount, 0.0)
+}
+
+fn has(bits: u32, mask: u32) -> bool { bits & mask != 0 }
+
+fn Game.begin(mut g: Game) {
+    g.ready = 1
+    g.moving.balloon = BALLOON_LOW
+    g.finished = -1.0
+    g.motion.since_shot = 10.0
+    g.motion.since_double = 10.0
+    g.motion.victory = -1.0
+    g.seed = 1
+    g.respawn()
+    g.reach = VIEW_DISTANCE
+}
+
+fn Game.menu_pick(mut g: Game, mut events: [f32], item: u32) {
+    g.event(mut events, V_MENU, 1.0, 0.0)
+    if item == 0 { g.paused = 0 }
+    if item == 1 { g.event(mut events, V_SOUND_TOGGLE, 1.0, 0.0) }
+    if item == 2 {
+        g.paused = 0
+        g.fade = 0.001
+        g.respawned = 0
+    }
+    if item == 3 {
+        g.kernels = 0
+        g.tickets = 0
+        g.checkpoint = 0
+        g.combo = 0
+        for i in 0..TARGET_COUNT.to_u64() {
+            g.hits[i] = 0.0
+        }
+        for i in 0..KERNEL_COUNT.to_u64() {
+            g.pulls[i] = v3(0.0, 0.0, 0.0)
+        }
+        g.moving = Moving { time: g.moving.time, balloon: BALLOON_LOW }
+        g.finished = -1.0
+        g.motion.victory = -1.0
+        g.paused = 0
+        g.respawn()
+    }
+}
+
+/// Camera behind the hero, held out of walls.
+fn Game.follow(mut g: Game, world: [Block], alpha: f32, aspect: f32, dt: f32, reduced: bool) {
+    let player = g.before.mix(g.body.position(), alpha)
+    let b = g.body
+    let want_ahead = v3(b.vx, 0.0, b.vz).scale(LOOK_AHEAD)
+    g.ahead = g.ahead.mix(want_ahead, ease(3.0, dt))
+    let right = v3(0.0 - std.f32.cos(g.yaw), 0.0, std.f32.sin(g.yaw))
+    // Under a low roof the camera stays low and level, to look along the passage.
+    // The same holds for a few steps past the exit, while the roof is still behind.
+    let roofed = false
+    for s in world {
+        if s.kind == K_ROOF && player.x > s.min.x - 0.2 && player.x < s.max.x + 0.2 && player.z > s.min.z - 0.6 && player.z < s.max.z + 2.2 && player.y < s.min.y { roofed = true }
+    }
+    let height: f32 = if roofed { 0.62 } else if b.crouched != 0 { 0.95 } else { 1.3 }
+    let goal = player.add(v3(0.0, height, 0.0))
+    // Height follows calmly in a jump and quickly on the ground or in a long fall.
+    let rate: f32 = if b.grounded != 0 || std.f32.abs(goal.y - g.look_at.y) > 1.6 { 11.0 } else { 3.5 }
+    g.look_at = v3(goal.x, g.look_at.y + (goal.y - g.look_at.y) * ease(rate, dt), goal.z)
+    let pivot = g.look_at
+    let shoulder: f32 = if aspect < 1.0 || roofed { 0.0 } else { VIEW_SHOULDER }
+    let side = right.scale(shoulder)
+    let room = ray_solids(world, pivot, side.unit(), shoulder + 0.001, 0.15)
+    let target = pivot.add(side.scale(if shoulder > 0.0 { std.f32.min(room / shoulder, 1.0) } else { 0.0 })).add(g.ahead)
+    if ray_solids(world, pivot, g.ahead.unit(), g.ahead.length(), 0.15) < g.ahead.length() { target = target.sub(g.ahead) }
+
+    let pitch = (if roofed { std.f32.clamp(g.pitch, -0.05, 0.07) } else { g.pitch }) - g.kick * 0.035
+    let fw = v3(std.f32.sin(g.yaw) * std.f32.cos(pitch), 0.0 - std.f32.sin(pitch), std.f32.cos(g.yaw) * std.f32.cos(pitch))
+    let want = VIEW_DISTANCE * (if aspect < 1.0 { 1.18 } else { 1.0 })
+    // For the camera the roofs of the tents are wider than their walls.
+    let walls: Vec<Block> = []
+    for s in world {
+        if s.kind == K_TENT {
+            walls.push(Block { min: s.min.sub(v3(0.45, 0.0, 0.45)), max: s.max.add(v3(0.45, 0.6, 0.45)), kind: s.kind, id: s.id, shift: s.shift })
+        } else {
+            walls.push(s)
+        }
+    }
+    let room_back = ray_solids(walls.view_of(), target, fw.scale(-1.0), want + 0.3, 0.22) - 0.05
+    let allowed = std.f32.clamp(room_back, 1.1, want)
+    // In at once, out slowly, so a wall never covers the hero.
+    g.reach = if allowed < g.reach { allowed } else { g.reach + (allowed - g.reach) * ease(2.5, dt) }
+    g.forward = fw
+    g.eye = target.sub(fw.scale(g.reach))
+    // With a wall at its back the camera rises and looks down over the hat.
+    let tight = if roofed { 0.0 } else { std.f32.max(2.6 - g.reach, 0.0) }
+    if tight > 0.0 {
+        g.eye.y += tight * 1.3
+        g.forward = target.add(v3(0.0, -0.3 * tight, 0.0)).sub(g.eye).unit()
+    }
+    if !reduced && g.shake > 0.0 {
+        let amount = g.shake * g.shake * SHAKE_SIZE
+        g.eye = g.eye.add(v3(sin_turn(g.clock * 13.0) * amount, sin_turn(g.clock * 17.0 + 0.3) * amount, sin_turn(g.clock * 11.0 + 0.7) * amount))
+    }
+}
+
+pub fn Game.advance(mut g: Game, input: [f32], mut events: [f32]) {
+    if g.ready == 0 { g.begin() }
+    events[0] = 0.0
+    let dt = std.f32.clamp(input[0], 0.0, 0.1)
+    let aspect = std.f32.max(input[1], 0.1)
+    let reduced = input[2] > 0.5
+    let keys = input[3].to_u32()
+    let pad = input[11].to_u32()
+    let touch = input[14].to_u32()
+    let left = stick(input[7], input[8])
+    let right = stick(input[9], input[10])
+    let thumb = stick(input[12], input[13])
+
+    // The hints follow the device used last.
+    let moved = std.f32.abs(input[4]) + std.f32.abs(input[5]) > 0.5
+    if keys != 0 || moved { g.device = 0 }
+    if pad != 0 || left.length() > 0.0 || right.length() > 0.0 { g.device = 1 }
+    if touch != 0 || thumb.length() > 0.0 || input[15] != 0.0 { g.device = 2 }
+
+    let bits = keys | pad | touch
+    let pressed = bits & ~g.previous_bits
+    g.previous_bits = bits
+    if bits != 0 || thumb.length() > 0.0 || left.length() > 0.0 { g.started = 1 }
+
+    let action = input[17].to_u32()
+    if has(pressed, IN_PAUSE) {
+        g.paused = 1 - g.paused
+        g.menu = 0
+        g.event(mut events, V_MENU, 1.0, 0.0)
+    }
+    // Losing the pointer lock or the focus pauses without toggling.
+    if action == 9 && g.paused == 0 {
+        g.paused = 1
+        g.menu = 0
+    }
+    if g.paused != 0 {
+        let tilt: u32 = if left.y < -0.5 { 1 } else if left.y > 0.5 { 2 } else { 0 }
+        let flick = if tilt != g.stick_menu { tilt } else { 0 }
+        g.stick_menu = tilt
+        if has(pressed, IN_UP) || flick == 1 {
+            g.menu = (g.menu + 3) % 4
+            g.event(mut events, V_MENU, 1.2, 0.0)
+        }
+        if has(pressed, IN_DOWN) || flick == 2 {
+            g.menu = (g.menu + 1) % 4
+            g.event(mut events, V_MENU, 1.2, 0.0)
+        }
+        if has(pressed, IN_JUMP | IN_CONFIRM) { g.menu_pick(mut events, g.menu) }
+    }
+    if action >= 1 && action <= 4 { g.menu_pick(mut events, action - 1) }
+
+    if g.paused == 0 {
+        if has(pressed, IN_JUMP) { g.jump_latch = 1 }
+        // Look.
+        let turn = input[4] * MOUSE_YAW + right.x * STICK_YAW * dt + input[15] * TOUCH_YAW
+        let tip = input[5] * MOUSE_PITCH + right.y * STICK_PITCH * dt + input[16] * TOUCH_YAW * 0.6
+        g.yaw = wrap_angle(g.yaw - turn)
+        g.pitch = std.f32.clamp(g.pitch + tip, -0.55, 1.15)
+        g.since_look = if turn != 0.0 || tip != 0.0 { 0.0 } else { g.since_look + dt }
+
+        // Move, relative to the camera.
+        let x: f32 = (if has(bits, IN_RIGHT) { 1.0 } else { 0.0 }) - (if has(bits, IN_LEFT) { 1.0 } else { 0.0 })
+        let y: f32 = (if has(bits, IN_UP) { 1.0 } else { 0.0 }) - (if has(bits, IN_DOWN) { 1.0 } else { 0.0 })
+        if left.length() > 0.0 {
+            x = left.x
+            y = 0.0 - left.y
+        }
+        if thumb.length() > 0.0 {
+            x = thumb.x
+            y = 0.0 - thumb.y
+        }
+        let length = std.f32.max(std.f32.hypot(x, y), 1.0)
+        let sn = std.f32.sin(g.yaw)
+        let cs = std.f32.cos(g.yaw)
+        let mx = (sn * y - cs * x) / length
+        let mz = (cs * y + sn * x) / length
+        let amount = std.f32.hypot(mx, mz)
+
+        // Legs follow the movement; the upper body follows the camera while shooting.
+        let shooting = has(bits, IN_SHOOT) || g.motion.since_shot < 0.8
+        if amount > 0.1 || shooting {
+            let heading = if amount > 0.1 { std.f32.atan2(mx, mz) } else { g.yaw }
+            if shooting && std.f32.abs(wrap_angle(g.yaw - heading)) > 1.75 { heading = g.yaw }
+            if shooting && amount <= 0.1 && std.f32.abs(wrap_angle(g.yaw - g.facing)) < 0.9 { heading = g.facing }
+            if g.body.slide <= 0.0 { g.facing = wrap_angle(g.facing + wrap_angle(heading - g.facing) * ease(13.0, dt)) }
+        }
+        let aim_goal = if shooting { std.f32.clamp(wrap_angle(g.yaw - g.facing), -1.2, 1.9) } else { 0.0 }
+        g.motion.aim_turn += (aim_goal - g.motion.aim_turn) * ease(16.0, dt)
+        let pitch_goal = if shooting { std.f32.clamp((VIEW_PITCH - g.pitch) * 0.85, -0.35, 0.5) } else { 0.0 }
+        g.motion.aim_pitch += (pitch_goal - g.motion.aim_pitch) * ease(14.0, dt)
+
+        // The camera drifts behind a forward run when nobody turns it.
+        if g.since_look > FOLLOW_AFTER && amount > 0.3 && y > 0.5 {
+            g.yaw = wrap_angle(g.yaw + wrap_angle(std.f32.atan2(mx, mz) - g.yaw) * ease(0.9, dt))
+        }
+
+        // Shooting: a press starts the charge, the release fires.
+        g.cooldown = std.f32.max(g.cooldown - dt, 0.0)
+        if has(bits, IN_SHOOT) {
+            if g.cooldown <= 0.0 { g.charging = 1 }
+            if g.charging != 0 { g.motion.charge = std.f32.min(g.motion.charge + dt / CHARGE_SECONDS, 1.0) }
+        }
+        if g.charging != 0 && !has(bits, IN_SHOOT) {
+            let world = solids(g.moving, STEP)
+            g.fire(mut events, world.view_of(), g.motion.charge, reduced)
+            g.charging = 0
+            g.motion.charge = 0.0
+        }
+
+        if has(pressed, IN_RESTART) && g.fade <= 0.0 {
+            g.fade = 0.001
+            g.respawned = 0
+            g.event(mut events, V_RESPAWN, 1.0, 0.0)
+        }
+        if g.fade > 0.0 {
+            g.fade += dt
+            if g.fade >= FALL_FADE_SECONDS && g.respawned == 0 {
+                g.respawn()
+                g.respawned = 1
+            }
+            if g.fade >= FALL_FADE_SECONDS * 2.0 { g.fade = 0.0 }
+        }
+
+        g.shake = std.f32.max(g.shake - dt * SHAKE_DECAY, 0.0)
+        g.kick *= std.f32.exp(0.0 - 12.0 * dt)
+        // A hit holds the world still for a moment.
+        let time = dt
+        if g.freeze > 0.0 {
+            let held = std.f32.min(g.freeze, time)
+            g.freeze -= held
+            time -= held
+        }
+        g.accum += time
+        loop (steps: u32 = 0) {
+            if g.accum < STEP || steps >= 12 { break }
+            g.accum -= STEP
+            let intent = Intent {
+                move_x: mx,
+                move_z: mz,
+                sprint: has(bits, IN_SPRINT),
+                jump_pressed: g.jump_latch != 0,
+                jump_held: has(bits, IN_JUMP),
+                crouch: has(bits, IN_CROUCH)
+            }
+            g.jump_latch = 0
+            g.tick(intent, mut events, reduced)
+            continue(steps + 1)
+        }
+    }
+
+    let world = solids(g.moving, STEP)
+    g.follow(world.view_of(), clamp01(g.accum / STEP), aspect, dt, reduced)
+    let fast = if reduced { 0.0 } else { g.motion.sprint * g.motion.run + g.motion.slide * 0.7 }
+    g.widen += (clamp01(fast) - g.widen) * ease(6.0, dt)
+}

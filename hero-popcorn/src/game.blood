@@ -1,0 +1,571 @@
+/// The playable scene: state, input, shooting, targets, collectibles, particles and camera.
+///
+/// input: 0 dt, 1 aspect, 2 reduced, 3 keyboard and mouse bits, 4 mouse dx, 5 mouse dy, 6 pad connected,
+/// 7 lx, 8 ly, 9 rx, 10 ry, 11 pad bits, 12 touch x, 13 touch y, 14 touch bits, 15 look dx, 16 look dy, 17 menu action.
+namespace popcorn
+
+pub const INPUT_FLOATS: u64 = 18
+pub const HUD_WORDS: u64 = 24
+pub const EVENT_FLOATS: u64 = 97
+
+// Bits shared by the three devices.
+pub const IN_UP: u32 = 1
+pub const IN_DOWN: u32 = 2
+pub const IN_LEFT: u32 = 4
+pub const IN_RIGHT: u32 = 8
+pub const IN_JUMP: u32 = 16
+pub const IN_CROUCH: u32 = 32
+pub const IN_SHOOT: u32 = 64
+pub const IN_SPRINT: u32 = 128
+pub const IN_RESTART: u32 = 256
+pub const IN_PAUSE: u32 = 512
+pub const IN_CONFIRM: u32 = 1024
+
+pub const V_SHOT: f32 = 1.0
+pub const V_STEP: f32 = 3.0
+pub const V_JUMP: f32 = 4.0
+pub const V_DOUBLE: f32 = 5.0
+pub const V_LAND: f32 = 6.0
+pub const V_COLLECT: f32 = 7.0
+pub const V_HIT: f32 = 8.0
+pub const V_CRATE: f32 = 9.0
+pub const V_BOUNCE: f32 = 10.0
+pub const V_BRIDGE: f32 = 11.0
+pub const V_TICKET: f32 = 12.0
+pub const V_RESPAWN: f32 = 13.0
+pub const V_FIREWORK: f32 = 14.0
+pub const V_CHECKPOINT: f32 = 15.0
+pub const V_MENU: f32 = 16.0
+pub const V_SOUND_TOGGLE: f32 = 17.0
+pub const V_RUMBLE: f32 = 18.0
+pub const V_SLIDE: f32 = 19.0
+pub const V_PUFF: f32 = 20.0
+
+pub const PARTICLES: u64 = 320
+pub const PARTICLE_STRIDE: u64 = 12
+pub const SHOTS: u64 = 8
+pub const SHOT_STRIDE: u64 = 8
+
+pub const P_SHELL: u32 = 0
+pub const P_SMOKE: u32 = 1
+pub const P_CHUNK: u32 = 2
+pub const P_DUST: u32 = 3
+pub const P_SPARK: u32 = 4
+
+@repr(C)
+pub struct Game {
+    ready: u32 = 0
+    clock: f32 = 0.0
+    accum: f32 = 0.0
+    body: Body = Body {}
+    before: V3 = V3 {}
+    moving: Moving = Moving {}
+    motion: Motion = Motion {}
+    facing: f32 = 0.0
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    reach: f32 = 0.0
+    look_at: V3 = V3 {}
+    eye: V3 = V3 {}
+    forward: V3 = V3 {}
+    ahead: V3 = V3 {}
+    since_look: f32 = 0.0
+    widen: f32 = 0.0
+    shake: f32 = 0.0
+    kick: f32 = 0.0
+    previous_bits: u32 = 0
+    device: u32 = 0
+    started: u32 = 0
+    paused: u32 = 0
+    menu: u32 = 0
+    stick_menu: u32 = 0
+    jump_latch: u32 = 0
+    cooldown: f32 = 0.0
+    charging: u32 = 0
+    still: f32 = 0.0
+    stride: f32 = 0.0
+    checkpoint: u32 = 0
+    fade: f32 = 0.0
+    respawned: u32 = 0
+    kernels: u32 = 0
+    tickets: u32 = 0
+    pulls: [V3; 20] = [V3 {}; 20]
+    hits: [f32; 17] = [0.0; 17]
+    combo: u32 = 0
+    combo_time: f32 = 0.0
+    freeze: f32 = 0.0
+    finished: f32 = -1.0
+    next_rocket: f32 = 0.0
+    shots: [f32; 64] = [0.0; 64]
+    particles: [f32; 3840] = [0.0; 3840]
+    next_particle: u32 = 0
+    seed: u32 = 1
+}
+
+pub fn Game.random(mut g: Game) -> f32 {
+    g.seed = g.seed % 1_000_000 + 1
+    hash(g.seed * 7)
+}
+fn Game.spread(mut g: Game, size: f32) -> f32 { (g.random() - 0.5) * 2.0 * size }
+
+pub fn Game.event(mut g: Game, mut events: [f32], id: f32, a: f32, b: f32) {
+    let n = events[0].to_u64()
+    if n >= 32 { return }
+    events[1 + n * 3] = id
+    events[2 + n * 3] = a
+    events[3 + n * 3] = b
+    events[0] = (n + 1).to_f32()
+}
+
+fn Game.particle(mut g: Game, kind: u32, color: u32, p: V3, v: V3, life: f32, size: f32, floor: f32) {
+    let o = (g.next_particle.to_u64() % PARTICLES) * PARTICLE_STRIDE
+    g.next_particle = (g.next_particle + 1) % 100_000
+    g.particles[o] = p.x
+    g.particles[o + 1] = p.y
+    g.particles[o + 2] = p.z
+    g.particles[o + 3] = v.x
+    g.particles[o + 4] = v.y
+    g.particles[o + 5] = v.z
+    g.particles[o + 6] = life
+    g.particles[o + 7] = size
+    g.particles[o + 8] = (kind * 16 + color).to_f32()
+    g.particles[o + 9] = floor
+    g.particles[o + 10] = 0.0
+    g.particles[o + 11] = g.random() * 6.0
+}
+
+/// A shower of pieces around a point.
+pub fn Game.burst(mut g: Game, count: u32, kind: u32, color: u32, p: V3, speed: f32, size: f32, life: f32, floor: f32) {
+    for _ in 0..count {
+        let v = v3(g.spread(speed), g.random() * speed * 1.1 + speed * 0.2, g.spread(speed))
+        let grow = 0.65 + g.random() * 0.7
+        g.particle(kind, color, p.add(v3(g.spread(0.12), g.spread(0.12), g.spread(0.12))), v, life * grow, size * grow, floor)
+    }
+}
+
+fn Game.dust(mut g: Game, count: u32, speed: f32) {
+    let p = g.body.position()
+    for i in 0..count {
+        let turn = (i.to_f32() + g.random()) / count.to_f32()
+        let v = v3(cos_turn(turn) * speed, 0.3 + g.random() * 0.5, sin_turn(turn) * speed)
+        g.particle(P_DUST, 7, p.add(v3(cos_turn(turn) * 0.2, 0.06, sin_turn(turn) * 0.2)), v, 0.35 + g.random() * 0.2, 0.07 + g.random() * 0.07, p.y)
+    }
+}
+
+fn Game.move_particles(mut g: Game, dt: f32) {
+    for i in 0..PARTICLES {
+        let o = i * PARTICLE_STRIDE
+        if g.particles[o + 6] <= 0.0 { continue }
+        g.particles[o + 6] -= dt
+        g.particles[o + 10] += dt
+        let kind = g.particles[o + 8].to_u32() / 16
+        let gravity: f32 = if kind == P_SHELL || kind == P_CHUNK { 14.0 } else if kind == P_SPARK { 3.2 } else if kind == P_SMOKE { -0.8 } else { 1.0 }
+        let drag: f32 = if kind == P_SMOKE || kind == P_DUST { 4.0 } else if kind == P_SPARK { 1.3 } else { 0.2 }
+        let keep = std.f32.exp(0.0 - drag * dt)
+        g.particles[o + 3] *= keep
+        g.particles[o + 4] = g.particles[o + 4] * keep - gravity * dt
+        g.particles[o + 5] *= keep
+        g.particles[o] += g.particles[o + 3] * dt
+        g.particles[o + 1] += g.particles[o + 4] * dt
+        g.particles[o + 2] += g.particles[o + 5] * dt
+        let rest = g.particles[o + 9] + g.particles[o + 7] * 0.5
+        if (kind == P_SHELL || kind == P_CHUNK) && g.particles[o + 1] < rest && g.particles[o + 4] < 0.0 {
+            g.particles[o + 1] = rest
+            g.particles[o + 4] *= -0.45
+            g.particles[o + 3] *= 0.65
+            g.particles[o + 5] *= 0.65
+        }
+    }
+}
+
+fn wrap_angle(a: f32) -> f32 { a - std.f32.floor(a / std.f32.TAU + 0.5) * std.f32.TAU }
+
+fn ease(rate: f32, dt: f32) -> f32 { 1.0 - std.f32.exp(0.0 - rate * dt) }
+
+/// Transform from the model of the hero to the world.
+pub fn hero_root(p: V3, facing: f32, land: f32, crouch: f32, air_stretch: f32) -> Xf {
+    let tall = 1.0 - land * 0.22 - crouch * 0.32 + air_stretch
+    let wide = 1.0 + land * 0.14 + crouch * 0.10 - air_stretch * 0.5
+    translate(p).then(rot_y(facing)).then(frame_of(v3(0.0, 0.0, 0.0), v3(HERO_SCALE * wide, 0.0, 0.0), v3(0.0, HERO_SCALE * tall, 0.0), v3(0.0, 0.0, HERO_SCALE * wide)))
+}
+
+pub fn Game.hero_bones(g: Game, at_point: V3, calm: bool) -> Vec<Xf> {
+    let m = g.motion
+    let bones = pose(play_channels(g.clock, m, calm))
+    let stretch: f32 = if m.air > 0.0 { std.f32.clamp(std.f32.abs(m.rise) * 0.009, 0.0, 0.11) * m.air } else { 0.0 }
+    let root = hero_root(at_point, g.facing, m.land, m.crouch, stretch)
+    for i in 0..bones.len() {
+        bones[i] = root.then(bones[i])
+    }
+    bones
+}
+
+/// First distance at which a ray meets a solid grown by `grow`.
+fn ray_solids(world: [Block], from: V3, dir: V3, limit: f32, grow: f32) -> f32 {
+    let best = limit
+    for s in world {
+        let t0: f32 = 0.0
+        let t1 = best
+        for axis in 0..3 {
+            let o = if axis == 0 { from.x } else if axis == 1 { from.y } else { from.z }
+            let d = if axis == 0 { dir.x } else if axis == 1 { dir.y } else { dir.z }
+            let low = (if axis == 0 { s.min.x } else if axis == 1 { s.min.y } else { s.min.z }) - grow
+            let high = (if axis == 0 { s.max.x } else if axis == 1 { s.max.y } else { s.max.z }) + grow
+            if std.f32.abs(d) < 0.00001 {
+                if o < low || o > high { t1 = -1.0 }
+                continue
+            }
+            let a = (low - o) / d
+            let b = (high - o) / d
+            t0 = std.f32.max(t0, std.f32.min(a, b))
+            t1 = std.f32.min(t1, std.f32.max(a, b))
+        }
+        if t0 <= t1 && t0 > 0.0 { best = t0 }
+    }
+    best
+}
+
+/// The point that the middle of the screen looks at, pulled to a near target.
+pub fn Game.aim_point(g: Game, world: [Block]) -> V3 {
+    let player = g.body.position().add(v3(0.0, 0.8, 0.0))
+    // Only what is beyond the hero counts.
+    let skip = std.f32.max(player.sub(g.eye).dot(g.forward), 0.0)
+    let from = g.eye.add(g.forward.scale(skip))
+    let distance = ray_solids(world, from, g.forward, 40.0, 0.0)
+    let point = from.add(g.forward.scale(distance))
+    let best: f32 = if g.device == 0 { 0.996 } else { AIM_ASSIST_COS - 0.012 }
+    let near: f32 = 30.0
+    for i in 0..TARGET_COUNT {
+        if g.hits[i.to_u64()] > 0.0 { continue }
+        let c = target_center(i, g.moving.time)
+        let to = c.sub(from)
+        let d = to.length()
+        if d > near || d < 0.5 { continue }
+        // A wider cone for what is close.
+        let cone = best - std.f32.max(8.0 - d, 0.0) * 0.004
+        if to.scale(1.0 / d).dot(g.forward) < cone { continue }
+        let muzzle = player
+        let line = c.sub(muzzle)
+        if ray_solids(world, muzzle, line.unit(), line.length(), -0.05) < line.length() - 0.9 { continue }
+        near = d
+        point = c
+    }
+    point
+}
+
+fn Game.fire(mut g: Game, mut events: [f32], world: [Block], power: f32, reduced: bool) {
+    let bones = g.hero_bones(g.body.position(), reduced)
+    let kettle = bones[B_KETTLE.to_u64()]
+    let muzzle = kettle.point(cannon_at(MUZZLE_T + 0.05, 0.0, 0.0))
+    let goal = g.aim_point(world)
+    // A muzzle inside a wall would shoot through it, so the shot then starts at the chest.
+    let chest = g.body.position().add(v3(0.0, 0.75, 0.0))
+    let out = muzzle.sub(chest)
+    let from = if ray_solids(world, chest, out.unit(), out.length(), 0.0) < out.length() { chest } else { muzzle }
+    let to = goal.sub(from)
+    let distance = std.f32.max(to.length(), 1.0)
+    let velocity = to.scale(SHOT_SPEED / distance)
+    let lift = 0.5 * SHOT_GRAVITY * distance / SHOT_SPEED
+    for i in 0..SHOTS {
+        let o = i * SHOT_STRIDE
+        if g.shots[o + 6] > 0.0 { continue }
+        g.shots[o] = from.x
+        g.shots[o + 1] = from.y
+        g.shots[o + 2] = from.z
+        g.shots[o + 3] = velocity.x
+        g.shots[o + 4] = velocity.y + lift
+        g.shots[o + 5] = velocity.z
+        g.shots[o + 6] = SHOT_LIFE
+        g.shots[o + 7] = power
+        break
+    }
+    g.motion.since_shot = 0.0
+    g.motion.shot_power = power
+    g.cooldown = SHOT_COOLDOWN
+    g.kick = std.f32.max(g.kick, 0.35 + power * 0.65)
+    g.shake = std.f32.max(g.shake, power * 0.55)
+    let dir = velocity.unit()
+    let floor = floor_below(world, g.body.x, g.body.y, g.body.z, BODY_RADIUS)
+    for _ in 0..SMOKE_PER_SHOT + (power * 6.0).to_u32() {
+        let v = dir.scale(1.0 + g.random() * 3.0).add(v3(g.spread(0.9), g.spread(0.9), g.spread(0.9)))
+        g.particle(P_SMOKE, 1, muzzle, v, 0.3 + g.random() * 0.25, 0.14 + g.random() * 0.12 + power * 0.08, floor)
+    }
+    // Spent shells fall out to the side and bounce.
+    let side = v3(0.0 - dir.z, 0.0, dir.x)
+    for _ in 0..SHELLS_PER_SHOT + (power * 10.0).to_u32() {
+        let v = side.scale(1.5 + g.random() * 1.5).add(v3(g.spread(0.8), 2.0 + g.random() * 2.5, g.spread(0.8)))
+        g.particle(P_SHELL, 0, muzzle.sub(dir.scale(0.45)), v, 0.9 + g.random() * 0.6, 0.07 + g.random() * 0.04, floor)
+    }
+    for i in 0..3 {
+        let v = dir.scale(5.0 + i.to_f32() * 2.0).add(v3(g.spread(1.4), g.spread(1.4), g.spread(1.4)))
+        g.particle(P_SPARK, 3, muzzle, v, 0.14, 0.16 + power * 0.1, floor)
+    }
+    g.event(mut events, V_SHOT, power, 0.0)
+    g.event(mut events, V_RUMBLE, 0.25 + power * 0.7, 0.08 + power * 0.14)
+}
+
+fn Game.strike(mut g: Game, mut events: [f32], world: [Block], i: u32) {
+    let spot = target_spot(i)
+    let c = target_center(i, g.moving.time)
+    g.hits[i.to_u64()] = std.f32.max(g.moving.time, 0.001)
+    g.combo = if g.combo_time > 0.0 { g.combo + 1 } else { 0 }
+    g.combo_time = COMBO_SECONDS
+    g.freeze = HIT_STOP
+    g.shake = std.f32.max(g.shake, 0.5)
+    let color: u32 = if spot.kind == T_BOTTLE { 6 } else if spot.kind == T_CRATE { 5 } else { 3 }
+    let floor = floor_below(world, c.x, c.y, c.z, 0.3)
+    g.burst(PIECES_PER_HIT, P_CHUNK, color, c, 3.6, 0.22, 1.1, floor)
+    g.burst(14, P_SHELL, 0, c, 3.8, 0.09, 1.0, floor)
+    g.burst(6, P_SMOKE, 1, c, 1.6, 0.26, 0.45, floor)
+    let pitch = 1.0 + std.num.min(g.combo, 12).to_f32() * 0.085
+    g.event(mut events, if spot.kind == T_CRATE { V_CRATE } else { V_HIT }, pitch, 0.0)
+    g.event(mut events, V_RUMBLE, 0.5, 0.12)
+    if spot.kind == T_LEVER { g.event(mut events, V_BRIDGE, 1.0, 0.0) }
+    if spot.kind == T_CRATE {
+        // The bottom crate takes the one on top with it.
+        let number = i - (LEVER_TARGET + 1)
+        g.moving.broken |= 1 << number
+        if number == 0 && g.hits[i.to_u64() + 1] == 0.0 { g.strike(mut events, world, i + 1) }
+    }
+}
+
+fn Game.move_shots(mut g: Game, mut events: [f32], world: [Block], dt: f32) {
+    for i in 0..SHOTS {
+        let o = i * SHOT_STRIDE
+        if g.shots[o + 6] <= 0.0 { continue }
+        g.shots[o + 6] -= dt
+        g.shots[o + 4] -= SHOT_GRAVITY * dt
+        let power = g.shots[o + 7]
+        let radius = 0.2 + power * 0.35
+        let from = v3(g.shots[o], g.shots[o + 1], g.shots[o + 2])
+        let step = v3(g.shots[o + 3], g.shots[o + 4], g.shots[o + 5]).scale(dt)
+        let to = from.add(step)
+        g.shots[o] = to.x
+        g.shots[o + 1] = to.y
+        g.shots[o + 2] = to.z
+        let done = false
+        for t in 0..TARGET_COUNT {
+            if g.hits[t.to_u64()] > 0.0 { continue }
+            let c = target_center(t, g.moving.time)
+            // Distance from the target to the path of this step, so that fast shots cannot skip it.
+            let k = clamp01(c.sub(from).dot(step) / std.f32.max(step.dot(step), 0.000001))
+            if c.sub(from.add(step.scale(k))).length() < target_radius(target_spot(t).kind) + radius {
+                g.strike(mut events, world, t)
+                done = true
+                break
+            }
+        }
+        if !done {
+            let length = step.length()
+            if ray_solids(world, from, step.scale(1.0 / std.f32.max(length, 0.0001)), length, 0.0) < length { done = true }
+        }
+        if done {
+            g.shots[o + 6] = 0.0
+            g.burst(6 + (power * 8.0).to_u32(), P_SHELL, 0, from, 2.6 + power * 2.0, 0.08, 0.7, floor_below(world, from.x, from.y, from.z, 0.1))
+            g.burst(3, P_SMOKE, 1, from, 1.0, 0.18, 0.35, -30.0)
+            g.event(mut events, V_PUFF, power, 0.0)
+        } else {
+            // A trail of stray kernels.
+            if g.random() < 0.4 { g.particle(P_SHELL, 0, from, v3(g.spread(0.5), g.spread(0.5), g.spread(0.5)), 0.22, 0.06, -30.0) }
+        }
+    }
+}
+
+fn Game.collect(mut g: Game, mut events: [f32], dt: f32) {
+    let body = g.body.position().add(v3(0.0, 0.6, 0.0))
+    for i in 0..KERNEL_COUNT {
+        if g.kernels & (1 << i) != 0 { continue }
+        let n = i.to_u64()
+        let at_point = golden_at(i).add(g.pulls[n])
+        let to = body.sub(at_point)
+        let d = to.length()
+        // The one in the crate waits until the crate breaks.
+        if i == 11 && g.moving.broken & 1 == 0 { continue }
+        if d < MAGNET_RADIUS { g.pulls[n] = g.pulls[n].add(to.scale(ease(9.0, dt))) }
+        if d < COLLECT_RADIUS {
+            g.kernels |= 1 << i
+            let count = g.count_kernels()
+            g.burst(8, P_SPARK, 3, at_point, 2.2, 0.08, 0.45, -30.0)
+            g.event(mut events, V_COLLECT, 1.0 + count.to_f32() * 0.035, 0.0)
+        }
+    }
+    for i in 0..TICKET_COUNT {
+        if g.tickets & (1 << i) != 0 { continue }
+        if body.sub(ticket_at(i)).length() < 0.95 {
+            g.tickets |= 1 << i
+            g.burst(16, P_SPARK, 2, ticket_at(i), 3.0, 0.1, 0.7, -30.0)
+            g.event(mut events, V_TICKET, 1.0, 0.0)
+            g.event(mut events, V_RUMBLE, 0.6, 0.2)
+        }
+    }
+}
+
+pub fn Game.count_kernels(g: Game) -> u32 {
+    let n: u32 = 0
+    for i in 0..KERNEL_COUNT {
+        if g.kernels & (1 << i) != 0 { n += 1 }
+    }
+    n
+}
+
+fn Game.respawn(mut g: Game) {
+    let c = checkpoint(g.checkpoint)
+    g.body = Body { x: c.x, y: c.y + 0.05, z: c.z }
+    g.before = g.body.position()
+    g.facing = 0.0
+    g.yaw = 0.0
+    g.pitch = VIEW_PITCH
+    g.look_at = c.add(v3(0.0, 1.2, 0.0))
+    g.ahead = v3(0.0, 0.0, 0.0)
+    g.moving.balloon = BALLOON_LOW
+    for i in 0..SHOTS {
+        g.shots[i * SHOT_STRIDE + 6] = 0.0
+    }
+}
+
+/// The parts of the level that move by themselves or react to the player.
+fn Game.move_level(mut g: Game, dt: f32) {
+    g.moving.time += dt
+    if g.hits[LEVER_TARGET.to_u64()] > 0.0 { g.moving.bridge = std.f32.min(g.moving.bridge + dt * 1.2, 1.0) }
+    // The balloon rises with a rider and comes down a while after he leaves.
+    if g.body.grounded != 0 && g.body.floor_kind == K_BALLOON {
+        g.moving.balloon = std.f32.min(g.moving.balloon + dt * 2.0, BALLOON_HIGH)
+        g.moving.balloon_wait = 2.5
+    } else {
+        g.moving.balloon_wait = std.f32.max(g.moving.balloon_wait - dt, 0.0)
+        if g.moving.balloon_wait <= 0.0 { g.moving.balloon = std.f32.max(g.moving.balloon - dt * 2.5, BALLOON_LOW) }
+    }
+    // Buckets sink under a landing and spring back.
+    for i in 0..BUCKET_COUNT.to_u64() {
+        let stood = g.body.grounded != 0 && g.body.floor_kind == K_BUCKET && g.body.floor_id.to_u64() == i
+        let goal: f32 = if stood { 0.14 } else { 0.0 }
+        g.moving.dip_speeds[i] += (goal - g.moving.dips[i]) * 160.0 * dt
+        g.moving.dip_speeds[i] *= std.f32.exp(0.0 - 9.0 * dt)
+        g.moving.dips[i] += g.moving.dip_speeds[i] * dt
+    }
+}
+
+/// One fixed step of everything that happens in the world.
+pub fn Game.tick(mut g: Game, i: Intent, mut events: [f32], reduced: bool) {
+    let dt = STEP
+    g.clock += dt
+    g.move_particles(dt)
+    g.combo_time = std.f32.max(g.combo_time - dt, 0.0)
+    g.move_level(dt)
+    let world = solids(g.moving, dt)
+    let before = g.body
+    g.before = before.position()
+    g.body.step(world.view_of(), i, dt)
+    let b = g.body
+
+    if b.events & E_JUMP != 0 {
+        g.event(mut events, V_JUMP, 1.0, 0.0)
+        g.dust(5, 1.6)
+        g.motion.land = -0.55
+    }
+    if b.events & E_DOUBLE != 0 {
+        g.motion.since_double = 0.0
+        let p = b.position()
+        g.burst(16, P_SHELL, 0, p.add(v3(0.0, 0.1, 0.0)), 3.0, 0.09, 0.8, floor_below(world.view_of(), p.x, p.y, p.z, 0.2))
+        for _ in 0..9 {
+            let v = v3(g.spread(2.5), -1.0 - g.random() * 2.0, g.spread(2.5))
+            g.particle(P_SMOKE, 1, p.add(v3(0.0, 0.15, 0.0)), v, 0.35 + g.random() * 0.2, 0.2 + g.random() * 0.12, -30.0)
+        }
+        g.kick = std.f32.max(g.kick, 0.3)
+        g.event(mut events, V_DOUBLE, 1.0, 0.0)
+        g.event(mut events, V_RUMBLE, 0.45, 0.1)
+    }
+    if b.events & E_LAND != 0 {
+        let force = clamp01((b.impact - 4.0) / 16.0)
+        g.motion.land_speed = 2.5 + force * 7.0
+        g.dust(6 + (force * 12.0).to_u32(), 1.5 + force * 2.5)
+        g.event(mut events, V_LAND, force, 0.0)
+        if force > 0.35 {
+            g.shake = std.f32.max(g.shake, force * 0.6)
+            g.event(mut events, V_RUMBLE, force * 0.6, 0.1)
+        }
+    }
+    if b.events & E_BOUNCE != 0 {
+        g.motion.land_speed = 8.0
+        g.dust(10, 2.2)
+        g.event(mut events, V_BOUNCE, 1.0, 0.0)
+        g.event(mut events, V_RUMBLE, 0.5, 0.15)
+    }
+    if b.events & E_SLIDE != 0 { g.event(mut events, V_SLIDE, 1.0, 0.0) }
+
+    // Landing spring.
+    g.motion.land_speed += (0.0 - g.motion.land) * 210.0 * dt
+    g.motion.land_speed *= std.f32.exp(0.0 - 11.0 * dt)
+    g.motion.land = std.f32.clamp(g.motion.land + g.motion.land_speed * dt, -0.8, 1.1)
+
+    // Stride and footsteps.
+    let speed = std.f32.hypot(b.vx, b.vz)
+    let on_ground = b.grounded != 0
+    if on_ground && speed > 0.4 && b.slide <= 0.0 {
+        let length: f32 = if b.crouched != 0 { 1.2 } else { 2.1 }
+        g.motion.phase += speed * dt / length
+        g.motion.phase -= std.f32.floor(g.motion.phase)
+        g.stride += speed * dt / length * 2.0
+        if g.stride >= 1.0 {
+            g.stride -= 1.0
+            g.event(mut events, V_STEP, speed / SPRINT_SPEED, 0.0)
+            g.dust(if i.sprint { 4 } else { 2 }, 0.9)
+        }
+    }
+    if b.slide > 0.0 && on_ground && g.random() < 0.35 { g.dust(2, 1.2) }
+
+    g.motion.run += ((if on_ground && b.slide <= 0.0 { clamp01(speed / RUN_SPEED) } else { 0.0 }) - g.motion.run) * ease(12.0, dt)
+    g.motion.sprint += (clamp01((speed - RUN_SPEED) / (SPRINT_SPEED - RUN_SPEED)) - g.motion.sprint) * ease(8.0, dt)
+    g.motion.air += ((if on_ground { 0.0 } else { 1.0 }) - g.motion.air) * ease(14.0, dt)
+    g.motion.rise = b.vy
+    g.motion.slide += ((if b.slide > 0.0 { 1.0 } else { 0.0 }) - g.motion.slide) * ease(14.0, dt)
+    g.motion.crouch += ((if b.crouched != 0 { 1.0 } else { 0.0 }) - g.motion.crouch) * ease(18.0, dt)
+    g.motion.since_shot += dt
+    g.motion.since_double += dt
+
+    let quiet = speed < 0.2 && on_ground && g.motion.charge <= 0.0 && g.motion.since_shot > 2.0 && b.crouched == 0
+    g.still = if quiet { g.still + dt } else { 0.0 }
+    g.motion.present += ((if g.still > 4.0 { 1.0 } else { 0.0 }) - g.motion.present) * ease(if quiet { 3.0 } else { 14.0 }, dt)
+
+    // Showing off, he turns to face the camera.
+    if g.still > 4.0 { g.facing = wrap_angle(g.facing + wrap_angle(g.yaw + std.f32.PI - 0.35 - g.facing) * ease(3.0, dt)) }
+
+    g.move_shots(mut events, world.view_of(), dt)
+    g.collect(mut events, dt)
+
+    // Checkpoints, the fall and the finish.
+    if on_ground {
+        for n in g.checkpoint + 1..CHECKPOINTS {
+            let c = checkpoint(n)
+            if b.z >= c.z - 1.0 && std.f32.abs(b.y - c.y) < 0.6 {
+                g.checkpoint = n
+                g.burst(14, P_SPARK, 3, b.position().add(v3(0.0, 1.6, 0.0)), 2.5, 0.055, 0.8, -30.0)
+                g.event(mut events, V_CHECKPOINT, 1.0, 0.0)
+            }
+        }
+    }
+    if b.y < checkpoint(g.checkpoint).y - 7.0 && g.fade <= 0.0 {
+        g.fade = 0.001
+        g.respawned = 0
+        g.event(mut events, V_RESPAWN, 1.0, 0.0)
+    }
+    if g.finished < 0.0 && b.z >= FINISH_Z && b.y > 8.5 && on_ground {
+        g.finished = 0.0
+        g.event(mut events, V_TICKET, 0.8, 0.0)
+    }
+    if g.finished >= 0.0 {
+        g.finished += dt
+        g.motion.victory = if speed < 0.3 && on_ground { g.finished } else { -1.0 }
+        g.next_rocket -= dt
+        if g.next_rocket <= 0.0 {
+            g.next_rocket = 0.28 + g.random() * 0.35
+            let p = v3(g.spread(8.0), 13.0 + g.random() * 5.0, 166.0 + g.spread(5.0))
+            let color = 1 + (g.random() * 3.9).to_u32()
+            for _ in 0..34 {
+                let d = v3(g.spread(1.0), g.spread(1.0), g.spread(1.0)).unit()
+                g.particle(P_SPARK, color, p, d.scale(3.5 + g.random() * 3.0), 0.9 + g.random() * 0.7, 0.16 + g.random() * 0.1, -30.0)
+            }
+            g.event(mut events, V_FIREWORK, 0.8 + g.random() * 0.5, 0.0)
+        }
+    }
+}

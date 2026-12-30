@@ -1,0 +1,269 @@
+/// The meshes of the park, and where the grass and the trees stand.
+namespace dog
+
+/// position 3, normal 3, color 3.
+pub const PROP_FLOATS: u64 = 9
+/// bone, tennis ball, flag, trunk, leaves, rock, box with cut edges.
+pub const PROP_MESHES: u64 = 7
+/// x, y, z, height, yaw, bend, tint.
+pub const BLADE_FLOATS: u64 = 7
+pub const DECOR: u64 = 180
+
+/// Counts of the shared buffers: vertices and indices.
+@derive(Copy)
+struct Cursor {
+    verts: u64 = 0
+    indices: u64 = 0
+}
+
+fn vertex(mut verts: [f32], mut c: Cursor, p: V3, n: V3, color: V3) -> u32 {
+    let o = c.verts * PROP_FLOATS
+    if o + PROP_FLOATS > verts.len() { return 0 }
+    verts[o] = p.x
+    verts[o + 1] = p.y
+    verts[o + 2] = p.z
+    verts[o + 3] = n.x
+    verts[o + 4] = n.y
+    verts[o + 5] = n.z
+    verts[o + 6] = color.x
+    verts[o + 7] = color.y
+    verts[o + 8] = color.z
+    c.verts += 1
+    (c.verts - 1).to_u32()
+}
+
+fn triangle(mut indices: [u32], mut c: Cursor, a: u32, b: u32, d: u32) {
+    if c.indices + 3 > indices.len() { return }
+    indices[c.indices] = a
+    indices[c.indices + 1] = b
+    indices[c.indices + 2] = d
+    c.indices += 3
+}
+
+/// An ellipsoid whose surface can be roughened.
+fn ball(mut verts: [f32], mut indices: [u32], mut c: Cursor, center: V3, radius: V3, rings: u32, sides: u32, rough: f32, color: V3) {
+    let first = c.verts.to_u32()
+    for r in 0..rings + 1 {
+        let polar = r.to_f32() / rings.to_f32() * std.f32.PI
+        for k in 0..sides {
+            let turn = k.to_f32() / sides.to_f32() * std.f32.TAU
+            let n = v3(std.f32.sin(polar) * std.f32.cos(turn), std.f32.cos(polar), std.f32.sin(polar) * std.f32.sin(turn))
+            let swell = 1.0 + noise(n.scale(2.4).add(center.scale(3.0))) * rough + noise(n.scale(6.0)) * rough * 0.5
+            let p = center.add(v3(n.x * radius.x, n.y * radius.y, n.z * radius.z).scale(swell))
+            let _ = vertex(mut verts, mut c, p, n, color.scale(1.0 + noise(n.scale(5.0)) * rough))
+        }
+    }
+    for r in 0..rings {
+        for k in 0..sides {
+            let a = first + r * sides + k
+            let b = first + r * sides + (k + 1) % sides
+            triangle(mut indices, mut c, a, b, b + sides)
+            triangle(mut indices, mut c, a, b + sides, a + sides)
+        }
+    }
+}
+
+fn rod(mut verts: [f32], mut indices: [u32], mut c: Cursor, from: V3, to: V3, wide: f32, narrow: f32, sides: u32, color: V3) {
+    let first = c.verts.to_u32()
+    let along = to.sub(from).unit()
+    let lead = if fabs(along.y) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }
+    let right = lead.cross(along).unit()
+    let up = along.cross(right)
+    for end in 0..2u32 {
+        for k in 0..sides {
+            let turn = k.to_f32() / sides.to_f32() * std.f32.TAU
+            let n = right.scale(std.f32.cos(turn)).add(up.scale(std.f32.sin(turn)))
+            let p = if end == 0 { from.add(n.scale(wide)) } else { to.add(n.scale(narrow)) }
+            let _ = vertex(mut verts, mut c, p, n, color)
+        }
+    }
+    for k in 0..sides {
+        let a = first + k
+        let b = first + (k + 1) % sides
+        triangle(mut indices, mut c, a, b, b + sides)
+        triangle(mut indices, mut c, a, b + sides, a + sides)
+    }
+}
+
+/// A unit box with cut edges. The position holds the corner signs and the color the sides that step
+/// in by the width of the cut, so that the shader can size it.
+fn cut_box(mut verts: [f32], mut indices: [u32], mut c: Cursor) {
+    let first = c.verts.to_u32()
+    for corner in 0..8u32 {
+        let s = v3(if (corner & 1) == 0 { -1.0 } else { 1.0 }, if (corner & 2) == 0 { -1.0 } else { 1.0 }, if (corner & 4) == 0 { -1.0 } else { 1.0 })
+        let _ = vertex(mut verts, mut c, s, v3(s.x, 0.0, 0.0), v3(0.0, 1.0, 1.0))
+        let _ = vertex(mut verts, mut c, s, v3(0.0, s.y, 0.0), v3(1.0, 0.0, 1.0))
+        let _ = vertex(mut verts, mut c, s, v3(0.0, 0.0, s.z), v3(1.0, 1.0, 0.0))
+    }
+    for axis in 0..3u32 {
+        let u = 1u32 << ((axis + 1) % 3)
+        let w = 1u32 << ((axis + 2) % 3)
+        for side in 0..2u32 {
+            let base = side << axis
+            let a = first + base * 3 + axis
+            let b = first + (base + u) * 3 + axis
+            let d = first + (base + u + w) * 3 + axis
+            let e = first + (base + w) * 3 + axis
+            triangle(mut indices, mut c, a, b, d)
+            triangle(mut indices, mut c, a, d, e)
+        }
+        // The four cut edges that run along this axis.
+        let along = 1u32 << axis
+        let one = (axis + 1) % 3
+        let two = (axis + 2) % 3
+        for pair in 0..4u32 {
+            let base = ((pair & 1) << one) + ((pair >> 1) << two)
+            let a = first + base * 3 + one
+            let b = first + (base + along) * 3 + one
+            let d = first + (base + along) * 3 + two
+            let e = first + base * 3 + two
+            triangle(mut indices, mut c, a, b, d)
+            triangle(mut indices, mut c, a, d, e)
+        }
+    }
+    for corner in 0..8u32 {
+        let a = first + corner * 3
+        triangle(mut indices, mut c, a, a + 1, a + 2)
+    }
+}
+
+/// Writes every prop mesh. `ranges` receives the first index and the index count of each.
+pub fn build_props(mut verts: [f32], mut indices: [u32], mut ranges: [u32]) {
+    let c = Cursor {}
+    let ivory = v3(0.82, 0.72, 0.52)
+    for mesh in 0..PROP_MESHES {
+        let start = c.indices
+        if mesh == 0 {
+            rod(mut verts, mut indices, mut c, v3(-0.13, 0.0, 0.0), v3(0.13, 0.0, 0.0), 0.040, 0.040, 12, ivory)
+            for end in 0..4u32 {
+                let x: f32 = if (end & 1) == 0 { -0.145 } else { 0.145 }
+                let y: f32 = if (end & 2) == 0 { -0.042 } else { 0.042 }
+                ball(mut verts, mut indices, mut c, v3(x, y, 0.0), v3(0.056, 0.056, 0.052), 8, 12, 0.0, ivory)
+            }
+        } else if mesh == 1 {
+            ball(mut verts, mut indices, mut c, v3(0.0, 0.0, 0.0), v3(0.12, 0.12, 0.12), 24, 32, 0.0, v3(0.48, 0.66, 0.03))
+        } else if mesh == 2 {
+            rod(mut verts, mut indices, mut c, v3(0.0, 0.0, 0.0), v3(0.0, 1.25, 0.0), 0.028, 0.022, 8, v3(0.22, 0.13, 0.06))
+            ball(mut verts, mut indices, mut c, v3(0.0, 1.27, 0.0), v3(0.04, 0.04, 0.04), 6, 8, 0.0, v3(0.8, 0.6, 0.15))
+            let red = v3(0.55, 0.07, 0.04)
+            let a = vertex(mut verts, mut c, v3(0.02, 1.22, 0.0), v3(0.0, 0.0, 1.0), red)
+            let b = vertex(mut verts, mut c, v3(0.52, 1.06, 0.0), v3(0.0, 0.0, 1.0), red)
+            let d = vertex(mut verts, mut c, v3(0.02, 0.90, 0.0), v3(0.0, 0.0, 1.0), red)
+            triangle(mut indices, mut c, a, b, d)
+        } else if mesh == 3 {
+            rod(mut verts, mut indices, mut c, v3(0.0, 0.0, 0.0), v3(0.05, 4.2, 0.0), 0.26, 0.13, 10, v3(0.11, 0.065, 0.032))
+            rod(mut verts, mut indices, mut c, v3(0.02, 2.8, 0.0), v3(0.7, 3.9, 0.2), 0.09, 0.04, 8, v3(0.11, 0.065, 0.032))
+        } else if mesh == 4 {
+            let leaf = v3(0.085, 0.17, 0.030)
+            ball(mut verts, mut indices, mut c, v3(0.0, 0.0, 0.0), v3(1.0, 0.82, 1.0), 18, 26, 0.34, leaf)
+            ball(mut verts, mut indices, mut c, v3(0.72, -0.22, 0.25), v3(0.66, 0.55, 0.66), 14, 20, 0.34, leaf.scale(1.15))
+            ball(mut verts, mut indices, mut c, v3(-0.62, -0.18, -0.35), v3(0.70, 0.58, 0.70), 14, 20, 0.34, leaf.scale(0.85))
+        } else if mesh == 5 {
+            ball(mut verts, mut indices, mut c, v3(0.0, 0.0, 0.0), v3(1.0, 0.70, 0.9), 14, 20, 0.22, v3(0.13, 0.115, 0.095))
+        } else {
+            cut_box(mut verts, mut indices, mut c)
+        }
+        ranges[mesh * 2] = start.to_u32()
+        ranges[mesh * 2 + 1] = (c.indices - start).to_u32()
+    }
+}
+
+fn covered(x: f32, z: f32, i: u64, top: f32) -> bool {
+    for j in 0..SOLIDS {
+        let o = level_solid(j)
+        if j != i && x > o.lo.x - 0.03 && x < o.hi.x + 0.03 && z > o.lo.z - 0.03 && z < o.hi.z + 0.03 && o.hi.y > top && o.lo.y <= top + 0.02 { return true }
+    }
+    false
+}
+
+/// Tufts over every lawn of the level, shared by area.
+pub fn build_grass(mut blades: [f32]) {
+    let count = blades.len() / BLADE_FLOATS
+    let total: f32 = 0.0
+    for i in 0..SOLIDS {
+        let s = level_solid(i)
+        if s.kind == K_GRASS || s.kind == K_GOAL { total += (s.hi.x - s.lo.x) * (s.hi.z - s.lo.z) }
+    }
+    let made: u64 = 0
+    for i in 0..SOLIDS {
+        let s = level_solid(i)
+        if s.kind != K_GRASS && s.kind != K_GOAL { continue }
+        let share = ((s.hi.x - s.lo.x) * (s.hi.z - s.lo.z) / total * count.to_f32()).to_u64()
+        for k in 0..share {
+            if made >= count { return }
+            let id = made.to_u32()
+            let tuft = id / 6
+            let x = mixf(s.lo.x + 0.06, s.hi.x - 0.06, hash3(tuft, 1, 2)) + (hash3(id, 5, 6) - 0.5) * 0.07
+            let z = mixf(s.lo.z + 0.06, s.hi.z - 0.06, hash3(tuft, 3, 4)) + (hash3(id, 7, 8) - 0.5) * 0.07
+            let patch = noise(v3(x * 3.0, 0.0, z * 3.0))
+            // Short on the walked middle, in tall tufts toward the sides.
+            let side = smooth(1.3, 0.25, fmin(x - s.lo.x, s.hi.x - x))
+            let thick = smooth(0.55, 0.85, hash3(tuft, 21, 22))
+            let height = (0.030 + 0.045 * hash3(id, 9, 10)) * (1.0 + 0.4 * patch) + 0.11 * side * thick
+            // The tint of 2 and above marks a flower (white, yellow, violet) or a fallen leaf.
+            let tint = clamp01(hash3(id, 15, 16) * 0.5 + 0.25 + 0.5 * patch)
+            let flower = id % 6 == 0 && hash3(tuft, 31, 32) < 0.05 + side * 0.14
+            if flower { tint = 2.0 + std.f32.floor(hash3(tuft, 33, 34) * 2.99) }
+            if hash3(id, 41, 42) < 0.018 { tint = 5.0 }
+            let o = made * BLADE_FLOATS
+            blades[o] = x
+            blades[o + 1] = s.hi.y
+            blades[o + 2] = z
+            blades[o + 3] = if covered(x, z, i, s.hi.y) { 0.0 } else if flower { height + 0.055 } else { height }
+            blades[o + 4] = hash3(id, 11, 12) * std.f32.TAU
+            blades[o + 5] = 0.25 + 0.75 * hash3(id, 13, 14)
+            blades[o + 6] = tint
+            made += 1
+        }
+    }
+}
+
+fn place(mut out: [f32], i: u64, x: f32, y: f32, z: f32, mesh: f32, turn: f32, size: f32) {
+    if i >= DECOR { return }
+    let o = i * 8
+    out[o] = x
+    out[o + 1] = y
+    out[o + 2] = z
+    out[o + 3] = mesh
+    out[o + 4] = turn
+    out[o + 5] = size
+    out[o + 6] = 0.0
+    out[o + 7] = 0.0
+}
+
+/// Trees on the meadow far below, and rocks and bushes along the path.
+pub fn build_decor(mut out: [f32]) {
+    let n: u64 = 0
+    for k in 0..30u32 {
+        let side: f32 = if k % 2 == 0 { -1.0 } else { 1.0 }
+        let x = side * (7.5 + hash3(k, 2, 7) * 9.0)
+        let z = -10.0 + (k / 2).to_f32() * 7.0 + hash3(k, 3, 7) * 4.0
+        let size = 0.85 + hash3(k, 4, 7) * 0.55
+        place(mut out, n, x, -4.5, z, 3.0, hash3(k, 5, 7) * 6.28, size)
+        place(mut out, n + 1, x, -4.5 + 4.6 * size, z, 4.0, hash3(k, 6, 7) * 6.28, 1.7 * size)
+        place(mut out, n + 2, x + side * 0.7, -4.5 + 3.7 * size, z + 0.9, 4.0, hash3(k, 8, 7) * 6.28, 1.15 * size)
+        n += 3
+    }
+    // Shrubs under the lawns and rocks beside them.
+    for k in 0..36u32 {
+        let side: f32 = if k % 2 == 0 { -1.0 } else { 1.0 }
+        let x = side * (3.4 + hash3(k, 2, 9) * 3.5)
+        let z = -6.0 + k.to_f32() * 2.6
+        place(mut out, n, x, -4.3, z, if k % 3 == 0 { 5.0 } else { 4.0 }, hash3(k, 3, 9) * 6.28, 0.5 + hash3(k, 4, 9) * 0.7)
+        n += 1
+    }
+    // Wooded hills close the view on every side.
+    for k in 0..30u32 {
+        let side: f32 = if k % 2 == 0 { -1.0 } else { 1.0 }
+        let x = if k < 24 { side * (36.0 + hash3(k, 2, 15) * 18.0) } else { -30.0 + (k - 24).to_f32() * 12.0 }
+        let z = if k < 24 { -30.0 + (k / 2).to_f32() * 13.0 } else { 128.0 + hash3(k, 3, 15) * 8.0 }
+        place(mut out, n, x, -8.0, z, 4.0, hash3(k, 4, 15) * 6.28, 8.0 + hash3(k, 5, 15) * 6.0)
+        n += 1
+    }
+    place(mut out, n, -4.4, 0.25, 3.0, 4.0, 1.0, 0.55)
+    place(mut out, n + 1, 4.3, 0.2, 6.5, 4.0, 2.0, 0.48)
+    place(mut out, n + 2, 4.4, 0.15, 1.0, 5.0, 0.3, 0.42)
+    place(mut out, n + 3, -4.2, 0.25, 7.8, 4.0, 4.0, 0.60)
+    place(mut out, n + 4, -3.65, 0.45, -1.2, 5.0, 0.7, 0.72)
+    place(mut out, n + 5, 4.0, 0.3, -2.6, 4.0, 5.0, 0.7)
+}

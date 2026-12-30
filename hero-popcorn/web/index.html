@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zé Pipoca na feira</title>
+<meta name="description" content="Zé Pipoca, o pipoqueiro que virou herói, em um jogo de plataforma 3D em uma feira.">
+<link rel="icon" href="data:,">
+<style>
+  @layer base, hud;
+  @layer base {
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #241552; color: #fff4d6; font: 600 1rem/1.45 system-ui, sans-serif; }
+    canvas { display: block; width: 100%; height: 100dvh; touch-action: none; cursor: crosshair; }
+    canvas:focus-visible { outline: 3px solid #ffd23f; outline-offset: -5px; }
+    canvas[role="application"]:focus-visible { outline: 1px solid #ffd23f66; outline-offset: -2px; }
+    h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    [role="status"] { position: fixed; inset: 0; margin: 0; display: grid; place-items: center; padding: 1.5rem; text-align: center; font-size: 1.125rem; pointer-events: none; }
+    [hidden] { display: none !important; }
+    button { font: inherit; color: #fff4d6; background: #3a1f78; border: 3px solid #ffd23f; border-radius: 999px; padding: 0.5rem 1.1rem; cursor: pointer; touch-action: none; }
+    button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+    button:active { transform: translateY(1px) scale(0.98); }
+  }
+  @layer hud {
+    .chip { position: fixed; top: 0.6rem; padding: 0.3rem 0.8rem; border-radius: 999px; background: #241552e6; }
+    #score { left: 0.6rem; display: flex; gap: 0.9rem; margin: 0; }
+    #buttons { position: fixed; top: 0.6rem; right: 0.6rem; display: flex; gap: 0.4rem; & button { padding: 0.25rem 0.75rem; font-size: 0.875rem; } }
+    #hint, #sound-hint, #toast { position: fixed; left: 50%; translate: -50% 0; margin: 0; width: max-content; max-width: calc(100% - 1.5rem); text-align: center; text-shadow: 0 1px 3px #000, 0 0 8px #000; font-size: 0.875rem; pointer-events: none; }
+    #hint { bottom: 0.5rem; }
+    #sound-hint { bottom: 2.6rem; color: #ffd23f; }
+    #toast { top: 3.4rem; }
+    #start { position: fixed; left: 50%; top: 16%; translate: -50% 0; width: max-content; max-width: calc(100% - 2rem); padding: 0.8rem 1.2rem; border-radius: 1rem; background: #241552e6; text-align: center; pointer-events: none; & strong { display: block; font-size: 1.5rem; color: #ffd23f; } & p { margin: 0.2rem 0 0; font-size: 0.875rem; } }
+    #aim { --charge: 0%; position: fixed; left: 50%; top: 50%; width: 2.4rem; aspect-ratio: 1; translate: -50% -50%; border-radius: 50%; pointer-events: none; background: conic-gradient(#ffd23f var(--charge), #ffffff40 0); mask: radial-gradient(circle, #000 0 9%, #0000 13% 62%, #000 66% 80%, #0000 84%); }
+    #pause, #finish { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 0.5rem; padding: 0.75rem; overflow: auto; }
+    #pause { background: #1a0d3fd9; & h2 { margin: 0; color: #ffd23f; } & button { width: min(18rem, 80vw); } }
+    #pause table { border-collapse: collapse; font-size: clamp(0.6875rem, 2.6vw, 0.875rem); & th, & td { padding: 0.1rem 0.4rem; text-align: left; } & th { color: #ffd23f; } }
+    #finish { pointer-events: none; place-content: start center; padding-top: 14vh; text-align: center; font-size: clamp(1.5rem, 7vw, 3rem); text-shadow: 0 2px 0 #7a1d4a, 0 0 16px #000; }
+    #touch { display: none; }
+    .touch #touch { display: block; }
+    .touch #hint, .touch #aim { bottom: auto; }
+    .touch #hint { top: 3.2rem; }
+    #stick { position: fixed; left: 1rem; bottom: 1.25rem; width: 7rem; aspect-ratio: 1; border-radius: 50%; border: 3px solid #ffffff80; background: #24155266; touch-action: none; & span { position: absolute; inset: 30%; border-radius: 50%; background: #ffd23f; pointer-events: none; } }
+    .pad { position: fixed; width: 4.2rem; aspect-ratio: 1; padding: 0; font-size: 0.75rem; user-select: none; }
+    button { -webkit-tap-highlight-color: transparent; }
+    #hud:has(#start:not([hidden])) #hint { visibility: hidden; }
+    .touch #sound-hint { bottom: auto; top: 8.6rem; }
+    @media (width < 34rem) {
+      #buttons { top: 3.1rem; }
+      #toast { top: 8rem; }
+      .touch #hint { top: 5.6rem; font-size: 0.75rem; }
+      #start { top: 32%; }
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    button:active { transform: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Zé Pipoca, o herói pipoqueiro</h1>
+  <canvas tabindex="0" role="img" aria-label="Zé Pipoca, um pipoqueiro herói de bigode grisalho, segura um canhão de pipoca sobre um pódio. Clique, toque ou aperte Enter para atacar. Arraste ou use as setas para girar; use a roda, o gesto de pinça ou as teclas mais e menos para aproximar."></canvas>
+  <p role="status">Estourando a pipoca…</p>
+  <div id="hud" hidden>
+    <p class="chip" id="score"><span>Grãos <b id="kernels">0/20</b></span><span>Ingressos <b id="tickets">0/3</b></span></p>
+    <div id="buttons">
+      <button type="button" id="mute" aria-pressed="false">Som: ligado</button>
+      <button type="button" id="open-pause">Pausa</button>
+    </div>
+    <div id="aim" aria-hidden="true"></div>
+    <div id="start">
+      <strong>Zé Pipoca na feira</strong>
+      <p>Clique, aperte uma tecla ou toque para começar.</p>
+      <p>Controle Xbox: aperte um botão para o navegador reconhecer.</p>
+    </div>
+    <p id="toast" aria-live="polite"></p>
+    <p id="sound-hint">Clique ou aperte uma tecla para ligar o som.</p>
+    <p id="hint"></p>
+    <div id="finish" hidden><strong>Feira conquistada!</strong></div>
+    <div id="pause" role="dialog" aria-modal="true" aria-labelledby="pause-title" hidden>
+      <h2 id="pause-title">Pausa</h2>
+      <button type="button">Continuar</button>
+      <button type="button">Som: ligado</button>
+      <button type="button">Voltar ao ponto salvo</button>
+      <button type="button">Recomeçar a fase</button>
+      <table>
+        <tr><th>Ação</th><th>Teclado e mouse</th><th>Controle</th></tr>
+        <tr><td>Andar</td><td>WASD ou setas</td><td>Analógico esquerdo</td></tr>
+        <tr><td>Correr</td><td>Shift</td><td>LT ou L3</td></tr>
+        <tr><td>Pular, pulo duplo</td><td>Espaço</td><td>A</td></tr>
+        <tr><td>Abaixar, deslizar</td><td>C ou Ctrl</td><td>B</td></tr>
+        <tr><td>Mirar</td><td>Mouse</td><td>Analógico direito</td></tr>
+        <tr><td>Atirar (segure)</td><td>Botão esquerdo</td><td>RT</td></tr>
+        <tr><td>Ponto salvo</td><td>R</td><td>Y</td></tr>
+        <tr><td>Pausa</td><td>Esc</td><td>Menu</td></tr>
+      </table>
+    </div>
+    <div id="touch">
+      <div id="stick" aria-hidden="true"><span></span></div>
+      <button type="button" class="pad" data-touch="16" style="right: 1rem; bottom: 5.5rem">Pular</button>
+      <button type="button" class="pad" data-touch="64" style="right: 5.7rem; bottom: 2.5rem">Atirar</button>
+      <button type="button" class="pad" data-touch="32" style="right: 1rem; bottom: 0.75rem">Abaixar</button>
+    </div>
+  </div>
+</main>
+<!--SCRIPT-->
+</body>
+</html>

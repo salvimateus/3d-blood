@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pastor-alemão no parque: jogo de plataforma em 3D</title>
+<meta name="description" content="Um jogo de plataforma em 3D: conduza um pastor-alemão por um parque, pule, corra e junte os ossos.">
+<link rel="icon" href="data:,">
+<style>
+  @layer reset, base, components;
+  @layer reset {
+    html, body { margin: 0; height: 100%; overflow: hidden; }
+    h1, h2, p, ul, dl, dd { margin: 0; padding: 0; }
+  }
+  @layer base {
+    body { background: oklch(0.45 0.02 130); color: oklch(0.98 0.01 90); font: 1rem/1.45 system-ui, sans-serif; user-select: none; }
+    canvas { display: block; width: 100%; height: 100dvh; touch-action: none; }
+    canvas:focus-visible, button:focus-visible { outline: 3px solid oklch(0.92 0.16 95); outline-offset: -3px; }
+    .playing canvas:focus-visible { outline: none; }
+    button { font: inherit; color: inherit; background: oklch(0.24 0.03 140 / 0.85); border: 1px solid oklch(0.95 0.02 90 / 0.55); border-radius: 0.6rem; padding: 0.55rem 1rem; cursor: pointer; }
+    h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    [hidden] { display: none !important; }
+  }
+  @layer components {
+    .chip { background: oklch(0.22 0.03 140 / 0.80); border-radius: 0.6rem; padding: 0.35rem 0.8rem; }
+    .status { position: fixed; inset: 0; display: grid; place-items: center; padding: 1.5rem; text-align: center; text-shadow: 0 1px 3px oklch(0.15 0 0); pointer-events: none; }
+    .count { position: fixed; top: 0.75rem; left: 0.75rem; right: 9.5rem; display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: start; }
+    .mute { position: fixed; top: 0.75rem; right: 0.75rem; }
+    .hint { position: fixed; left: 50%; bottom: 0.9rem; translate: -50% 0; width: max-content; max-width: calc(100% - 1.5rem); text-align: center; pointer-events: none; }
+    .sound-hint { position: fixed; left: 50%; top: 3.6rem; translate: -50% 0; width: max-content; max-width: calc(100% - 1.5rem); text-align: center; pointer-events: none; }
+    .win { position: fixed; left: 50%; top: 18%; translate: -50% 0; width: max-content; max-width: calc(100% - 1.5rem); text-align: center; font-size: clamp(1.2rem, 4vw, 2rem); pointer-events: none; }
+    dialog { color: inherit; background: oklch(0.22 0.03 140 / 0.96); border: 1px solid oklch(0.95 0.02 90 / 0.4); border-radius: 1rem; padding: 1.25rem 1.5rem; width: min(30rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); }
+    dialog::backdrop { background: oklch(0.12 0.02 140 / 0.55); }
+    dl { display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 1rem; margin-block: 0.75rem 1rem; }
+    dt { font-weight: 700; }
+    .actions { display: flex; gap: 0.75rem; flex-wrap: wrap; }
+    .touch { position: fixed; inset: auto 0 1rem 0; display: flex; justify-content: space-between; align-items: end; padding-inline: 1rem; pointer-events: none; }
+    .stick { width: 8rem; height: 8rem; border-radius: 50%; background: oklch(0.22 0.03 140 / 0.45); border: 1px solid oklch(0.95 0.02 90 / 0.5); display: grid; place-items: center; pointer-events: auto; touch-action: none; }
+    .stick span { width: 3.2rem; height: 3.2rem; border-radius: 50%; background: oklch(0.95 0.02 90 / 0.65); }
+    .buttons { display: grid; grid-template-columns: repeat(2, 4.2rem); gap: 0.5rem; pointer-events: auto; }
+    .buttons button { height: 4.2rem; border-radius: 50%; padding: 0; font-size: 0.8rem; touch-action: none; }
+    .buttons button:first-child { grid-column: 2; }
+    @media (pointer: coarse) { .hint { bottom: auto; top: 6.5rem; } }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pastor-alemão no parque</h1>
+  <canvas tabindex="0" role="img" aria-label="Jogo de plataforma em 3D: um pastor-alemão em um parque. Ande com WASD ou as setas, pule com espaço, abaixe com C, lata com E."></canvas>
+  <p class="status" role="status">Preparando o pastor-alemão…</p>
+  <p class="count" hidden><span class="chip">Ossos <b data-bones>0</b>/20</span><span class="chip">Bolinhas <b data-balls>0</b>/3</span></p>
+  <button type="button" class="mute" aria-pressed="false" hidden>Som ligado</button>
+  <p class="chip sound-hint" hidden>Clique ou pressione uma tecla para ativar o som.</p>
+  <p class="chip hint" hidden></p>
+  <p class="chip win" hidden>Parabéns! O passeio terminou.</p>
+  <div class="touch" hidden>
+    <div class="stick" aria-hidden="true"><span></span></div>
+    <div class="buttons">
+      <button type="button" data-touch="jump">Pular</button>
+      <button type="button" data-touch="crouch">Abaixar</button>
+      <button type="button" data-touch="bark">Latir</button>
+    </div>
+  </div>
+  <dialog aria-labelledby="pause-title">
+    <h2 id="pause-title">Pausa</h2>
+    <dl></dl>
+    <div class="actions">
+      <button type="button" data-resume>Continuar</button>
+      <button type="button" data-sound>Som ligado</button>
+    </div>
+  </dialog>
+</main>
+<!--SCRIPT-->
+</body>
+</html>

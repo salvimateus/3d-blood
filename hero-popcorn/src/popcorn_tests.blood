@@ -1,0 +1,47 @@
+namespace popcorn
+
+/// Largest reach of a limb over idle and attack, as a share of its full length.
+fn worst_reach(calm: bool) -> (f32, f32) {
+    let arms: f32 = 0.0
+    let legs: f32 = 0.0
+    for step in 0..1200 {
+        let t = step.to_f32() * 0.0137
+        for attacking in 0..2 {
+            let a = if attacking == 0 { -1.0 } else { (step % 350).to_f32() * 0.01 }
+            let bones = pose(channels(t, a, calm))
+            for side in 0..2 {
+                let left = side == 0
+                let shoulder = bones[B_CHEST.to_u64()].point(if left { shoulder_l() } else { shoulder_r() })
+                let grip = if left { grip_front() } else { grip_rear() }
+                let wrist = bones[B_CANNON.to_u64()].point(grip.wrist())
+                arms = std.f32.max(arms, wrist.sub(shoulder).length() / (UPPER_ARM + FORE_ARM))
+                let hip = bones[B_HIPS.to_u64()].point(if left { hip_l() } else { hip_r() })
+                let ankle = bones[B_ROOT.to_u64()].point(if left { ankle_l() } else { ankle_r() })
+                legs = std.f32.max(legs, ankle.sub(hip).length() / (THIGH + SHIN))
+            }
+        }
+    }
+    (arms, legs)
+}
+
+test "both arms reach their grips and both legs reach the ground in every pose" {
+    let (arms, legs) = worst_reach(false)
+    dbg(arms)
+    dbg(legs)
+    assert(arms < 1.0)
+    assert(legs < 1.0)
+}
+
+test "no channel jumps when an attack starts or ends" {
+    let t: f32 = 2.0
+    let idle = channels(t, -1.0, false)
+    let edges: [f32; 2] = [0.0, ATTACK_SECONDS - 0.001]
+    for a in edges {
+        let c = channels(t, a, false)
+        assert(std.f32.abs(c.crouch - idle.crouch) < 0.01)
+        assert(std.f32.abs(c.gun_pitch - idle.gun_pitch) < 0.01)
+        assert(std.f32.abs(c.lean - idle.lean) < 0.01)
+        assert(std.f32.abs(c.swell - idle.swell) < 0.01)
+        assert(std.f32.abs(std.f32.sin(c.crank) - std.f32.sin(idle.crank)) < 0.05)
+    }
+}

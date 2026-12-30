@@ -1,0 +1,168 @@
+/// Mesh builder: every shape is a parametric surface.
+namespace popcorn
+
+/// position 3, normal 3, color 3, material 1, uv 2, bone a 1, bone b 1, weight of b 1, occlusion 1.
+pub const VERTEX_FLOATS: u64 = 17
+
+pub struct Mesh {
+    verts: Vec<f32>
+    indices: Vec<u32>
+}
+
+pub fn Mesh.new() -> Mesh { Mesh { verts: [], indices: [] } }
+pub fn Mesh.count(m: Mesh) -> u64 { m.verts.len() / VERTEX_FLOATS }
+
+@derive(Copy)
+pub struct Paint {
+    color: V3
+    kind: f32
+    bone: u32
+}
+
+pub fn paint(color: V3, kind: f32, bone: u32) -> Paint { Paint { color, kind, bone } }
+
+fn Mesh.vertex(mut m: Mesh, p: V3, n: V3, look: Paint, u: f32, v: f32) {
+    for value in [p.x, p.y, p.z, n.x, n.y, n.z, look.color.x, look.color.y, look.color.z, look.kind, u, v] {
+        m.verts.push(value)
+    }
+    let bone = look.bone.to_f32()
+    m.verts.push(bone)
+    m.verts.push(bone)
+    m.verts.push(0.0)
+    m.verts.push(1.0)
+    m.verts.push(0.0)
+}
+
+/// A grid over u (around) and v (along). The outside is the side of du x dv.
+pub fn surface(mut m: Mesh, nu: u64, nv: u64, look: Paint, shape: (f32, f32) -> V3) {
+    let first = m.count().to_u32()
+    for j in 0..=nv {
+        let v = j.to_f32() / nv.to_f32()
+        // The poles collapse to one point, so their normal comes from just inside.
+        let inner = std.f32.clamp(v, 0.012, 0.988)
+        for i in 0..=nu {
+            let u = i.to_f32() / nu.to_f32()
+            let du = shape(u + 0.003, inner).sub(shape(u - 0.003, inner))
+            let dv = shape(u, inner + 0.006).sub(shape(u, inner - 0.006))
+            m.vertex(shape(u, v), du.cross(dv).unit(), look, u, v)
+        }
+    }
+    let row = (nu + 1).to_u32()
+    for j in 0..nv.to_u32() {
+        for i in 0..nu.to_u32() {
+            let a = first + j * row + i
+            for index in [a, a + 1, a + row + 1, a, a + row + 1, a + row] {
+                m.indices.push(index)
+            }
+        }
+    }
+}
+
+@inline fn power(c: f32, e: f32) -> f32 { std.f32.signum(c) * std.f32.pow(std.f32.abs(c), e) }
+
+/// Superellipsoid: `round` 1 is an ellipsoid, values near 0.3 give a soft box.
+pub fn blob(mut m: Mesh, xf: Xf, r: V3, tall: f32, wide: f32, res: u64, look: Paint) {
+    surface(mut m, res * 2, res, look) { u, v =>
+        let a = (std.f32.clamp(v, 0.0, 1.0) - 0.5) * std.f32.PI
+        let c = power(std.f32.cos(a), tall)
+        xf.point(v3(r.x * c * power(cos_turn(u), wide), r.y * power(std.f32.sin(a), tall), 0.0 - r.z * c * power(sin_turn(u), wide)))
+    }
+}
+
+pub fn ball(mut m: Mesh, center: V3, r: V3, res: u64, look: Paint) { blob(mut m, translate(center), r, 1.0, 1.0, res, look) }
+
+/// A curved tube with rounded ends, its radius sampled from `radii` along the path.
+pub fn tube(mut m: Mesh, path: [V3], radii: [f32], hint: V3, sides: u64, rings: u64, look: Paint) {
+    surface(mut m, sides, rings, look) { u, v =>
+        let cap: f32 = 0.14
+        let t = clamp01((v - cap) / (1.0 - 2.0 * cap))
+        let tangent = spline(path, t + 0.01).sub(spline(path, t - 0.01)).unit()
+        let side = tangent.cross(hint).unit()
+        let up = side.cross(tangent)
+        let r = ramp(radii, t)
+        let low = clamp01(v / cap)
+        let high = clamp01((1.0 - v) / cap)
+        let end = std.f32.sin(std.f32.min(low, high) * 1.5707963)
+        let along = if low < 1.0 { 0.0 - std.f32.cos(low * 1.5707963) } else if high < 1.0 { std.f32.cos(high * 1.5707963) } else { 0.0 }
+        let out = side.scale(cos_turn(u)).sub(up.scale(sin_turn(u)))
+        spline(path, t).add(out.scale(r * end)).add(tangent.scale(r * along))
+    }
+}
+
+/// Surface of revolution about the y axis of `xf`. The profile lists (radius, height) points.
+pub fn lathe(mut m: Mesh, xf: Xf, profile: [V3], sides: u64, rings: u64, look: Paint) {
+    surface(mut m, sides, rings, look) { u, v =>
+        let p = spline(profile, v)
+        let r = std.f32.max(p.x, 0.0)
+        xf.point(v3(r * cos_turn(u), p.y, 0.0 - r * sin_turn(u)))
+    }
+}
+
+/// Ring of radius `radius` and thickness `thick` around the y axis of `xf`.
+pub fn torus(mut m: Mesh, xf: Xf, radius: f32, thick: f32, sides: u64, look: Paint) {
+    surface(mut m, sides, 12, look) { u, v =>
+        let r = radius + thick * cos_turn(v)
+        xf.point(v3(r * cos_turn(u), thick * sin_turn(v), 0.0 - r * sin_turn(u)))
+    }
+}
+
+/// Basis whose y axis points along `dir`.
+pub fn aim(origin: V3, dir: V3) -> Xf {
+    let y = dir.unit()
+    let hint = if std.f32.abs(y.z) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 0.0, 1.0) }
+    let x = y.cross(hint).unit()
+    frame_of(origin, x, y, x.cross(y))
+}
+
+/// Binds the vertices from `first` on to two bones, blending across a plane at a joint.
+pub fn Mesh.blend(mut m: Mesh, first: u64, a: u32, b: u32, joint: V3, axis: V3, half: f32) {
+    let dir = axis.unit()
+    for i in first..m.count() {
+        let o = i * VERTEX_FLOATS
+        let p = v3(m.verts[o], m.verts[o + 1], m.verts[o + 2])
+        m.verts[o + 12] = a.to_f32()
+        m.verts[o + 13] = b.to_f32()
+        m.verts[o + 14] = smooth(0.0 - half, half, p.sub(joint).dot(dir))
+    }
+}
+
+/// Moves the vertices from `first` on, with their normals.
+pub fn Mesh.transform(mut m: Mesh, first: u64, xf: Xf) {
+    for i in first..m.count() {
+        let o = i * VERTEX_FLOATS
+        let p = xf.point(v3(m.verts[o], m.verts[o + 1], m.verts[o + 2]))
+        let n = xf.dir(v3(m.verts[o + 3], m.verts[o + 4], m.verts[o + 5])).unit()
+        m.verts[o] = p.x
+        m.verts[o + 1] = p.y
+        m.verts[o + 2] = p.z
+        m.verts[o + 3] = n.x
+        m.verts[o + 4] = n.y
+        m.verts[o + 5] = n.z
+    }
+}
+
+@derive(Copy)
+pub struct Occluder {
+    center: V3
+    radius: f32
+    bone: u32
+}
+
+/// Paints soft occlusion from proxy spheres that stand for the large volumes.
+pub fn Mesh.occlude(mut m: Mesh, spheres: [Occluder]) {
+    for i in 0..m.count() {
+        let o = i * VERTEX_FLOATS
+        let p = v3(m.verts[o], m.verts[o + 1], m.verts[o + 2])
+        let n = v3(m.verts[o + 3], m.verts[o + 4], m.verts[o + 5])
+        let bone = m.verts[o + 12]
+        let open: f32 = 1.0
+        for s in spheres {
+            if s.bone.to_f32() == bone { continue }
+            let to = s.center.sub(p)
+            let d = std.f32.max(to.length(), s.radius)
+            let facing = std.f32.max(n.dot(to) / d + 0.25, 0.0)
+            open *= 1.0 - std.f32.min(facing * s.radius * s.radius / (d * d), 0.75) * 0.62
+        }
+        m.verts[o + 15] = std.f32.max(open, 0.3)
+    }
+}

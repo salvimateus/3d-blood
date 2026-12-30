@@ -1,0 +1,293 @@
+/// The body of the popcorn seller, authored in the bind pose.
+namespace popcorn
+
+/// Torso profile as (half width, height, half depth).
+fn torso_profile(v: f32) -> V3 {
+    spline([v3(0.02, 0.55, 0.02), v3(0.34, 0.57, 0.27), v3(0.42, 0.70, 0.33), v3(0.43, 0.88, 0.37), v3(0.53, 1.07, 0.42),
+        v3(0.57, 1.23, 0.39), v3(0.43, 1.38, 0.29), v3(0.02, 1.48, 0.02)], v)
+}
+
+fn torso(mut m: Mesh) {
+    let first = m.count()
+    surface(mut m, 72, 48, paint(red(), M_VEST, B_CHEST)) { u, v =>
+        let p = torso_profile(v)
+        v3(p.x * cos_turn(u), p.y, 0.0 - p.z * sin_turn(u))
+    }
+    m.blend(first, B_HIPS, B_CHEST, v3(0.0, 0.9, 0.0), v3(0.0, 1.0, 0.0), 0.14)
+    m.transform(first, rot_y(TWIST))
+
+    // Waist band that holds the apron.
+    let band = m.count()
+    surface(mut m, 56, 8, paint(cream(), M_CLOTH, B_HIPS)) { u, v =>
+        let grow = 0.02 + std.f32.sin(clamp01(v) * std.f32.PI) * 0.035
+        v3((0.43 + grow) * cos_turn(u), 0.86 + v * 0.10, 0.0 - (0.37 + grow) * sin_turn(u))
+    }
+    m.transform(band, rot_y(TWIST * 0.6))
+}
+
+/// Point of the apron; `s` runs across from -1 to 1 and `t` from the hem up.
+fn apron_point(s: f32, t: f32, grow: f32) -> V3 {
+    let a = s * ramp([1.02, 1.0, 0.92, 0.82], t)
+    let rx = ramp([0.47, 0.49, 0.46, 0.45], t) + grow
+    let rz = ramp([0.41, 0.44, 0.43, 0.41], t) + grow
+    // A soft fold at the hem.
+    let fold = std.f32.sin(s * 8.0) * 0.014 * (1.0 - t)
+    v3(rx * std.f32.sin(a), 0.36 + t * 0.56 + s * s * 0.06 * (1.0 - t), (rz + fold) * std.f32.cos(a))
+}
+
+/// Thick rounded edge along one side of a patch of the apron.
+fn hem(mut m: Mesh, from_s: f32, from_t: f32, to_s: f32, to_t: f32, grow: f32, thick: f32, look: Paint) {
+    let points: Vec<V3> = []
+    for i in 0..=8 {
+        let k = i.to_f32() / 8.0
+        points.push(apron_point(from_s + (to_s - from_s) * k, from_t + (to_t - from_t) * k, grow))
+    }
+    tube(mut m, points, [thick, thick], v3(0.0, 0.3, 1.0), 10, 36, look)
+}
+
+fn apron_parts(mut m: Mesh) {
+    let first = m.count()
+    surface(mut m, 40, 20, paint(apron(), M_CLOTH, B_HIPS)) { u, v => apron_point(u * 2.0 - 1.0, v, 0.0) }
+    let edge = paint(cream(), M_CLOTH, B_HIPS)
+    hem(mut m, -1.0, 0.0, 1.0, 0.0, 0.005, 0.028, edge)
+    hem(mut m, -1.0, 0.0, -1.0, 1.0, 0.005, 0.024, edge)
+    hem(mut m, 1.0, 0.0, 1.0, 1.0, 0.005, 0.024, edge)
+    surface(mut m, 24, 12, paint(apron_dark(), M_CLOTH, B_HIPS)) { u, v => apron_point(0.45 + (u - 0.5) * 0.94, 0.08 + v * 0.46, 0.04) }
+    let lip = paint(yellow(), M_CLOTH, B_HIPS)
+    hem(mut m, -0.02, 0.54, 0.92, 0.54, 0.047, 0.032, lip)
+    hem(mut m, -0.02, 0.08, -0.02, 0.54, 0.04, 0.018, lip)
+    hem(mut m, 0.92, 0.08, 0.92, 0.54, 0.04, 0.018, lip)
+    hem(mut m, -0.02, 0.08, 0.92, 0.08, 0.04, 0.018, lip)
+    m.transform(first, rot_y(TWIST * 0.6))
+}
+
+fn bow_tie(mut m: Mesh) {
+    let first = m.count()
+    let look = paint(yellow(), M_CLOTH, B_BOW)
+    for side in 0..2 {
+        let s: f32 = if side == 0 { 1.0 } else { -1.0 }
+        let wing = m.count()
+        tube(mut m, [v3(0.0, 0.0, 0.0), v3(s * 0.09, 0.005, 0.0), v3(s * 0.19, 0.012, -0.03)], [0.03, 0.075, 0.095], v3(0.0, 0.0, 1.0), 16, 16, look)
+        m.transform(wing, frame_of(v3(0.0, 1.29, 0.455), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 0.55)))
+    }
+    ball(mut m, v3(0.0, 1.29, 0.475), v3(0.055, 0.06, 0.05), 14, paint(gold(), M_CLOTH, B_BOW))
+    m.transform(first, rot_y(TWIST * 0.6))
+}
+
+fn straps_and_tank(mut m: Mesh) {
+    let first = m.count()
+    let strap = paint(sole(), M_LEATHER, B_CHEST)
+    for side in 0..2 {
+        let s: f32 = if side == 0 { 1.0 } else { -1.0 }
+        tube(mut m, [v3(s * 0.22, 1.20, -0.46), v3(s * 0.34, 1.38, -0.24), v3(s * 0.36, 1.37, 0.14), v3(s * 0.32, 1.19, 0.36), v3(s * 0.28, 1.0, 0.39)],
+            [0.035, 0.035], v3(1.0, 0.0, 0.0), 8, 24, strap)
+        ball(mut m, v3(s * 0.318, 1.15, 0.40), v3(0.05, 0.05, 0.03), 10, paint(brass(), M_METAL, B_CHEST))
+    }
+    let tank_from = m.count()
+    let tank = at(0.0, 0.82, -0.55)
+    lathe(mut m, tank, [v3(0.0, 0.0, 0.0), v3(0.17, 0.015, 0.0), v3(0.205, 0.09, 0.0), v3(0.205, 0.40, 0.0), v3(0.17, 0.48, 0.0), v3(0.0, 0.50, 0.0)],
+        32, 24, paint(red(), M_STRIPES, B_TANK))
+    torus(mut m, at(0.0, 0.91, -0.55), 0.205, 0.028, 32, paint(brass(), M_METAL, B_TANK))
+    torus(mut m, at(0.0, 1.22, -0.55), 0.205, 0.028, 32, paint(brass(), M_METAL, B_TANK))
+    ball(mut m, v3(0.0, 1.34, -0.55), v3(0.09, 0.06, 0.09), 14, paint(brass(), M_METAL, B_TANK))
+    if tank_from > m.count() { return }
+    m.transform(first, rot_y(TWIST))
+}
+
+/// A glove of three fingers and a thumb closed around a handle of the cannon.
+fn glove_on(mut m: Mesh, g: Grip) {
+    let a = g.along.unit()
+    let p = g.palm.sub(a.scale(a.dot(g.palm))).unit()
+    let q = a.cross(p)
+    let c = g.center
+    let look = paint(glove(), M_LEATHER, B_CANNON)
+    blob(mut m, frame_of(c.add(p.scale(0.12)), a, p, a.cross(p)), v3(0.165, 0.092, 0.135), 0.75, 0.75, 20, look)
+    ball(mut m, c.add(p.scale(0.19)), v3(0.115, 0.115, 0.115), 16, look)
+    for finger in 0..3 {
+        let off = (finger.to_f32() - 1.0) * 0.102
+        let points: Vec<V3> = []
+        for i in 0..=5 {
+            let angle = 0.35 + i.to_f32() * 0.66
+            points.push(c.add(a.scale(off)).add(p.scale(std.f32.cos(angle) * 0.108)).add(q.scale(std.f32.sin(angle) * 0.108)))
+        }
+        tube(mut m, points, [0.062, 0.056, 0.05], a, 12, 20, look)
+    }
+    let thumb: Vec<V3> = []
+    for i in 0..=4 {
+        let angle = -0.45 - i.to_f32() * 0.50
+        thumb.push(c.add(a.scale(0.05 - i.to_f32() * 0.012)).add(p.scale(std.f32.cos(angle) * 0.115)).add(q.scale(std.f32.sin(angle) * 0.115)))
+    }
+    tube(mut m, thumb, [0.072, 0.066, 0.055], a, 12, 20, look)
+    // Stitched knuckle pad.
+    blob(mut m, frame_of(c.add(p.scale(0.19)).add(q.scale(0.06)), a, p, a.cross(p)), v3(0.10, 0.045, 0.085), 0.8, 0.8, 12, paint(glove_dark(), M_LEATHER, B_CANNON))
+}
+
+fn arm(mut m: Mesh, left: bool) {
+    let shoulder = if left { shoulder_l() } else { shoulder_r() }
+    let grip = if left { grip_front() } else { grip_rear() }
+    let wrist = grip.wrist()
+    let elbow = ik(shoulder, wrist, UPPER_ARM, FORE_ARM, arm_pole(left))
+    let upper = if left { B_ARM_L } else { B_ARM_R }
+    let lower = if left { B_FORE_L } else { B_FORE_R }
+    let d = elbow.sub(shoulder).unit()
+    let f = wrist.sub(elbow).unit()
+
+    let sleeve = m.count()
+    tube(mut m, [shoulder.mix(v3(0.0, 1.14, 0.0), 0.3), shoulder, shoulder.mix(elbow, 0.55), elbow], [0.15, 0.19, 0.155, 0.115],
+        v3(0.0, 0.0, 1.0), 24, 32, paint(cream(), M_CLOTH, upper))
+    m.blend(sleeve, B_CHEST, upper, shoulder.add(d.scale(0.02)), d, 0.13)
+
+    let skin_part = m.count()
+    tube(mut m, [elbow, elbow.mix(wrist, 0.42), elbow.mix(wrist, 0.75), wrist], [0.115, 0.168, 0.14, 0.098], v3(0.0, 1.0, 0.0), 24, 32, paint(skin(), M_SKIN, lower))
+    m.blend(skin_part, upper, lower, elbow.add(f.scale(0.03)), f, 0.09)
+
+    // Two thick rolls of fabric, rigid on the forearm so that the bend never pulls them apart.
+    // A ball fills the elbow inside them.
+    ball(mut m, elbow, v3(0.14, 0.14, 0.14), 20, paint(cream(), M_CLOTH, lower))
+    torus(mut m, aim(elbow.add(f.scale(0.0)), f), 0.115, 0.082, 32, paint(cream(), M_CLOTH, lower))
+    torus(mut m, aim(elbow.add(f.scale(0.085)), f), 0.128, 0.062, 32, paint(cream(), M_CLOTH, lower))
+
+    lathe(mut m, aim(wrist.sub(f.scale(0.09)), f), [v3(0.0, 0.0, 0.0), v3(0.115, 0.0, 0.0), v3(0.15, 0.03, 0.0), v3(0.155, 0.11, 0.0), v3(0.11, 0.15, 0.0), v3(0.0, 0.15, 0.0)],
+        24, 16, paint(glove_dark(), M_LEATHER, lower))
+    glove_on(mut m, grip)
+}
+
+fn leg(mut m: Mesh, left: bool) {
+    let hip = if left { hip_l() } else { hip_r() }
+    let foot = if left { ankle_l() } else { ankle_r() }
+    let knee = ik(hip, foot, THIGH, SHIN, leg_pole(left))
+    let thigh = if left { B_THIGH_L } else { B_THIGH_R }
+    let shin = if left { B_SHIN_L } else { B_SHIN_R }
+    let look = paint(trousers(), M_CLOTH, thigh)
+
+    let upper = m.count()
+    tube(mut m, [hip.add(v3(0.0, 0.06, 0.0)), hip.mix(knee, 0.5), knee], [0.21, 0.19, 0.165], v3(0.0, 0.0, 1.0), 24, 24, look)
+    m.blend(upper, B_HIPS, thigh, hip.add(v3(0.0, -0.03, 0.0)), knee.sub(hip), 0.12)
+    let lower = m.count()
+    tube(mut m, [knee, knee.mix(foot, 0.5), foot.add(v3(0.0, 0.03, 0.0))], [0.165, 0.17, 0.175], v3(0.0, 0.0, 1.0), 24, 24, paint(trousers(), M_CLOTH, shin))
+    m.blend(lower, thigh, shin, knee, foot.sub(knee), 0.09)
+
+    // Boots stay planted; the toes turn outward.
+    let start = m.count()
+    let foot_bone = if left { B_BOOT_L } else { B_BOOT_R }
+    let leather = paint(boot(), M_LEATHER, foot_bone)
+    blob(mut m, at(0.0, 0.185, 0.05), v3(0.20, 0.13, 0.27), 0.85, 0.8, 24, leather)
+    ball(mut m, v3(0.0, 0.16, 0.19), v3(0.20, 0.13, 0.155), 24, leather)
+    lathe(mut m, at(0.0, 0.16, -0.02), [v3(0.0, 0.0, 0.0), v3(0.17, 0.02, 0.0), v3(0.18, 0.17, 0.0), v3(0.19, 0.19, 0.0), v3(0.0, 0.2, 0.0)], 28, 16, leather)
+    torus(mut m, at(0.0, 0.35, -0.02), 0.175, 0.045, 28, paint(sole(), M_LEATHER, foot_bone))
+    blob(mut m, at(0.0, 0.062, 0.07), v3(0.23, 0.062, 0.33), 0.35, 0.75, 24, paint(sole(), M_LEATHER, foot_bone))
+    torus(mut m, frame_of(v3(0.0, 0.135, 0.11), v3(1.13, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.52)), 0.185, 0.018, 32, paint(cream(), M_LEATHER, foot_bone))
+    for i in 0..2 {
+        let z = 0.14 + i.to_f32() * 0.08
+        let y = 0.312 - i.to_f32() * 0.035
+        tube(mut m, [v3(-0.09, y - 0.03, z), v3(0.0, y, z + 0.01), v3(0.09, y - 0.03, z)], [0.022, 0.022], v3(0.0, 0.0, 1.0), 8, 12, paint(yellow(), M_CLOTH, foot_bone))
+    }
+    let toe: f32 = if left { 0.38 } else { -0.5 }
+    m.transform(start, translate(v3(foot.x, 0.0, foot.z)).then(rot_y(toe)))
+}
+
+fn eye(mut m: Mesh, s: f32) {
+    let c = v3(s * 0.175, 1.83, 0.40)
+    ball(mut m, c, v3(0.125, 0.14, 0.09), 24, paint(white(), M_GLOSS, B_HEAD))
+    let pupil = c.add(v3(s * -0.012, -0.008, 0.074))
+    ball(mut m, pupil, v3(0.068, 0.082, 0.028), 18, paint(dark(), M_GLOSS, B_EYES))
+    ball(mut m, pupil.add(v3(0.022, 0.032, 0.027)), v3(0.022, 0.024, 0.008), 10, paint(white(), M_GLOW, B_EYES))
+    // The lid rests high and rotates down over the eye to blink.
+    let lid = if s > 0.0 { B_LID_L } else { B_LID_R }
+    surface(mut m, 24, 24, paint(skin(), M_SKIN, lid)) { u, v =>
+        let across = (u - 0.5) * std.f32.PI
+        let angle = 0.92 + v * std.f32.PI
+        c.add(v3(0.137 * std.f32.sin(across), 0.153 * std.f32.cos(across) * std.f32.sin(angle), 0.108 * std.f32.cos(across) * std.f32.cos(angle)))
+    }
+}
+
+fn face(mut m: Mesh) {
+    let skin_look = paint(skin(), M_SKIN, B_HEAD)
+    let warm = paint(skin_warm(), M_SKIN, B_HEAD)
+    let c = head_center()
+    surface(mut m, 80, 56, skin_look) { u, v =>
+        let a = (std.f32.clamp(v, 0.0, 1.0) - 0.5) * std.f32.PI
+        let ca = std.f32.pow(std.f32.max(std.f32.cos(a), 0.0), 0.86)
+        let sa = std.f32.sin(a)
+        // A broad jaw and a narrower brow.
+        let jaw = 1.0 + 0.09 * smooth(0.3, -0.55, sa) - 0.07 * smooth(0.2, 0.9, sa)
+        c.add(v3(0.485 * jaw * ca * cos_turn(u), 0.43 * sa, 0.0 - 0.45 * ca * sin_turn(u)))
+    }
+    for side in 0..2 {
+        let s: f32 = if side == 0 { 1.0 } else { -1.0 }
+        eye(mut m, s)
+        blob(mut m, at(s * 0.50, 1.76, -0.01).then(rot_z(s * -0.2)), v3(0.085, 0.13, 0.07), 1.0, 1.0, 18, skin_look)
+        ball(mut m, v3(s * 0.535, 1.76, 0.03), v3(0.04, 0.07, 0.05), 12, warm)
+        // Sideburns.
+        ball(mut m, v3(s * 0.435, 1.93, -0.03), v3(0.085, 0.13, 0.16), 16, paint(hair(), M_HAIR, B_HEAD))
+        let stache = if side == 0 { B_STACHE_L } else { B_STACHE_R }
+        tube(mut m, [v3(s * 0.015, 1.655, 0.525), v3(s * 0.15, 1.615, 0.55), v3(s * 0.31, 1.605, 0.495), v3(s * 0.45, 1.665, 0.41), v3(s * 0.49, 1.765, 0.36), v3(s * 0.43, 1.785, 0.36)],
+            [0.072, 0.098, 0.084, 0.055, 0.03, 0.018], v3(0.0, 0.0, 1.0), 20, 40, paint(hair(), M_HAIR, stache))
+        let brow = if side == 0 { B_BROW_L } else { B_BROW_R }
+        let raise: f32 = if side == 0 { 0.028 } else { 0.0 }
+        tube(mut m, [v3(s * 0.045, 1.972 + raise * 0.4, 0.485), v3(s * 0.175, 2.025 + raise, 0.49), v3(s * 0.31, 1.99 + raise, 0.415)],
+            [0.042, 0.062, 0.03], v3(0.0, 0.0, 1.0), 16, 20, paint(hair().scale(0.55), M_HAIR, brow))
+    }
+    // A full mane around the back of the head, ending in curled tufts.
+    let mane = paint(hair(), M_HAIR, B_HEAD)
+    surface(mut m, 72, 24, mane) { u, v =>
+        let turn = 0.012 + u * 0.476
+        let t = std.f32.clamp(v, 0.0, 1.0)
+        let around = std.f32.sin(u * std.f32.PI)
+        // Scalloped locks along the lower edge.
+        let lock = std.f32.abs(std.f32.sin(u * 22.0))
+        let height = 1.90 - 0.29 * around - lock * 0.045 * (1.0 - t) + t * (0.13 + 0.22 * around)
+        let level = std.f32.clamp((height - c.y) / 0.43, -0.95, 0.95)
+        let body = std.f32.sin(t * std.f32.PI)
+        let out = std.f32.pow(std.f32.cos(std.f32.asin(level)), 0.86) * (0.985 + body * (0.17 + lock * 0.035)) * (1.0 + 0.09 * smooth(0.3, -0.55, level))
+        v3(0.49 * out * cos_turn(turn), height, c.z - 0.005 - 0.455 * out * sin_turn(turn))
+    }
+    for i in 0..7 {
+        let u = (i.to_f32() + 0.5) / 7.0
+        let turn = 0.015 + u * 0.47
+        let low = std.f32.sin(u * std.f32.PI)
+        let out = v3(cos_turn(turn), 0.0, 0.0 - sin_turn(turn))
+        let start = c.add(v3(out.x * 0.45, -0.01 - 0.24 * low, out.z * 0.41))
+        tube(mut m, [start, start.add(out.scale(0.07)).add(v3(0.0, -0.04, 0.0)), start.add(out.scale(0.13)).add(v3(0.0, -0.015, 0.0))],
+            [0.11, 0.07, 0.012], v3(0.0, 1.0, 0.0), 12, 16, mane)
+    }
+    ball(mut m, v3(0.0, 1.715, 0.515), v3(0.125, 0.11, 0.115), 24, warm)
+
+    // A strong chin carries the grin.
+    ball(mut m, v3(0.0, 1.43, 0.22), v3(0.31, 0.13, 0.23), 24, skin_look)
+    // Grin: dark opening, a curved row of teeth with one of gold, and the lower lip.
+    tube(mut m, [v3(-0.26, 1.55, 0.39), v3(-0.15, 1.46, 0.455), v3(0.0, 1.435, 0.475), v3(0.15, 1.462, 0.458), v3(0.28, 1.575, 0.385)],
+        [0.012, 0.072, 0.09, 0.076, 0.014], v3(0.0, 0.0, 1.0), 20, 32, paint(mouth(), M_SKIN, B_MOUTH))
+    for i in 0..6 {
+        let x = (i.to_f32() - 2.5) * 0.058
+        let y = 1.472 + x * x * 2.0
+        let z = 0.55 - x * x * 1.5
+        let look = if i == 4 { paint(gold(), M_METAL, B_MOUTH) } else { paint(white(), M_GLOSS, B_MOUTH) }
+        blob(mut m, at(x, y, z).then(rot_z(x * 1.6)).then(rot_y(x * 1.8)), v3(0.028, 0.036, 0.018), 0.45, 0.5, 12, look)
+    }
+    tube(mut m, [v3(-0.17, 1.40, 0.46), v3(0.0, 1.355, 0.49), v3(0.18, 1.41, 0.455)], [0.012, 0.036, 0.012], v3(0.0, 0.0, 1.0), 12, 16, warm)
+}
+
+pub fn hat_frame() -> Xf { translate(hat_base()).then(rot_z(-0.30)).then(rot_x(-0.08)) }
+pub const HAT_HEIGHT: f32 = 0.29
+
+fn hat(mut m: Mesh) {
+    let xf = hat_frame()
+    lathe(mut m, xf, [v3(0.0, -0.03, 0.0), v3(0.19, -0.03, 0.0), v3(0.205, 0.0, 0.0), v3(0.245, 0.14, 0.0), v3(0.285, 0.285, 0.0), v3(0.25, 0.295, 0.0), v3(0.0, 0.27, 0.0)],
+        48, 30, paint(red(), M_STRIPES, B_HAT))
+    torus(mut m, xf.then(at(0.0, HAT_HEIGHT, 0.0)), 0.275, 0.028, 40, paint(cream(), M_CLOTH, B_HAT))
+    torus(mut m, xf.then(at(0.0, 0.005, 0.0)), 0.205, 0.034, 40, paint(yellow(), M_CLOTH, B_HAT))
+}
+
+pub fn build_hero(mut m: Mesh) {
+    torso(mut m)
+    apron_parts(mut m)
+    bow_tie(mut m)
+    straps_and_tank(mut m)
+    face(mut m)
+    hat(mut m)
+    arm(mut m, true)
+    arm(mut m, false)
+    leg(mut m, true)
+    leg(mut m, false)
+}

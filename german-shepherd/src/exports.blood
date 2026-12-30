@@ -1,0 +1,82 @@
+namespace dog
+
+/// Sizes of the buffers that the page allocates.
+@export("dog_sizes")
+pub fn dog_sizes(small: u32, mut out: [u32]) {
+    out[0] = VERTEX_FLOATS.to_u32()
+    out[1] = MAX_VERTICES.to_u32()
+    out[2] = MAX_INDICES.to_u32()
+    out[3] = HAIR_FLOATS.to_u32()
+    out[4] = if small != 0 { HAIRS_SMALL.to_u32() } else { HAIRS.to_u32() }
+    out[5] = BLADE_FLOATS.to_u32()
+    out[6] = if small != 0 { BLADES_SMALL.to_u32() } else { BLADES.to_u32() }
+    out[7] = UNIFORMS.to_u32()
+    out[8] = if small != 0 { SHELLS_SMALL } else { SHELLS }
+    out[9] = INPUT_FLOATS.to_u32()
+    out[10] = OUT_FLOATS.to_u32()
+    out[11] = SOLIDS.to_u32()
+    out[12] = ITEM_INSTANCES.to_u32()
+    out[13] = PARTICLES.to_u32()
+    out[14] = DECOR.to_u32()
+}
+
+@export("dog_mesh")
+pub fn dog_mesh(small: u32, mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    build_dog(small != 0, mut verts, mut indices, mut counts)
+}
+
+@export("dog_hairs")
+pub fn dog_hairs(verts: [f32], indices: [u32], counts: [u32], mut hairs: [f32], mut made: [u32]) {
+    build_hairs(verts, indices, counts, mut hairs, mut made)
+}
+
+@export("dog_grass")
+pub fn dog_grass(mut blades: [f32]) { build_grass(mut blades) }
+
+@export("dog_props")
+pub fn dog_props(mut verts: [f32], mut indices: [u32], mut ranges: [u32], mut decor: [f32]) {
+    build_props(mut verts, mut indices, mut ranges)
+    build_decor(mut decor)
+}
+
+/// The page owns the memory of the game; it must hold at least this many bytes.
+pub const GAME_BYTES: u32 = 131_072
+
+@export("dog_start")
+pub fn dog_start(mut game: Game, checkpoint: u32) { start_game(mut game, checkpoint) }
+
+@export("dog_frame")
+pub fn dog_frame(mut game: Game, input: [f32], mut uniforms: [f32], mut boxes: [f32], mut items: [f32], mut bits: [f32], mut out: [f32]) {
+    advance(mut game, input, mut uniforms, mut boxes, mut items, mut bits, mut out)
+}
+
+/// Anchor: the compiler only keeps in the .wasm what the root can reach.
+@export("dog_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let sizes: [u32; 16] = [0; 16]
+        let counts: [u32; 4] = [0; 4]
+        let made: [u32; 1] = [0]
+        let verts: [f32; 19] = [0.0; 19]
+        let indices: [u32; 6] = [0; 6]
+        let hairs: [f32; 20] = [0.0; 20]
+        let blades: [f32; 7] = [0.0; 7]
+        let ranges: [u32; 14] = [0; 14]
+        let input: [f32; 20] = [0.0; 20]
+        let uniforms: [f32; 432] = [0.0; 432]
+        let small: [f32; 16] = [0.0; 16]
+        let out: [f32; 48] = [0.0; 48]
+        let game = Game {}
+        dog_sizes(0, mut sizes)
+        dog_mesh(0, mut verts, mut indices, mut counts)
+        dog_hairs(verts, indices, counts, mut hairs, mut made)
+        dog_grass(mut blades)
+        dog_props(mut verts, mut indices, mut ranges, mut small)
+        dog_start(mut game, 0)
+        let items: [f32; 16] = [0.0; 16]
+        let bits: [f32; 16] = [0.0; 16]
+        dog_frame(mut game, input, mut uniforms, mut small, mut items, mut bits, mut out)
+        return sizes[0] + counts[0] + GAME_BYTES
+    }
+    0
+}

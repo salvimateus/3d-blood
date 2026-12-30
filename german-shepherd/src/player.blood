@@ -1,0 +1,341 @@
+/// The controller and its collisions: a standing cylinder against the boxes of the level.
+namespace dog
+
+/// Sound and vibration events.
+pub const E_STEP: u32 = 1
+pub const E_JUMP: u32 = 2
+pub const E_DOUBLE: u32 = 3
+pub const E_LAND: u32 = 4
+pub const E_SLIDE: u32 = 5
+pub const E_BONE: u32 = 6
+pub const E_BALL: u32 = 7
+pub const E_BARK: u32 = 8
+pub const E_BOUNCE: u32 = 9
+pub const E_CHECKPOINT: u32 = 10
+pub const E_FINISH: u32 = 11
+pub const E_PANT: u32 = 12
+pub const E_RESPAWN: u32 = 13
+pub const E_SKID: u32 = 14
+
+/// What the hands ask for in one step. `move_x` and `move_z` are already in the world.
+@repr(C) @derive(Copy)
+pub struct Intent {
+    move_x: f32 = 0.0
+    move_z: f32 = 0.0
+    jump_held: bool = false
+    jump_pressed: bool = false
+    crouch: bool = false
+    sprint: bool = false
+}
+
+@repr(C) @derive(Copy)
+pub struct Player {
+    pos: V3 = V3 {}
+    vel: V3 = V3 {}
+    yaw: f32 = 0.0
+    turn: f32 = 0.0
+    accel: V3 = V3 {}
+    coyote: f32 = 0.0
+    buffer: f32 = 0.0
+    jumps: u32 = 0
+    grounded: bool = false
+    crouched: bool = false
+    slide: f32 = 0.0
+    skid: f32 = 0.0
+    air: f32 = 0.0
+    flip: f32 = 0.0
+    /// The solid under the feet, counted from 1; 0 in the air.
+    on: u32 = 0
+    /// Speed of the last landing, for the effects.
+    hit: f32 = 0.0
+    /// A bounce rises the same with or without the button.
+    bounced: bool = false
+}
+
+/// The level as it is now.
+@repr(C) @derive(Copy)
+pub struct World {
+    solids: [Solid; 32] = [Solid {}; 32]
+    count: u32 = 0
+    time: f32 = 0.0
+}
+
+pub fn load_level(mut w: World) {
+    for i in 0..SOLIDS { w.solids[i] = level_solid(i) }
+    w.count = SOLIDS.to_u32()
+    w.time = 0.0
+}
+
+/// Moving, sinking and dipping platforms. `rider` is the solid under the dog, counted from 1.
+pub fn move_world(mut w: World, rider: u32, dt: f32) {
+    w.time += dt
+    for i in 0..w.count.to_u64() {
+        let s = w.solids[i]
+        let loaded = rider.to_u64() == i + 1
+        let goal: f32 = if loaded && s.kind == K_SINKING { -0.38 } else { 0.0 }
+        let pull: f32 = if s.kind == K_SINKING { 40.0 } else { 260.0 }
+        let damp: f32 = if s.kind == K_SINKING { 9.0 } else { 17.0 }
+        s.dip_speed += ((goal - s.dip) * pull - s.dip_speed * damp) * dt
+        s.dip += s.dip_speed * dt
+        let slide: f32 = if s.kind == K_MOVING { 2.1 + 2.0 * std.f32.sin(w.time * 1.05) } else { 0.0 }
+        s.shift = v3(0.0, s.dip, slide)
+        w.solids[i] = s
+    }
+}
+
+/// Squared distance in the plane between a point and the footprint of a solid.
+fn reach2(lo: V3, hi: V3, x: f32, z: f32) -> f32 {
+    let dx = x - std.f32.clamp(x, lo.x, hi.x)
+    let dz = z - std.f32.clamp(z, lo.z, hi.z)
+    dx * dx + dz * dz
+}
+
+/// The highest top under a disc, at most `ceiling`. Returns the solid counted from 1 and the height.
+pub fn floor_under(w: World, x: f32, z: f32, radius: f32, ceiling: f32) -> (u32, f32) {
+    let best: f32 = -100.0
+    let found: u32 = 0
+    for i in 0..w.count.to_u64() {
+        let s = w.solids[i]
+        let lo = s.low()
+        let hi = s.high()
+        if hi.y <= ceiling && hi.y > best && reach2(lo, hi, x, z) < radius * radius {
+            best = hi.y
+            found = i.to_u32() + 1
+        }
+    }
+    (found, best)
+}
+
+/// True when nothing solid overlaps a cylinder.
+pub fn is_free(w: World, x: f32, y: f32, z: f32, radius: f32, height: f32) -> bool {
+    for i in 0..w.count.to_u64() {
+        let lo = w.solids[i].low()
+        let hi = w.solids[i].high()
+        if y < hi.y - 0.002 && y + height > lo.y + 0.002 && reach2(lo, hi, x, z) < radius * radius { return false }
+    }
+    true
+}
+
+/// Pushes the cylinder out of every wall, climbing small steps.
+fn push_out(w: World, mut p: Player, height: f32) {
+    for i in 0..w.count.to_u64() {
+        let lo = w.solids[i].low()
+        let hi = w.solids[i].high()
+        if p.pos.y >= hi.y - 0.002 || p.pos.y + height <= lo.y + 0.002 { continue }
+        let cx = std.f32.clamp(p.pos.x, lo.x, hi.x)
+        let cz = std.f32.clamp(p.pos.z, lo.z, hi.z)
+        let dx = p.pos.x - cx
+        let dz = p.pos.z - cz
+        let d2 = dx * dx + dz * dz
+        if d2 >= BODY_RADIUS * BODY_RADIUS { continue }
+        if p.grounded && hi.y - p.pos.y <= STEP_UP && is_free(w, p.pos.x, hi.y, p.pos.z, BODY_RADIUS * 0.6, height) {
+            p.pos.y = hi.y
+            continue
+        }
+        let nx: f32 = 0.0
+        let nz: f32 = 0.0
+        let depth: f32 = 0.0
+        if d2 > 0.0000001 {
+            let d = std.f32.sqrt(d2)
+            nx = dx / d
+            nz = dz / d
+            depth = BODY_RADIUS - d
+        } else {
+            // The center is inside: leave by the nearest face.
+            let left = p.pos.x - lo.x
+            let right = hi.x - p.pos.x
+            let back = p.pos.z - lo.z
+            let front = hi.z - p.pos.z
+            let near = fmin(fmin(left, right), fmin(back, front))
+            if near == left { nx = -1.0 } else if near == right { nx = 1.0 } else if near == back { nz = -1.0 } else { nz = 1.0 }
+            depth = near + BODY_RADIUS
+        }
+        p.pos.x += nx * depth
+        p.pos.z += nz * depth
+        let into = p.vel.x * nx + p.vel.z * nz
+        if into < 0.0 {
+            p.vel.x -= nx * into
+            p.vel.z -= nz * into
+        }
+    }
+}
+
+/// Moves up or down and stops on floors and ceilings.
+fn move_vertical(w: World, mut p: Player, height: f32, dy: f32) {
+    let before = p.pos.y
+    p.pos.y += dy
+    for i in 0..w.count.to_u64() {
+        let lo = w.solids[i].low()
+        let hi = w.solids[i].high()
+        if reach2(lo, hi, p.pos.x, p.pos.z) >= BODY_RADIUS * BODY_RADIUS * 0.81 { continue }
+        if dy <= 0.0 && before >= hi.y - 0.06 && p.pos.y < hi.y {
+            p.pos.y = hi.y
+            p.hit = fmax(p.hit, 0.0 - p.vel.y)
+            p.vel.y = 0.0
+            p.grounded = true
+            p.on = i.to_u32() + 1
+        } else if dy > 0.0 && before + height <= lo.y + 0.06 && p.pos.y + height > lo.y {
+            p.pos.y = lo.y - height
+            p.vel.y = 0.0
+        }
+    }
+}
+
+fn approach(value: f32, goal: f32, step: f32) -> f32 {
+    if value < goal { fmin(value + step, goal) } else { fmax(value - step, goal) }
+}
+
+fn wrap_angle(a: f32) -> f32 {
+    a - std.f32.floor((a + std.f32.PI) / std.f32.TAU) * std.f32.TAU
+}
+
+/// One fixed step of the dog. Returns the events of the step as a bit mask, one bit per event number.
+pub fn step_player(w: World, mut p: Player, i: Intent, dt: f32) -> u32 {
+    let events: u32 = 0
+    // Ride the platform under the feet.
+    if p.on > 0 {
+        let s = w.solids[p.on.to_u64() - 1]
+        let (under, top) = floor_under(w, p.pos.x, p.pos.z, BODY_RADIUS * 0.9, p.pos.y + 0.3)
+        if s.kind == K_MOVING && under == p.on {
+            p.pos.z += 2.0 * std.f32.cos(w.time * 1.05) * 1.05 * dt
+        }
+        if under == p.on && fabs(top - p.pos.y) < 0.2 { p.pos.y = top }
+    }
+
+    let mag = fmin(std.f32.hypot(i.move_x, i.move_z), 1.0)
+    let speed = std.f32.hypot(p.vel.x, p.vel.z)
+
+    // Crouch: hold the button, or stay low while something is overhead.
+    let room = is_free(w, p.pos.x, p.pos.y + 0.01, p.pos.z, BODY_RADIUS * 0.9, STAND_HEIGHT)
+    if i.crouch && p.grounded && !p.crouched && speed > SLIDE_FROM {
+        p.slide = SLIDE_SECONDS
+        events |= 1u32 << E_SLIDE
+    }
+    p.crouched = (i.crouch && p.grounded) || (p.crouched && !room)
+    let height = if p.crouched { CROUCH_HEIGHT } else { STAND_HEIGHT }
+    p.slide = fmax(p.slide - dt, 0.0)
+    if !p.crouched || !p.grounded || speed < 1.0 { p.slide = 0.0 }
+
+    // Horizontal speed.
+    let top: f32 = if p.crouched { CROUCH_SPEED } else if i.sprint { SPRINT_SPEED } else { RUN_SPEED }
+    let want_x = i.move_x * top
+    let want_z = i.move_z * top
+    let old_x = p.vel.x
+    let old_z = p.vel.z
+    let against = mag > 0.1 && speed > 3.0 && (i.move_x * p.vel.x + i.move_z * p.vel.z) / fmax(mag * speed, 0.001) < -0.3
+    if p.grounded && (against || (mag < 0.1 && speed > 2.6)) && p.slide <= 0.0 {
+        if p.skid <= 0.0 { events |= 1u32 << E_SKID }
+        p.skid = 0.22
+    }
+    p.skid = fmax(p.skid - dt, 0.0)
+    let rate: f32 = if p.slide > 0.0 {
+        SLIDE_DECEL
+    } else if !p.grounded {
+        if mag > 0.1 { AIR_ACCEL } else { AIR_DECEL }
+    } else if mag > 0.1 && !against {
+        ACCEL
+    } else {
+        STOP_DECEL
+    }
+    if p.slide > 0.0 {
+        // A slide keeps its line and bleeds speed.
+        let k = fmax(speed - rate * dt, 0.0) / fmax(speed, 0.001)
+        p.vel.x *= k
+        p.vel.z *= k
+    } else {
+        // The step is along the difference, so that no axis turns faster than the other.
+        let dx = want_x - p.vel.x
+        let dz = want_z - p.vel.z
+        let gap = std.f32.hypot(dx, dz)
+        let k: f32 = if gap <= rate * dt { 1.0 } else { rate * dt / gap }
+        p.vel.x += dx * k
+        p.vel.z += dz * k
+    }
+
+    // Facing follows the travel.
+    let old_yaw = p.yaw
+    if mag > 0.1 && p.slide <= 0.0 {
+        let goal = std.f32.atan2(i.move_x, i.move_z)
+        let diff = wrap_angle(goal - p.yaw)
+        p.yaw = wrap_angle(p.yaw + diff * fmin(TURN_RATE * dt, 1.0))
+    }
+    p.turn = wrap_angle(p.yaw - old_yaw) / dt
+
+    // Jumps.
+    p.buffer = if i.jump_pressed { BUFFER } else { fmax(p.buffer - dt, 0.0) }
+    p.coyote = if p.grounded { COYOTE } else { fmax(p.coyote - dt, 0.0) }
+    if p.buffer > 0.0 && p.jumps == 0 && (p.grounded || p.coyote > 0.0) {
+        p.vel.y = JUMP_SPEED
+        p.jumps = 1
+        p.buffer = 0.0
+        p.coyote = 0.0
+        p.grounded = false
+        p.slide = 0.0
+        events |= 1u32 << E_JUMP
+    } else if i.jump_pressed && !p.grounded && p.jumps < 2 {
+        p.vel.y = DOUBLE_SPEED
+        p.jumps = 2
+        p.buffer = 0.0
+        p.flip = 1.0
+        events |= 1u32 << E_DOUBLE
+    }
+    p.flip = approach(p.flip, 0.0, dt / 0.46)
+
+    // Gravity.
+    if p.vel.y <= 0.0 { p.bounced = false }
+    let pull: f32 = if p.vel.y > 0.0 { if i.jump_held || p.jumps == 2 || p.bounced { GRAVITY_UP } else { GRAVITY_CUT } } else { GRAVITY_DOWN }
+    if fabs(p.vel.y) < HANG_SPEED && !p.grounded && i.jump_held { pull = pull * HANG_GRAVITY }
+    p.vel.y = fmax(p.vel.y - pull * dt, 0.0 - MAX_FALL)
+
+    // Small moves, so that nothing is passed through.
+    let was = p.grounded
+    let travel = fmax(std.f32.hypot(p.vel.x, p.vel.z), fabs(p.vel.y)) * dt
+    let parts = (travel / 0.06).to_u64() + 1
+    let h = dt / parts.to_f32()
+    p.grounded = false
+    p.on = 0
+    p.hit = 0.0
+    for _ in 0..parts {
+        move_vertical(w, mut p, height, p.vel.y * h)
+        p.pos.x += p.vel.x * h
+        p.pos.z += p.vel.z * h
+        push_out(w, mut p, height)
+    }
+    // Walking off a small step keeps the feet on the ground.
+    if was && !p.grounded && p.vel.y <= 0.0 {
+        let (under, floor) = floor_under(w, p.pos.x, p.pos.z, BODY_RADIUS * 0.9, p.pos.y + 0.01)
+        if under > 0 && p.pos.y - floor <= STEP_UP {
+            p.pos.y = floor
+            p.vel.y = 0.0
+            p.grounded = true
+            p.on = under
+        }
+    }
+
+    if p.grounded {
+        p.jumps = 0
+        p.air = 0.0
+        if !was { events |= 1u32 << E_LAND }
+        if w.solids[p.on.to_u64() - 1].kind == K_BOUNCE {
+            p.vel.y = BOUNCE_SPEED
+            p.bounced = true
+            p.jumps = 1
+            p.grounded = false
+            p.on = 0
+            events |= 1u32 << E_BOUNCE
+        }
+    } else {
+        p.air += dt
+        // Leaving a ledge uses up the first jump once the coyote time ends.
+        if p.jumps == 0 && p.coyote <= 0.0 { p.jumps = 1 }
+    }
+    p.accel = v3((p.vel.x - old_x) / dt, 0.0, (p.vel.z - old_z) / dt)
+    events
+}
+
+/// Puts the dog at rest on a place.
+pub fn place_player(mut p: Player, at: V3) {
+    p = Player {}
+    p.pos = at
+    p.grounded = true
+}

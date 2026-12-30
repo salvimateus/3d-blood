@@ -1,0 +1,59 @@
+/// Loose strands that break the outline of the coat.
+namespace dog
+
+/// root 3, length, normal 3, black share, comb 3, seed, tan color 3, occlusion, skin 3, fine flag.
+pub const HAIR_FLOATS: u64 = 20
+
+fn hair_weight(verts: [f32], a: u64, b: u64, c: u64) -> f32 {
+    let pa = v3(verts[a], verts[a + 1], verts[a + 2])
+    let pb = v3(verts[b], verts[b + 1], verts[b + 2])
+    let pc = v3(verts[c], verts[c + 1], verts[c + 2])
+    let area = pb.sub(pa).cross(pc.sub(pa)).length() * 0.5
+    let length = (verts[a + 10] + verts[b + 10] + verts[c + 10]) / 3.0
+    if length < 0.003 { 0.0 } else { area * (0.35 + length * 28.0) }
+}
+
+/// Spreads `hairs.len() / HAIR_FLOATS` strands over the furred triangles, by area and length.
+pub fn build_hairs(verts: [f32], indices: [u32], counts: [u32], mut hairs: [f32], mut made: [u32]) {
+    let triangles = counts[C_FUR_INDICES].to_u64() / 3
+    let total: f32 = 0.0
+    for t in 0..triangles {
+        total += hair_weight(verts, indices[t * 3].to_u64() * VERTEX_FLOATS, indices[t * 3 + 1].to_u64() * VERTEX_FLOATS, indices[t * 3 + 2].to_u64() * VERTEX_FLOATS)
+    }
+    let capacity = hairs.len() / HAIR_FLOATS
+    let share = capacity.to_f32() / fmax(total, 0.000001) * 0.999
+    let pending: f32 = 0.0
+    let count: u64 = 0
+    for t in 0..triangles {
+        let a = indices[t * 3].to_u64() * VERTEX_FLOATS
+        let b = indices[t * 3 + 1].to_u64() * VERTEX_FLOATS
+        let c = indices[t * 3 + 2].to_u64() * VERTEX_FLOATS
+        pending += hair_weight(verts, a, b, c) * share
+        while pending >= 1.0 && count < capacity {
+            pending -= 1.0
+            let id = count.to_u32()
+            let u = hash3(id, 11, 3)
+            let w = hash3(id, 5, 29)
+            if u + w > 1.0 {
+                u = 1.0 - u
+                w = 1.0 - w
+            }
+            let k = 1.0 - u - w
+            let o = count * HAIR_FLOATS
+            for i in 0..3u64 {
+                hairs[o + i] = verts[a + i] * k + verts[b + i] * u + verts[c + i] * w
+                hairs[o + 4 + i] = verts[a + 3 + i] * k + verts[b + 3 + i] * u + verts[c + 3 + i] * w
+                hairs[o + 8 + i] = verts[a + 11 + i] * k + verts[b + 11 + i] * u + verts[c + 11 + i] * w
+                hairs[o + 12 + i] = verts[a + 6 + i] * k + verts[b + 6 + i] * u + verts[c + 6 + i] * w
+                hairs[o + 16 + i] = verts[a + 14 + i]
+            }
+            hairs[o + 3] = verts[a + 10] * k + verts[b + 10] * u + verts[c + 10] * w
+            hairs[o + 7] = verts[a + 9] * k + verts[b + 9] * u + verts[c + 9] * w
+            hairs[o + 11] = hash3(id, 71, 13)
+            hairs[o + 15] = verts[a + 18] * k + verts[b + 18] * u + verts[c + 18] * w
+            hairs[o + 19] = verts[a + 17]
+            count += 1
+        }
+    }
+    made[0] = count.to_u32()
+}

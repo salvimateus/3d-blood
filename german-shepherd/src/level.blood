@@ -1,0 +1,105 @@
+/// The park: solid boxes, collectibles and checkpoints. The path runs toward +z.
+namespace dog
+
+pub const K_GRASS: u32 = 0
+pub const K_WOOD: u32 = 1
+pub const K_STONE: u32 = 2
+pub const K_MOVING: u32 = 3
+pub const K_SINKING: u32 = 4
+pub const K_BOUNCE: u32 = 5
+pub const K_HEDGE: u32 = 6
+pub const K_GOAL: u32 = 7
+
+pub const MAX_SOLIDS: u64 = 32
+pub const BONES_TOTAL: u64 = 20
+pub const BALLS_TOTAL: u64 = 3
+pub const ITEMS: u64 = 23
+pub const CHECKPOINTS: u64 = 5
+
+/// The gap that needs the sprint, from the edge of the stone runway to the goal.
+pub const SPRINT_GAP: f32 = 7.2
+/// The rise that needs the second jump.
+pub const DOUBLE_RISE: f32 = 1.35
+pub const RUNWAY_TOP: f32 = 4.75
+pub const RUNWAY_END: f32 = 66.0
+
+@repr(C) @derive(Copy)
+pub struct Solid {
+    lo: V3 = V3 {}
+    hi: V3 = V3 {}
+    kind: u32 = 0
+    /// How far it moved from the place it was built.
+    shift: V3 = V3 {}
+    /// Visual and physical give under a landing, and its speed.
+    dip: f32 = 0.0
+    dip_speed: f32 = 0.0
+}
+
+pub fn Solid.low(s: Solid) -> V3 { s.lo.add(s.shift) }
+pub fn Solid.high(s: Solid) -> V3 { s.hi.add(s.shift) }
+
+fn solid_box(x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32, kind: u32) -> Solid {
+    Solid { lo: v3(x0, y0, z0), hi: v3(x1, y1, z1), kind, shift: v3(0.0, 0.0, 0.0), dip: 0.0, dip_speed: 0.0 }
+}
+
+pub fn level_solid(i: u64) -> Solid {
+    if i == 0 { return solid_box(-5.0, 5.0, -1.2, 0.0, -4.0, 9.0, K_GRASS) }
+    if i == 1 { return solid_box(-1.6, 1.6, 0.0, 0.18, 5.2, 6.0, K_WOOD) }
+    if i == 2 { return solid_box(-1.5, 1.5, -1.2, 0.6, 10.2, 12.4, K_STONE) }
+    if i == 3 { return solid_box(-0.6, 2.6, 0.8, 1.2, 13.4, 15.9, K_WOOD) }
+    if i == 4 { return solid_box(0.0, 2.6, 0.9, 1.2, 16.0, 18.2, K_MOVING) }
+    if i == 5 { return solid_box(-1.5, 3.0, 0.2, 1.2, 22.4, 28.0, K_GRASS) }
+    if i == 6 { return solid_box(-1.5, 1.5, 0.4, 1.2, 28.0, 35.2, K_STONE) }
+    // The low tunnel: a hedge roof between two hedge walls, too high to jump over.
+    if i == 7 { return solid_box(-1.5, 1.5, 2.02, 4.4, 29.6, 33.4, K_HEDGE) }
+    if i == 8 { return solid_box(-1.9, -1.5, 0.6, 4.4, 29.6, 33.4, K_HEDGE) }
+    if i == 9 { return solid_box(1.5, 1.9, 0.6, 4.4, 29.6, 33.4, K_HEDGE) }
+    if i == 10 { return solid_box(-2.0, 2.0, 0.4, 1.2, 35.2, 40.4, K_GRASS) }
+    if i == 11 { return solid_box(-0.8, 0.8, 1.2, 1.38, 38.5, 40.1, K_BOUNCE) }
+    if i == 12 { return solid_box(-2.0, 2.0, 2.8, 3.4, 41.3, 46.0, K_WOOD) }
+    if i == 13 { return solid_box(-1.1, 1.1, 3.05, 3.4, 47.2, 50.1, K_SINKING) }
+    if i == 14 { return solid_box(-2.0, 2.0, 2.4, 3.4, 51.3, 55.4, K_GRASS) }
+    if i == 15 { return solid_box(-1.8, 1.8, 2.4, RUNWAY_TOP, 56.2, RUNWAY_END, K_STONE) }
+    if i == 16 { return solid_box(-3.0, 3.0, 3.6, RUNWAY_TOP, RUNWAY_END + SPRINT_GAP, RUNWAY_END + SPRINT_GAP + 8.0, K_GOAL) }
+    // Ledges that hide the tennis balls, and a rock at the start.
+    if i == 17 { return solid_box(3.0, 5.0, 3.4, 3.9, 43.2, 45.6, K_WOOD) }
+    if i == 18 { return solid_box(4.0, 6.0, 0.1, 0.4, 18.2, 20.4, K_STONE) }
+    solid_box(-4.3, -3.0, 0.0, 0.9, -1.8, -0.6, K_STONE)
+}
+pub const SOLIDS: u64 = 20
+
+/// Where each collectible floats: twenty bones along the path, then three tennis balls.
+pub fn item_home(i: u64) -> V3 {
+    if i < 3 { return v3(0.0, 0.55, 1.8 + i.to_f32() * 1.2) }
+    if i == 3 { return v3(0.0, 0.75, 5.6) }
+    if i == 4 { return v3(0.0, 1.15, 11.3) }
+    if i == 5 { return v3(1.2, 1.75, 14.6) }
+    if i == 6 { return v3(1.3, 1.75, 19.0) }
+    if i == 7 { return v3(1.0, 1.75, 23.8) }
+    if i == 8 { return v3(0.3, 1.75, 26.4) }
+    if i == 9 { return v3(0.0, 1.55, 30.6) }
+    if i == 10 { return v3(0.0, 1.55, 32.4) }
+    if i == 11 { return v3(0.0, 3.6, 39.6) }
+    if i == 12 { return v3(0.0, 3.95, 43.0) }
+    if i == 13 { return v3(0.0, 3.95, 48.7) }
+    if i == 14 { return v3(0.0, 3.95, 53.0) }
+    if i == 15 { return v3(0.0, 5.3, 58.5) }
+    if i == 16 { return v3(0.0, 5.3, 62.0) }
+    if i == 17 { return v3(0.0, 6.0, 69.6) }
+    if i == 18 { return v3(-0.9, 5.3, 75.6) }
+    if i == 19 { return v3(0.9, 5.3, 75.6) }
+    if i == 20 { return v3(-3.7, 0.3, -2.6) }
+    if i == 21 { return v3(5.0, 0.75, 19.3) }
+    v3(4.2, 4.25, 44.4)
+}
+
+pub fn checkpoint_at(i: u32) -> V3 {
+    if i == 0 { return v3(0.0, 0.0, 0.0) }
+    if i == 1 { return v3(0.0, 1.2, 23.6) }
+    if i == 2 { return v3(0.0, 1.2, 36.3) }
+    if i == 3 { return v3(0.0, 3.4, 52.4) }
+    v3(0.0, RUNWAY_TOP, 57.4)
+}
+
+/// The last collectible is reached on the goal.
+pub const FINISH_Z: f32 = 75.0

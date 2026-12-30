@@ -1,0 +1,479 @@
+/// Surface nets over the distance fields, then the small solid parts.
+namespace dog
+
+/// position 3, normal 3, tan color 3, black share 1, fur length 1, comb 3,
+/// skin (bone, bone, weight) 3, material 1, occlusion 1.
+/// Eyes keep their local frame in `comb`; the tongue keeps the way back into the mouth.
+pub const VERTEX_FLOATS: u64 = 19
+pub const C_VERTICES: u64 = 0
+pub const C_INDICES: u64 = 1
+pub const C_FUR_INDICES: u64 = 2
+pub const C_OVERFLOW: u64 = 3
+pub const MAX_VERTICES: u64 = 160_000
+pub const MAX_INDICES: u64 = 960_000
+const BLOCK: u64 = 6
+const NO_VERTEX: u32 = 0xFFFF_FFFF
+
+@derive(Copy)
+pub struct Vertex {
+    p: V3
+    n: V3
+    color: V3
+    black: f32 = 0.0
+    length: f32 = 0.0
+    comb: V3
+    skin: Skin
+    material: f32
+    ao: f32 = 1.0
+}
+
+fn push(mut verts: [f32], mut counts: [u32], v: Vertex) -> u32 {
+    let i = counts[C_VERTICES].to_u64()
+    if (i + 1) * VERTEX_FLOATS > verts.len() {
+        counts[C_OVERFLOW] = 1
+        return 0
+    }
+    let o = i * VERTEX_FLOATS
+    verts[o] = v.p.x
+    verts[o + 1] = v.p.y
+    verts[o + 2] = v.p.z
+    verts[o + 3] = v.n.x
+    verts[o + 4] = v.n.y
+    verts[o + 5] = v.n.z
+    verts[o + 6] = v.color.x
+    verts[o + 7] = v.color.y
+    verts[o + 8] = v.color.z
+    verts[o + 9] = v.black
+    verts[o + 10] = v.length
+    verts[o + 11] = v.comb.x
+    verts[o + 12] = v.comb.y
+    verts[o + 13] = v.comb.z
+    verts[o + 14] = v.skin.a
+    verts[o + 15] = v.skin.b
+    verts[o + 16] = v.skin.w
+    verts[o + 17] = v.material
+    verts[o + 18] = v.ao
+    counts[C_VERTICES] += 1
+    i.to_u32()
+}
+
+/// Two triangles for the quad a, b, c, d taken counterclockwise.
+fn quad(mut indices: [u32], mut counts: [u32], a: u32, b: u32, c: u32, d: u32) {
+    let used = counts[C_INDICES].to_u64()
+    if used + 6 > indices.len() {
+        counts[C_OVERFLOW] = 1
+        return
+    }
+    indices[used] = a
+    indices[used + 1] = b
+    indices[used + 2] = c
+    indices[used + 3] = a
+    indices[used + 4] = c
+    indices[used + 5] = d
+    counts[C_INDICES] += 6
+}
+
+@derive(Copy)
+struct Grid {
+    low: V3
+    nx: u64
+    ny: u64
+    nz: u64
+    cell: f32
+}
+
+fn grid(low: V3, high: V3, cell: f32) -> Grid {
+    Grid {
+        low,
+        nx: ((high.x - low.x) / cell).to_u64() + 2,
+        ny: ((high.y - low.y) / cell).to_u64() + 2,
+        nz: ((high.z - low.z) / cell).to_u64() + 2,
+        cell
+    }
+}
+
+@inline fn Grid.at(g: Grid, x: u64, y: u64, z: u64) -> u64 { (z * g.ny + y) * g.nx + x }
+
+@inline fn Grid.point(g: Grid, x: u64, y: u64, z: u64) -> V3 {
+    v3(g.low.x + x.to_f32() * g.cell, g.low.y + y.to_f32() * g.cell, g.low.z + z.to_f32() * g.cell)
+}
+
+/// Samples the field, finely only in the blocks that the surface can cross.
+fn sample(s: Shape, group: u32, g: Grid) -> Vec<f32> {
+    let values: Vec<f32> = Vec.filled<f32>(g.nx * g.ny * g.nz, 1.0)
+    let reach = BLOCK.to_f32() * g.cell * 1.3 + 0.035
+    let half = BLOCK.to_f32() * 0.5 * g.cell
+    for bz in 0..(g.nz + BLOCK - 1) / BLOCK {
+        for by in 0..(g.ny + BLOCK - 1) / BLOCK {
+            for bx in 0..(g.nx + BLOCK - 1) / BLOCK {
+                let corner = g.point(bx * BLOCK, by * BLOCK, bz * BLOCK)
+                let center = field(s, group, corner.add(v3(half, half, half)))
+                let far = fabs(center) > reach
+                for z in bz * BLOCK..std.num.min(bz * BLOCK + BLOCK, g.nz) {
+                    for y in by * BLOCK..std.num.min(by * BLOCK + BLOCK, g.ny) {
+                        for x in bx * BLOCK..std.num.min(bx * BLOCK + BLOCK, g.nx) {
+                            values[g.at(x, y, z)] = if far { center } else { field(s, group, g.point(x, y, z)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    values
+}
+
+fn surface_vertex(s: Shape, group: u32, start: V3, cell: f32) -> Vertex {
+    let n = gradient(s, group, start, cell * 0.6)
+    let p = start.sub(n.scale(std.f32.clamp(field(s, group, start), 0.0 - cell * 0.6, cell * 0.6)))
+    let occlusion: f32 = 0.0
+    let step: f32 = 0.014
+    let weight: f32 = 1.0
+    for _ in 0..5 {
+        occlusion += fmax(step - field(s, group, p.add(n.scale(step))), 0.0) / step * weight
+        step = step * 1.7
+        weight = weight * 0.80
+    }
+    let c = coat(s, group, p, n)
+    let grain = 1.0 + noise(p.scale(24.0)) * 0.13 + noise(p.scale(70.0)) * 0.09
+    Vertex {
+        p, n,
+        color: c.tan.scale(grain),
+        black: c.black,
+        length: c.length * (1.0 + noise(p.scale(31.0)) * 0.20),
+        comb: c.comb,
+        skin: skin(group, p),
+        material: c.material,
+        ao: clamp01(1.0 - occlusion * 0.34)
+    }
+}
+
+fn polygonize(s: Shape, group: u32, low: V3, high: V3, cell: f32, mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let g = grid(low, high, cell)
+    let values = sample(s, group, g)
+    let cx = g.nx - 1
+    let cy = g.ny - 1
+    let cz = g.nz - 1
+    let owner: Vec<u32> = Vec.filled<u32>(cx * cy * cz, NO_VERTEX)
+    let offsets: [u64; 8] = [0, 1, g.nx, g.nx + 1, g.nx * g.ny, g.nx * g.ny + 1, g.nx * g.ny + g.nx, g.nx * g.ny + g.nx + 1]
+    for z in 0..cz {
+        for y in 0..cy {
+            for x in 0..cx {
+                let base = g.at(x, y, z)
+                let mask: u32 = 0
+                for i in 0..8u32 {
+                    if values[base + offsets[i.to_u64()]] < 0.0 { mask |= 1u32 << i }
+                }
+                if mask == 0 || mask == 255 { continue }
+                let sum = v3(0.0, 0.0, 0.0)
+                let crossings: f32 = 0.0
+                for i in 0..8u32 {
+                    for bit in 0..3u32 {
+                        let j = i | (1u32 << bit)
+                        if j == i { continue }
+                        let va = values[base + offsets[i.to_u64()]]
+                        let vb = values[base + offsets[j.to_u64()]]
+                        if (va < 0.0) == (vb < 0.0) { continue }
+                        let t = va / (va - vb)
+                        let a = v3((i & 1).to_f32(), ((i >> 1) & 1).to_f32(), ((i >> 2) & 1).to_f32())
+                        let b = v3((j & 1).to_f32(), ((j >> 1) & 1).to_f32(), ((j >> 2) & 1).to_f32())
+                        sum = sum.add(a.mix(b, t))
+                        crossings += 1.0
+                    }
+                }
+                let at = g.point(x, y, z).add(sum.scale(g.cell / crossings))
+                if !keeps(group, at) { continue }
+                owner[(z * cy + y) * cx + x] = push(mut verts, mut counts, surface_vertex(s, group, at, cell))
+            }
+        }
+    }
+
+    // One quad for every grid edge that crosses the surface, joining the four cells around it.
+    let strides: [u64; 3] = [1, g.nx, g.nx * g.ny]
+    let cell_strides: [u64; 3] = [1, cx, cx * cy]
+    for z in 1..cz {
+        for y in 1..cy {
+            for x in 1..cx {
+                let base = g.at(x, y, z)
+                let here = (z * cy + y) * cx + x
+                let inside = values[base] < 0.0
+                for axis in 0..3 {
+                    if (values[base + strides[axis]] < 0.0) == inside { continue }
+                    let du = cell_strides[(axis + 1) % 3]
+                    let dv = cell_strides[(axis + 2) % 3]
+                    let a = owner[here - du - dv]
+                    let b = owner[here - dv]
+                    let c = owner[here]
+                    let d = owner[here - du]
+                    if a == NO_VERTEX || b == NO_VERTEX || c == NO_VERTEX || d == NO_VERTEX { continue }
+                    if inside { quad(mut indices, mut counts, a, b, c, d) } else { quad(mut indices, mut counts, a, d, c, b) }
+                }
+            }
+        }
+    }
+}
+
+/// A closed tube along `path` with an elliptic section. `plain` gives everything but the place.
+fn tube(path: [V3], wide: [f32], thick: [f32], sides: u64, plain: Vertex, mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let first = counts[C_VERTICES]
+    let rows = path.len()
+    let ring = sides.to_u32()
+    for r in 0..rows {
+        let ahead = path[std.num.min(r + 1, rows - 1)]
+        let behind = path[if r == 0 { 0u64 } else { r - 1 }]
+        let along = ahead.sub(behind).unit()
+        let lead = if fabs(along.x) > 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) }
+        let right = lead.sub(along.scale(lead.dot(along))).unit()
+        let up = along.cross(right).unit()
+        for k in 0..sides {
+            let a = k.to_f32() / sides.to_f32() * std.f32.TAU
+            let c = std.f32.cos(a)
+            let d = std.f32.sin(a)
+            let n = right.scale(c * thick[r]).add(up.scale(d * wide[r])).unit()
+            let v = Vertex { p: path[r].add(right.scale(c * wide[r])).add(up.scale(d * thick[r])), n, ..plain }
+            let _ = push(mut verts, mut counts, v)
+        }
+    }
+    for r in 0..rows - 1 {
+        for k in 0..sides {
+            let a = first + r.to_u32() * ring + k.to_u32()
+            let b = first + r.to_u32() * ring + ((k + 1) % sides).to_u32()
+            quad(mut indices, mut counts, a, b, b + ring, a + ring)
+        }
+    }
+}
+
+fn solid(color: V3, material: f32, bones: Skin) -> Vertex {
+    Vertex { p: v3(0.0, 0.0, 0.0), n: v3(0.0, 1.0, 0.0), color, comb: v3(0.0, 0.0, 0.0), skin: bones, material }
+}
+
+fn build_eyes(s: Shape, mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let rows: u64 = 32
+    let sides: u64 = 40
+    for e in 0..2u32 {
+        let side: f32 = if e == 0 { 1.0 } else { -1.0 }
+        let center = v3(s.eye.x * side, s.eye.y, s.eye.z)
+        let gaze = v3(s.gaze.x * side, s.gaze.y, s.gaze.z)
+        let right = v3(0.0, 1.0, 0.0).cross(gaze).unit()
+        let up = gaze.cross(right)
+        // The lids of both eyes are drawn in one mirrored frame: `local.x` points outward.
+        let first = counts[C_VERTICES]
+        for r in 0..rows {
+            let polar = r.to_f32() / (rows - 1).to_f32() * std.f32.PI * 0.72
+            for k in 0..sides {
+                let a = k.to_f32() / sides.to_f32() * std.f32.TAU
+                let local = v3(std.f32.sin(polar) * std.f32.cos(a), std.f32.sin(polar) * std.f32.sin(a), std.f32.cos(polar))
+                let n = right.scale(local.x).add(up.scale(local.y)).add(gaze.scale(local.z))
+                // `side` lets the lids tilt the same way on both eyes.
+                let base = solid(v3(side, 0.0, 0.0), M_EYE, only(B_HEAD))
+                let _ = push(mut verts, mut counts, Vertex { p: center.add(n.scale(EYE_RADIUS)), n, comb: v3(local.x * side, local.y, local.z), ..base })
+            }
+        }
+        for r in 0..rows - 1 {
+            for k in 0..sides {
+                let a = first + (r * sides + k).to_u32()
+                let b = first + (r * sides + (k + 1) % sides).to_u32()
+                quad(mut indices, mut counts, a, a + sides.to_u32(), b + sides.to_u32(), b)
+            }
+        }
+    }
+}
+
+fn build_tongue(mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let path: [V3; 8] = [v3(0.0, 1.122, 0.690), v3(0.0, 1.131, 0.745), v3(0.0, 1.132, 0.805), v3(0.0, 1.129, 0.852), v3(0.0, 1.114, 0.882), v3(0.0, 1.088, 0.896), v3(0.0, 1.061, 0.899), v3(0.0, 1.050, 0.898)]
+    let wide: [f32; 8] = [0.018, 0.022, 0.0235, 0.0240, 0.0255, 0.0245, 0.0170, 0.003]
+    let thick: [f32; 8] = [0.005, 0.0060, 0.0072, 0.0090, 0.0092, 0.0082, 0.0062, 0.0022]
+    let first = counts[C_VERTICES].to_u64()
+    tube(path, wide, thick, 18, solid(v3(0.42, 0.085, 0.105), M_TONGUE, only(B_JAW)), mut verts, mut indices, mut counts)
+    // The way back: at rest the hanging part folds into the mouth.
+    for i in first..counts[C_VERTICES].to_u64() {
+        let o = i * VERTEX_FLOATS
+        let z = verts[o + 2]
+        let y = verts[o + 1]
+        verts[o + 11] = 0.0
+        verts[o + 12] = fmax(1.128 - y, 0.0) * 0.98
+        verts[o + 13] = 0.0 - fmax(z - 0.760, 0.0) * 0.97
+    }
+}
+
+fn build_mouth(mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let steps: u64 = 12
+    for e in 0..2u32 {
+        let x: f32 = if e == 0 { 0.010 } else { -0.010 }
+        let first = counts[C_VERTICES]
+        for i in 0..steps {
+            let z = 0.645 + i.to_f32() / (steps - 1).to_f32() * 0.145
+            let side = v3(if e == 0 { 1.0 } else { -1.0 }, 0.0, 0.0)
+            let top = solid(v3(0.040, 0.008, 0.009), M_MOUTH, only(B_HEAD))
+            let low = solid(v3(0.040, 0.008, 0.009), M_MOUTH, only(B_JAW))
+            let _ = push(mut verts, mut counts, Vertex { p: v3(x, lip_height(z) + 0.006, z), n: side, ao: 0.4, ..top })
+            let _ = push(mut verts, mut counts, Vertex { p: v3(x, lip_height(z) - 0.010, 0.645 + (z - 0.645) * 0.66), n: side, ao: 0.4, ..low })
+        }
+        for i in 0..steps - 1 {
+            let a = first + (i * 2).to_u32()
+            quad(mut indices, mut counts, a, a + 2, a + 3, a + 1)
+        }
+    }
+}
+
+fn build_teeth(mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    for e in 0..2u32 {
+        let x: f32 = if e == 0 { 1.0 } else { -1.0 }
+        let ivory = v3(0.66, 0.58, 0.43)
+        // Short enough to stay inside the closed mouth.
+        let low: [V3; 3] = [v3(x * 0.0140, 1.122, 0.792), v3(x * 0.0150, 1.132, 0.795), v3(x * 0.0154, 1.140, 0.793)]
+        let high: [V3; 3] = [v3(x * 0.0180, 1.152, 0.802), v3(x * 0.0188, 1.141, 0.804), v3(x * 0.0190, 1.132, 0.802)]
+        let r: [f32; 3] = [0.0045, 0.0032, 0.0006]
+        tube(low, r, r, 8, solid(ivory, M_TOOTH, only(B_JAW)), mut verts, mut indices, mut counts)
+        tube(high, r, r, 8, solid(ivory, M_TOOTH, only(B_HEAD)), mut verts, mut indices, mut counts)
+    }
+}
+
+/// Stiff hairs that leave the whisker pads in three rows, each rooted on the skin.
+fn build_whiskers(s: Shape, mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let wide: [f32; 5] = [0.00075, 0.00065, 0.0005, 0.00034, 0.00012]
+    for e in 0..2u32 {
+        let side: f32 = if e == 0 { 1.0 } else { -1.0 }
+        for row in 0..3u32 {
+            for k in 0..5u32 {
+                let at = v3(0.0, 1.174 - row.to_f32() * 0.0085, 0.862 - k.to_f32() * 0.014 - row.to_f32() * 0.003)
+                let x: f32 = 0.004
+                while x < 0.09 && main_field(s, v3(x, at.y, at.z)) < 0.0 { x += 0.0006 }
+                let root = v3(x * side, at.y, at.z)
+                let length = 0.020 + 0.016 * hash3(row, k, e + 3) + k.to_f32() * 0.002
+                let out = v3(side, -0.25 - row.to_f32() * 0.18, 0.55 - k.to_f32() * 0.12).unit()
+                let path: [V3; 5] = [root.sub(out.scale(0.001)); 5]
+                for i in 1..5u64 {
+                    let t = i.to_f32() / 4.0
+                    path[i] = root.add(out.scale(length * t)).add(v3(0.0, -0.010 * t * t, -0.006 * t * t))
+                }
+                let shade: f32 = if (row + k) % 3 == 0 { 0.11 } else { 0.035 }
+                tube(path, wide, wide, 4, solid(v3(shade, shade * 0.85, shade * 0.72), M_NAIL, only(B_HEAD)), mut verts, mut indices, mut counts)
+            }
+        }
+    }
+}
+
+fn build_nails(mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    for leg in 0..4u32 {
+        let side: f32 = if leg % 2 == 0 { 1.0 } else { -1.0 }
+        let c = paw_center(leg < 2, side)
+        for i in 0..4u32 {
+            let x = (i.to_f32() - 1.5) * 0.0250 * 1.08
+            let reach: f32 = if i == 1 || i == 2 { 0.048 } else { 0.034 }
+            let tip = c.add(v3(x, -0.018, reach))
+            let path: [V3; 4] = [tip.add(v3(0.0, 0.004, 0.010)), tip.add(v3(0.0, 0.001, 0.019)), tip.add(v3(0.0, -0.006, 0.023)), tip.add(v3(0.0, -0.013, 0.023))]
+            let r: [f32; 4] = [0.0046, 0.0038, 0.0024, 0.0006]
+            let bones = only(leg_bone(leg, 3))
+            tube(path, r, r, 8, solid(v3(0.026, 0.019, 0.015), M_NAIL, bones), mut verts, mut indices, mut counts)
+        }
+    }
+}
+
+/// A leather band that follows the surface of the neck, with its ring and tag.
+fn build_collar(s: Shape, mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let axis = collar_axis()
+    let right = v3(1.0, 0.0, 0.0)
+    let front = right.cross(axis).unit()
+    let middle = NECK_LOW.mix(NECK_HIGH, COLLAR_AT)
+    let sides: u64 = 96
+    // Section of the band: outward offset and offset along the neck.
+    let out: [f32; 8] = [-0.004, 0.006, 0.0095, 0.0095, 0.006, -0.004, -0.006, -0.004]
+    let lift: [f32; 8] = [-0.020, -0.020, -0.013, 0.013, 0.020, 0.020, 0.0, -0.020]
+    let n_out: [f32; 8] = [0.0, 0.5, 0.95, 0.95, 0.5, 0.0, -1.0, 0.0]
+    let n_up: [f32; 8] = [-1.0, -0.85, -0.25, 0.25, 0.85, 1.0, 0.0, -1.0]
+    let first = counts[C_VERTICES]
+    let buckle = v3(0.0, 0.0, 0.0)
+    for k in 0..sides {
+        let a = k.to_f32() / sides.to_f32() * std.f32.TAU
+        let dir = right.scale(std.f32.sin(a)).add(front.scale(std.f32.cos(a)))
+        let r: f32 = 0.03
+        while r < 0.3 && main_field(s, middle.add(dir.scale(r))) < 0.0 { r += 0.0015 }
+        let radius = r + 0.0205
+        let bones = neck_skin(middle.add(dir.scale(r)))
+        if k == 0 { buckle = middle.add(dir.scale(radius + 0.008)) }
+        for i in 0..8u64 {
+            let p = middle.add(dir.scale(radius + out[i])).add(axis.scale(lift[i]))
+            let n = dir.scale(n_out[i]).add(axis.scale(n_up[i])).unit()
+            let base = solid(v3(0.085, 0.030, 0.012), M_LEATHER, bones)
+            // The stitches run along the edges of the band.
+            let _ = push(mut verts, mut counts, Vertex { p, n, comb: v3(a, lift[i], 0.0), ..base })
+        }
+    }
+    for k in 0..sides {
+        for i in 0..7u64 {
+            let a = first + (k * 8 + i).to_u32()
+            let b = first + (((k + 1) % sides) * 8 + i).to_u32()
+            quad(mut indices, mut counts, a, b, b + 1, a + 1)
+        }
+    }
+
+    // The ring and the tag swing on a bone of their own.
+    let bones = only(B_TAG)
+    let steel = v3(0.55, 0.52, 0.47)
+    let ring: [V3; 13] = [buckle; 13]
+    for i in 0..13u64 {
+        let a = i.to_f32() / 12.0 * std.f32.TAU
+        ring[i] = buckle.add(v3(std.f32.sin(a) * 0.0105, std.f32.cos(a) * 0.0125 - 0.014, 0.006 + std.f32.cos(a) * 0.003))
+    }
+    let wire: [f32; 13] = [0.0025; 13]
+    tube(ring, wire, wire, 8, solid(steel, M_METAL, bones), mut verts, mut indices, mut counts)
+    let center = buckle.add(v3(0.0, -0.052, 0.013))
+    let depth: [f32; 6] = [0.0045, 0.0050, 0.0030, -0.0030, -0.0050, -0.0045]
+    let radius: [f32; 6] = [0.0005, 0.0240, 0.0290, 0.0290, 0.0240, 0.0005]
+    let facing = v3(0.0, 0.12, 1.0).unit()
+    let up = v3(0.0, 1.0, -0.12).unit()
+    let disc = counts[C_VERTICES]
+    let around: u64 = 32
+    for j in 0..6u64 {
+        for k in 0..around {
+            let a = k.to_f32() / around.to_f32() * std.f32.TAU
+            let dir = right.scale(std.f32.cos(a)).add(up.scale(std.f32.sin(a)))
+            let p = center.add(dir.scale(radius[j])).add(facing.scale(depth[j]))
+            let flat = j < 2 || j > 3
+            let n = if flat { facing.scale(if j < 2 { 1.0 } else { -1.0 }).add(dir.scale(radius[j] * 5.0)).unit() } else { dir.add(facing.scale(depth[j] * 100.0)).unit() }
+            let base = solid(steel, M_METAL, bones)
+            let _ = push(mut verts, mut counts, Vertex { p, n, ..base })
+        }
+    }
+    for j in 0..5u64 {
+        for k in 0..around {
+            let a = disc + (j * around + k).to_u32()
+            let b = disc + (j * around + (k + 1) % around).to_u32()
+            quad(mut indices, mut counts, a, a + around.to_u32(), b + around.to_u32(), b)
+        }
+    }
+}
+
+/// Fills the caller's buffers: the furred surfaces come first and have their own index count.
+pub fn build_dog(small: bool, mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let s = find_shape()
+    let k: f32 = if small { CELL_SMALL_SCALE } else { 1.0 }
+    let body = CELL_BODY * k
+    let fine = CELL_FINE * k
+    polygonize(s, G_BODY, v3(-0.24, 0.07, -0.68), v3(0.24, 1.32, 0.64), body, mut verts, mut indices, mut counts)
+    polygonize(s, G_HEAD, v3(-0.16, 0.94, 0.38), v3(0.16, 1.37, 0.92), CELL_HEAD * k, mut verts, mut indices, mut counts)
+    for leg in 0..4u32 {
+        let c = paw_center(leg < 2, if leg % 2 == 0 { 1.0 } else { -1.0 })
+        polygonize(s, G_PAWS, v3(c.x - 0.082, -0.012, c.z - 0.092), v3(c.x + 0.082, 0.116, c.z + 0.096), fine, mut verts, mut indices, mut counts)
+    }
+    polygonize(s, G_JAW, v3(-0.082, 1.075, 0.57), v3(0.082, 1.175, 0.892), CELL_HEAD * k, mut verts, mut indices, mut counts)
+    polygonize(s, G_TAIL, v3(-0.09, 0.19, -0.85), v3(0.09, 0.89, -0.40), body, mut verts, mut indices, mut counts)
+    polygonize(s, G_EARS, v3(0.004, 1.21, 0.52), v3(0.20, 1.52, 0.66), fine * 0.72, mut verts, mut indices, mut counts)
+    polygonize(s, G_EARS, v3(-0.20, 1.21, 0.52), v3(-0.004, 1.52, 0.66), fine * 0.72, mut verts, mut indices, mut counts)
+    counts[C_FUR_INDICES] = counts[C_INDICES]
+    polygonize(s, G_NOSE, v3(-0.040, 1.155, 0.847), v3(0.040, 1.217, 0.912), 0.0018 * k, mut verts, mut indices, mut counts)
+    build_whiskers(s, mut verts, mut indices, mut counts)
+    build_eyes(s, mut verts, mut indices, mut counts)
+    build_tongue(mut verts, mut indices, mut counts)
+    build_teeth(mut verts, mut indices, mut counts)
+    build_mouth(mut verts, mut indices, mut counts)
+    build_nails(mut verts, mut indices, mut counts)
+    build_collar(s, mut verts, mut indices, mut counts)
+    for i in 0..counts[C_VERTICES].to_u64() {
+        let o = i * VERTEX_FLOATS
+        let p = grown(v3(verts[o], verts[o + 1], verts[o + 2]))
+        verts[o] = p.x
+        verts[o + 1] = p.y
+        verts[o + 2] = p.z
+    }
+}

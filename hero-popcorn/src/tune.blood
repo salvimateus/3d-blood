@@ -1,0 +1,60 @@
+/// Visual parameters: palette, camera, motion and effects. Colors are sRGB.
+namespace popcorn
+
+pub const CAMERA_FOV: f32 = 0.52
+pub const CAMERA_YAW: f32 = -0.4
+pub const CAMERA_PITCH: f32 = 0.13
+pub const CAMERA_TARGET_Y: f32 = 1.16
+/// Half extents that must stay in the frame.
+pub const FRAME_HALF_WIDTH: f32 = 1.42
+pub const FRAME_HALF_HEIGHT: f32 = 1.54
+pub const ORBIT_SPEED: f32 = 0.11
+pub const IDLE_BEFORE_ORBIT: f32 = 2.5
+
+pub const IDLE_RATE: f32 = 1.05
+pub const ATTACK_SECONDS: f32 = 3.5
+pub const FIRE_AT: f32 = 0.52
+
+pub const BURST_COUNT: u32 = 80
+pub const GRAVITY: f32 = 6.5
+pub const BOUNCE: f32 = 0.46
+pub const BURST_LIFE: f32 = 2.1
+pub const CHAMBER_COUNT: u32 = 46
+pub const HAT_COUNT: u32 = 17
+
+pub fn skin() -> V3 { v3(0.61, 0.39, 0.26) }
+pub fn skin_warm() -> V3 { v3(0.66, 0.34, 0.23) }
+pub fn hair() -> V3 { v3(0.66, 0.68, 0.74) }
+pub fn red() -> V3 { v3(0.90, 0.10, 0.12) }
+pub fn cream() -> V3 { v3(0.98, 0.93, 0.82) }
+pub fn yellow() -> V3 { v3(1.0, 0.76, 0.06) }
+pub fn apron() -> V3 { v3(0.06, 0.58, 0.55) }
+pub fn apron_dark() -> V3 { v3(0.04, 0.40, 0.42) }
+pub fn trousers() -> V3 { v3(0.12, 0.17, 0.42) }
+pub fn boot() -> V3 { v3(0.45, 0.21, 0.09) }
+pub fn sole() -> V3 { v3(0.20, 0.10, 0.08) }
+pub fn glove() -> V3 { v3(0.08, 0.66, 0.68) }
+pub fn glove_dark() -> V3 { v3(0.05, 0.36, 0.48) }
+pub fn brass() -> V3 { v3(0.98, 0.70, 0.24) }
+pub fn steel() -> V3 { v3(0.55, 0.62, 0.74) }
+pub fn dark() -> V3 { v3(0.09, 0.06, 0.09) }
+pub fn white() -> V3 { v3(0.98, 0.97, 0.95) }
+pub fn gold() -> V3 { v3(1.0, 0.72, 0.10) }
+pub fn mouth() -> V3 { v3(0.30, 0.05, 0.08) }
+pub fn kernel() -> V3 { v3(1.0, 0.91, 0.62) }
+pub fn podium_top() -> V3 { v3(0.40, 0.30, 0.66) }
+pub fn podium_side() -> V3 { v3(0.23, 0.15, 0.46) }
+
+// Material identifiers that the fragment shader reads.
+pub const M_SKIN: f32 = 0.0
+pub const M_CLOTH: f32 = 1.0
+pub const M_STRIPES: f32 = 2.0
+pub const M_METAL: f32 = 3.0
+pub const M_GLASS: f32 = 4.0
+pub const M_LEATHER: f32 = 5.0
+pub const M_GLOSS: f32 = 6.0
+pub const M_GLOW: f32 = 7.0
+pub const M_HAIR: f32 = 8.0
+pub const M_KERNEL: f32 = 9.0
+pub const M_VEST: f32 = 10.0
+pub const M_PODIUM: f32 = 11.0

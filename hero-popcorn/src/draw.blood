@@ -1,0 +1,372 @@
+/// Turns the state of the fair into instances of the unit meshes.
+///
+/// Each instance: position 3, yaw, scale 3, pitch, color 3, material, roll, 3 unused.
+namespace popcorn
+
+pub const INSTANCE_WORDS: u64 = 16
+
+pub struct Canvas {
+    counts: [u64; 9] = [0; 9]
+    starts: [u64; 9] = [0; 9]
+}
+
+pub fn Canvas.new() -> Canvas {
+    let c = Canvas {}
+    let start: u64 = 0
+    for i in 0..MESHES {
+        c.starts[i] = start
+        start += mesh_room(i.to_u32())
+    }
+    c
+}
+
+fn Canvas.put(mut c: Canvas, mut out: [f32], mesh: u32, p: V3, size: V3, yaw: f32, pitch: f32, roll: f32, color: V3, material: f32) {
+    let m = mesh.to_u64()
+    if c.counts[m] >= mesh_room(mesh) { return }
+    let o = (c.starts[m] + c.counts[m]) * INSTANCE_WORDS
+    out[o] = p.x
+    out[o + 1] = p.y
+    out[o + 2] = p.z
+    out[o + 3] = yaw
+    out[o + 4] = size.x
+    out[o + 5] = size.y
+    out[o + 6] = size.z
+    out[o + 7] = pitch
+    out[o + 8] = color.x
+    out[o + 9] = color.y
+    out[o + 10] = color.z
+    out[o + 11] = material
+    out[o + 12] = roll
+    c.counts[m] += 1
+}
+
+fn Canvas.add(mut c: Canvas, mut out: [f32], mesh: u32, p: V3, size: V3, color: V3, material: f32) {
+    c.put(mut out, mesh, p, size, 0.0, 0.0, 0.0, color, material)
+}
+
+/// A box given by its corners.
+fn Canvas.slab(mut c: Canvas, mut out: [f32], low: V3, high: V3, color: V3, material: f32) {
+    c.add(mut out, M_BOX, low.mix(high, 0.5), high.sub(low), color, material)
+}
+
+pub fn palette(i: u32) -> V3 {
+    let colors: [V3; 8] = [v3(1.0, 0.93, 0.66), v3(0.97, 0.96, 0.95), v3(0.93, 0.16, 0.2), v3(1.0, 0.76, 0.08),
+        v3(0.1, 0.74, 0.74), v3(0.66, 0.38, 0.16), v3(0.2, 0.72, 0.34), v3(0.86, 0.74, 0.6)]
+    colors[i.to_u64()]
+}
+
+fn Canvas.tent(mut c: Canvas, mut out: [f32], at_point: V3, size: f32, color: V3) {
+    c.add(mut out, M_CYL, at_point.add(v3(0.0, size * 0.55, 0.0)), v3(size * 2.0, size * 1.1, size * 2.0), color, M_STRIPES)
+    c.add(mut out, M_CONE, at_point.add(v3(0.0, size * 1.08, 0.0)), v3(size * 2.55, size * 1.15, size * 2.55), color, M_STRIPES)
+    c.add(mut out, M_RING, at_point.add(v3(0.0, size * 1.12, 0.0)), v3(size * 2.45, size * 1.4, size * 2.45), palette(3), M_GLOSS)
+    c.add(mut out, M_BALL, at_point.add(v3(0.0, size * 2.28, 0.0)), v3(0.34, 0.34, 0.34), palette(3), M_METAL)
+    // The dark mouth of the door.
+    c.add(mut out, M_BALL, at_point.add(v3(if at_point.x > 0.0 { 0.0 - size * 0.96 } else { size * 0.96 }, size * 0.35, 0.0)), v3(size * 0.2, size * 0.9, size * 0.75), v3(0.16, 0.07, 0.2), M_CLOTH)
+}
+
+/// A rope of pennants between two posts.
+fn Canvas.garland(mut c: Canvas, mut out: [f32], a: V3, b: V3, time: f32) {
+    for i in 0..13 {
+        let k = (i.to_f32() + 0.5) / 13.0
+        let p = a.mix(b, k).add(v3(0.0, 0.0 - std.f32.sin(k * std.f32.PI) * 0.7, 0.0))
+        let color = palette(1 + (i % 4).to_u32())
+        c.put(mut out, M_CONE, p, v3(0.34, 0.42, 0.08), 0.0, std.f32.PI + sin_turn(time * 0.5 + i.to_f32() * 0.13) * 0.18, 0.0, color, M_CLOTH)
+    }
+}
+
+fn Canvas.post(mut c: Canvas, mut out: [f32], at_point: V3, height: f32) {
+    c.add(mut out, M_CYL, at_point.add(v3(0.0, height * 0.5, 0.0)), v3(0.2, height, 0.2), palette(4), M_GLOSS)
+    c.add(mut out, M_BALL, at_point.add(v3(0.0, height + 0.12, 0.0)), v3(0.42, 0.42, 0.42), v3(1.0, 0.88, 0.45), M_GLOW)
+}
+
+fn Canvas.balloon(mut c: Canvas, mut out: [f32], at_point: V3, size: f32, color: V3) {
+    c.add(mut out, M_BALL, at_point, v3(size, size * 1.18, size), color, M_GLOSS)
+    c.add(mut out, M_CONE, at_point.add(v3(0.0, size * -0.68, 0.0)), v3(size * 0.22, size * 0.14, size * 0.22), color, M_GLOSS)
+}
+
+fn Canvas.ground(mut c: Canvas, mut out: [f32], s: Block) {
+    c.slab(mut out, v3(s.min.x, s.max.y - 0.3, s.min.z), s.max, v3(0.86, 0.56, 0.30), M_GROUND)
+    c.slab(mut out, v3(s.min.x + 0.15, s.min.y, s.min.z + 0.15), v3(s.max.x - 0.15, s.max.y - 0.25, s.max.z - 0.15), v3(0.42, 0.2, 0.42), M_CLOTH)
+    // A curb of alternating blocks along both sides.
+    let count = std.f32.floor((s.max.z - s.min.z) / 1.2).to_u32()
+    let span = (s.max.z - s.min.z) / std.num.max(count, 1).to_f32()
+    for i in 0..count {
+        let z = s.min.z + (i.to_f32() + 0.5) * span
+        for x in [s.min.x + 0.12, s.max.x - 0.12] {
+            c.add(mut out, M_BOX, v3(x, s.max.y - 0.04, z), v3(0.3, 0.16, span * 0.96), if i % 2 == 0 { palette(2) } else { palette(1) }, M_GLOSS)
+        }
+    }
+}
+
+fn Canvas.crate_box(mut c: Canvas, mut out: [f32], s: Block) {
+    let mid = s.min.mix(s.max, 0.5)
+    let size = s.max.sub(s.min)
+    c.add(mut out, M_BOX, mid, size.scale(0.94), v3(0.86, 0.52, 0.2), M_LEATHER)
+    let edge = v3(0.52, 0.27, 0.1)
+    for y in [s.min.y + 0.07, s.max.y - 0.07] {
+        c.add(mut out, M_BOX, v3(mid.x, y, mid.z), v3(size.x, 0.14, size.z), edge, M_LEATHER)
+    }
+    for x in [s.min.x + 0.07, s.max.x - 0.07] {
+        for z in [s.min.z + 0.07, s.max.z - 0.07] {
+            c.add(mut out, M_BOX, v3(x, mid.y, z), v3(0.15, size.y, 0.15), edge, M_LEATHER)
+        }
+    }
+}
+
+fn Canvas.arch(mut c: Canvas, mut out: [f32], at_point: V3, passed: bool) {
+    let color = if passed { palette(4) } else { palette(2) }
+    for x in [-2.6f32, 2.6] {
+        c.add(mut out, M_CYL, at_point.add(v3(x, 2.2, 0.0)), v3(0.24, 4.4, 0.24), color, M_GLOSS)
+        c.add(mut out, M_BALL, at_point.add(v3(x, 4.5, 0.0)), v3(0.45, 0.45, 0.45), palette(3), M_METAL)
+    }
+    c.add(mut out, M_BOX, at_point.add(v3(0.0, 4.25, 0.0)), v3(5.0, 0.34, 0.1), color, M_STRIPES)
+}
+
+fn Canvas.scenery(mut c: Canvas, mut out: [f32], time: f32) {
+    // The park far below.
+    c.slab(mut out, v3(-80.0, -13.0, -40.0), v3(80.0, -12.0, 220.0), v3(0.2, 0.56, 0.42), M_GROUND)
+    for i in 0..26u32 {
+        let side: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let z = i.to_f32() * 7.5 - 8.0
+        let far = 14.0 + hash(i + 3) * 14.0
+        c.tent(mut out, v3(side * far, -12.0, z), 2.2 + hash(i + 9) * 2.0, palette(2 + (i % 3)))
+        c.add(mut out, M_BALL, v3(side * (far + 12.0), -12.0, z + 4.0), v3(11.0, 7.0 + hash(i + 4) * 8.0, 11.0), v3(0.16, 0.45, 0.5), M_CLOTH)
+    }
+    // A big wheel that turns in the distance.
+    let hub = v3(-27.0, 2.0, 96.0)
+    let turn = time * 0.03
+    c.put(mut out, M_RING, hub, v3(22.0, 6.0, 22.0), 0.0, 0.0, std.f32.PI * 0.5, palette(1), M_GLOSS)
+    for i in 0..10 {
+        let a = turn + i.to_f32() * 0.1
+        let spoke = v3(0.0, sin_turn(a), cos_turn(a)).scale(11.0)
+        c.put(mut out, M_CYL, hub.add(spoke.scale(0.5)), v3(0.25, 11.0, 0.25), 0.0, std.f32.atan2(spoke.z, spoke.y), 0.0, palette(1), M_GLOSS)
+        c.add(mut out, M_BOX, hub.add(spoke).add(v3(0.0, -0.9, 0.0)), v3(1.8, 1.5, 1.8), palette(2 + (i % 3).to_u32()), M_GLOSS)
+    }
+    c.add(mut out, M_CYL, hub.add(v3(0.0, -7.0, 0.0)), v3(1.0, 14.0, 1.0), palette(4), M_GLOSS)
+    for i in 0..14u32 {
+        let side: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let p = v3(side * (8.5 + hash(i + 21) * 5.0), 1.0 + hash(i + 31) * 7.0 + sin_turn(time * 0.15 + hash(i) * 3.0) * 0.4, i.to_f32() * 13.0)
+        c.balloon(mut out, p, 0.8 + hash(i + 41) * 0.5, palette(1 + i % 4))
+    }
+}
+
+fn Canvas.fair(mut c: Canvas, mut out: [f32], time: f32) {
+    for i in 0..TENT_COUNT {
+        let t = tent_at(i)
+        c.tent(mut out, v3(t.x, 0.0, t.z), t.y, palette(2 + i % 3))
+    }
+    // The shelf of bottles.
+    c.slab(mut out, v3(3.0, 0.82, 12.6), v3(5.0, 1.0, 13.6), palette(2), M_STRIPES)
+    for z in [8.6f32, 30.0, 44.0, 68.0, 85.0] {
+        for x in [-4.6f32, 4.6] {
+            let base: f32 = 0.0
+            c.post(mut out, v3(x, base, z), 4.4)
+        }
+        c.garland(mut out, v3(-4.6, 4.5, z), v3(4.6, 4.5, z), time)
+    }
+    // Stall behind the shooting gallery.
+    for x in [-5.4f32, 6.6] {
+        c.add(mut out, M_CYL, v3(x, 2.0, 53.6), v3(0.3, 4.0, 0.3), palette(2), M_GLOSS)
+    }
+    c.add(mut out, M_BOX, v3(0.6, 4.1, 53.6), v3(12.6, 0.7, 0.3), palette(2), M_STRIPES)
+    // Signs that point the way past the two gaps.
+    for z in [14.8f32, 31.8] {
+        c.add(mut out, M_CYL, v3(3.6, 0.6, z), v3(0.14, 1.2, 0.14), v3(0.52, 0.27, 0.1), M_LEATHER)
+        c.add(mut out, M_BOX, v3(3.6, 1.35, z), v3(0.9, 0.55, 0.12), palette(3), M_GLOSS)
+        c.put(mut out, M_CONE, v3(3.6, 1.35, z + 0.08), v3(0.4, 0.34, 0.08), 0.0, 1.5707963, 0.0, palette(2), M_GLOSS)
+    }
+}
+
+pub fn Canvas.level(mut c: Canvas, mut out: [f32], g: Game) {
+    let time = g.moving.time
+    let world = solids(g.moving, 0.0)
+    c.scenery(mut out, time)
+    c.fair(mut out, time)
+    for n in 1..CHECKPOINTS {
+        c.arch(mut out, checkpoint(n), g.checkpoint >= n)
+    }
+    for s in world {
+        let mid = s.min.mix(s.max, 0.5)
+        let size = s.max.sub(s.min)
+        if s.kind == K_GROUND {
+            c.ground(mut out, s)
+        } else if s.kind == K_CRATE {
+            if s.min.x < 3.0 || s.max.z > 14.0 { c.crate_box(mut out, s) }
+        } else if s.kind == K_WALL {
+            if size.x > 2.0 {
+                c.slab(mut out, s.min, s.max, palette(4), M_STRIPES)
+                c.slab(mut out, v3(s.min.x, s.max.y, s.min.z - 0.1), v3(s.max.x, s.max.y + 0.3, s.max.z + 0.1), palette(3), M_GLOSS)
+            }
+        } else if s.kind == K_ROOF {
+            // The low awning, with a fringe that shows its height.
+            c.slab(mut out, s.min, s.max, palette(2), M_STRIPES)
+            for i in 0..7 {
+                let x = s.min.x + 0.2 + i.to_f32() * (size.x - 0.4) / 6.0
+                c.add(mut out, M_BALL, v3(x, s.min.y + 0.04, s.min.z), v3(0.42, 0.3, 0.14), palette(1 + i.to_u32() % 2 * 2), M_CLOTH)
+            }
+        } else if s.kind == K_TOWER {
+            c.slab(mut out, v3(s.min.x, s.max.y - 0.35, s.min.z), s.max, v3(0.94, 0.62, 0.3), M_GROUND)
+            c.add(mut out, M_BOX, v3(mid.x, (s.min.y + s.max.y - 0.3) * 0.5, mid.z), v3(size.x - 0.3, size.y - 0.3, size.z - 0.3), palette(4), M_STRIPES)
+        } else if s.kind == K_BUCKET {
+            c.add(mut out, M_PAIL, v3(mid.x, s.max.y - 2.6, mid.z), v3(2.5, 2.55, 2.5), palette(2), M_STRIPES)
+            c.add(mut out, M_CYL, v3(mid.x, s.max.y - 6.5, mid.z), v3(0.5, 8.0, 0.5), palette(3), M_GLOSS)
+            for i in 0..22u32 {
+                let turn = i.to_f32() * 0.618034
+                let spread = std.f32.sqrt((i.to_f32() + 0.3) / 22.0) * 1.05
+                c.put(mut out, M_PUFF, v3(mid.x + cos_turn(turn) * spread, s.max.y - 0.14, mid.z + sin_turn(turn) * spread), v3(0.24, 0.2, 0.24),
+                    turn * 6.0, 0.0, 0.0, v3(1.0, 1.0, 1.0), M_KERNEL)
+            }
+        } else if s.kind == K_CART {
+            c.slab(mut out, s.min, s.max, palette(3), M_STRIPES)
+            for x in [s.min.x + 0.4, s.max.x - 0.4] {
+                for z in [s.min.z - 0.05, s.max.z + 0.05] {
+                    c.put(mut out, M_RING, v3(x, s.min.y - 0.1, z), v3(0.8, 1.8, 0.8), 0.0, 1.5707963, 0.0, palette(2), M_GLOSS)
+                }
+            }
+            c.add(mut out, M_BOX, v3(mid.x, s.min.y - 0.55, mid.z), v3(7.5, 0.16, 0.3), palette(1), M_METAL)
+        } else if s.kind == K_BALLOON {
+            c.slab(mut out, s.min, s.max, v3(0.86, 0.52, 0.2), M_LEATHER)
+            c.slab(mut out, v3(s.min.x - 0.1, s.min.y, s.min.z - 0.1), v3(s.max.x + 0.1, s.min.y + 0.14, s.max.z + 0.1), palette(2), M_GLOSS)
+            let top = v3(mid.x, s.max.y + 5.4, mid.z)
+            c.balloon(mut out, top, 3.6, palette(2))
+            c.add(mut out, M_RING, top, v3(3.62, 3.0, 3.62), palette(3), M_GLOSS)
+            for x in [s.min.x + 0.15, s.max.x - 0.15] {
+                for z in [s.min.z + 0.15, s.max.z - 0.15] {
+                    c.add(mut out, M_CYL, v3(x, s.max.y + 1.75, z), v3(0.08, 3.5, 0.08), v3(0.52, 0.27, 0.1), M_LEATHER)
+                }
+            }
+        } else if s.kind == K_BRIDGE {
+            continue
+        } else if s.kind == K_TRAMPOLINE {
+            let squash: f32 = if g.body.z > 86.0 && g.body.z < 92.0 { std.f32.max(g.motion.land, 0.0) * 0.2 } else { 0.0 }
+            c.add(mut out, M_CYL, v3(mid.x, s.max.y - 0.08 - squash, mid.z), v3(2.3, 0.14, 2.3), palette(4), M_GLOSS)
+            c.add(mut out, M_RING, v3(mid.x, s.max.y - 0.04, mid.z), v3(2.5, 2.2, 2.5), palette(2), M_GLOSS)
+            c.add(mut out, M_RING, v3(mid.x, s.max.y - squash, mid.z), v3(1.2, 0.5, 1.2), palette(3), M_GLOW)
+            for i in 0..6 {
+                let turn = i.to_f32() / 6.0
+                c.add(mut out, M_CYL, v3(mid.x + cos_turn(turn) * 1.15, 0.09, mid.z + sin_turn(turn) * 1.15), v3(0.16, 0.18, 0.16), palette(1), M_METAL)
+            }
+        } else if s.kind == K_STAGE {
+            c.slab(mut out, v3(s.min.x, s.max.y - 0.35, s.min.z), s.max, v3(0.7, 0.34, 0.6), M_GROUND)
+            c.slab(mut out, v3(s.min.x + 0.2, s.min.y - 6.0, s.min.z + 0.2), v3(s.max.x - 0.2, s.max.y - 0.3, s.max.z - 0.2), palette(2), M_STRIPES)
+            for x in [-6.4f32, 6.4] {
+                c.tent(mut out, v3(x, s.max.y, 168.0), 1.1, palette(3))
+                c.post(mut out, v3(x, s.max.y, 154.0), 3.6)
+            }
+            c.garland(mut out, v3(-6.4, s.max.y + 3.7, 154.0), v3(6.4, s.max.y + 3.7, 154.0), time)
+        }
+    }
+
+    // The bridge stands at the far side until the big duck is hit.
+    let fall = g.moving.bridge * g.moving.bridge
+    let angle = (1.0 - fall) * 1.45
+    let along = v3(0.0, std.f32.sin(angle), 0.0 - std.f32.cos(angle))
+    for i in 0..12 {
+        let p = v3(0.0, -0.15, 66.0).add(along.scale(i.to_f32() + 0.5))
+        c.put(mut out, M_BOX, p, v3(3.2, 0.3, 0.94), 0.0, angle, 0.0, if i % 2 == 0 { v3(0.86, 0.52, 0.2) } else { v3(0.68, 0.38, 0.14) }, M_LEATHER)
+        for x in [-1.62f32, 1.62] {
+            c.put(mut out, M_BOX, p.add(v3(x, 0.0, 0.0)), v3(0.18, 0.42, 1.0), 0.0, angle, 0.0, palette(2), M_GLOSS)
+        }
+    }
+
+    // The carousel.
+    let spin = time * CAROUSEL_SPEED
+    let hub = v3(0.0, CAROUSEL_TOP, CAROUSEL_Z)
+    c.put(mut out, M_CYL, hub.add(v3(0.0, -0.25, 0.0)), v3(CAROUSEL_RADIUS * 2.0, 0.5, CAROUSEL_RADIUS * 2.0), spin, 0.0, 0.0, palette(3), M_STRIPES)
+    c.add(mut out, M_RING, hub.add(v3(0.0, -0.05, 0.0)), v3(CAROUSEL_RADIUS * 2.0, 1.6, CAROUSEL_RADIUS * 2.0), palette(2), M_GLOSS)
+    c.add(mut out, M_CYL, hub.add(v3(0.0, -5.0, 0.0)), v3(2.0, 9.0, 2.0), palette(4), M_STRIPES)
+    c.put(mut out, M_CYL, hub.add(v3(0.0, 2.5, 0.0)), v3(1.4, 5.0, 1.4), spin, 0.0, 0.0, palette(2), M_STRIPES)
+    c.put(mut out, M_CONE, hub.add(v3(0.0, 4.6, 0.0)), v3(9.0, 2.0, 9.0), spin, 0.0, 0.0, palette(2), M_STRIPES)
+    c.add(mut out, M_BALL, hub.add(v3(0.0, 6.7, 0.0)), v3(0.6, 0.6, 0.6), palette(3), M_METAL)
+    for i in 0..6 {
+        let turn = spin / std.f32.TAU + i.to_f32() / 6.0
+        let p = hub.add(v3(sin_turn(turn) * 5.6, 2.3 + sin_turn(turn * 3.0 + i.to_f32() * 0.4) * 0.3, cos_turn(turn) * 5.6))
+        c.add(mut out, M_CYL, v3(p.x, hub.y + 2.2, p.z), v3(0.1, 4.4, 0.1), palette(3), M_METAL)
+        c.put(mut out, M_DUCK, p, v3(1.0, 1.0, 1.4), turn * std.f32.TAU, 0.0, 0.0, palette(1 + i.to_u32() % 4), M_GLOSS)
+    }
+}
+
+pub fn Canvas.items(mut c: Canvas, mut out: [f32], g: Game, reduced: bool) {
+    let time = g.moving.time
+    // Targets squash and vanish after a hit.
+    for i in 0..TARGET_COUNT {
+        let spot = target_spot(i)
+        let center = target_center(i, time)
+        let hit = g.hits[i.to_u64()]
+        let age = if hit > 0.0 { time - hit } else { 0.0 }
+        if spot.kind == T_CRATE || age > 0.12 { continue }
+        let squash = if hit > 0.0 { age / 0.12 } else { 0.0 }
+        let wide = 1.0 + squash * 0.6
+        let tall = 1.0 - squash * 0.6
+        if spot.kind == T_BOTTLE {
+            let base = v3(center.x, spot.at.y, center.z)
+            c.add(mut out, M_FLASK, base, v3(wide, 1.0 * tall, wide), v3(0.16, 0.66, 0.34), M_GLOSS)
+            c.add(mut out, M_RING, base.add(v3(0.0, 0.34 * tall, 0.0)), v3(0.62 * wide, 1.6, 0.62 * wide), palette(1), M_GLOSS)
+        } else {
+            let big: f32 = if spot.kind == T_LEVER { 1.7 } else { 1.05 }
+            let heading: f32 = if std.f32.cos(time * spot.speed + i.to_f32()) * spot.speed >= 0.0 { 0.0 } else { std.f32.PI }
+            c.put(mut out, M_DUCK, center, v3(big * wide, big * tall, big), heading, 0.0, 0.0, if spot.kind == T_LEVER { palette(2) } else { palette(3) }, M_GLOSS)
+            // A ring that marks it as a target.
+            c.put(mut out, M_RING, center.add(v3(0.0, 0.0, -0.2 * big)), v3(0.55 * big, 0.6, 0.55 * big), 0.0, 1.5707963, 0.0, palette(1), M_GLOW)
+            if spot.kind == T_LEVER {
+                c.add(mut out, M_CYL, v3(center.x, center.y - 4.0, center.z + 0.2), v3(0.22, 7.0, 0.22), palette(1), M_METAL)
+            } else {
+                c.add(mut out, M_CYL, v3(center.x, center.y - 0.5, center.z), v3(0.09, 0.5, 0.09), v3(0.52, 0.27, 0.1), M_LEATHER)
+                if spot.swing > 0.0 { c.add(mut out, M_BOX, v3(spot.at.x, center.y - 0.78, spot.at.z), v3(spot.swing * 2.0 + 1.0, 0.1, 0.14), palette(1), M_METAL) }
+            }
+        }
+    }
+
+    // Golden kernels and tickets turn and bob.
+    for i in 0..KERNEL_COUNT {
+        if g.kernels & (1 << i) != 0 || (i == 11 && g.moving.broken & 1 == 0) { continue }
+        let p = golden_at(i).add(g.pulls[i.to_u64()]).add(v3(0.0, sin_turn(time * 0.6 + i.to_f32() * 0.17) * 0.09, 0.0))
+        c.put(mut out, M_PUFF, p, v3(0.3, 0.3, 0.3), time * 2.4 + i.to_f32(), 0.25, 0.0, v3(1.25, 0.8, 0.08), M_METAL)
+        c.put(mut out, M_RING, p, v3(0.7, 0.14, 0.7), time * 1.7, 1.2, 0.0, palette(3), M_GLOW)
+    }
+    for i in 0..TICKET_COUNT {
+        if g.tickets & (1 << i) != 0 { continue }
+        let p = ticket_at(i).add(v3(0.0, sin_turn(time * 0.5 + i.to_f32() * 0.4) * 0.1, 0.0))
+        c.put(mut out, M_BOX, p, v3(0.8, 0.46, 0.09), time * 1.8, 0.0, 0.2, palette(2), M_STRIPES)
+        c.put(mut out, M_RING, p, v3(1.2, 0.5, 1.2), time, 1.35, 0.0, palette(4), M_GLOW)
+    }
+
+    // Shots are tight clusters of popcorn that grow with the charge.
+    for i in 0..SHOTS {
+        let o = i * SHOT_STRIDE
+        if g.shots[o + 6] <= 0.0 { continue }
+        let p = v3(g.shots[o], g.shots[o + 1], g.shots[o + 2])
+        let power = g.shots[o + 7]
+        let size = 0.17 + power * 0.2
+        c.put(mut out, M_PUFF, p, v3(size, size, size), time * 11.0, time * 7.0, 0.0, v3(1.0, 1.0, 1.0), M_KERNEL)
+        for k in 0..4 {
+            let turn = time * 3.0 + k.to_f32() * 0.25
+            let around = v3(cos_turn(turn), sin_turn(turn), sin_turn(turn * 0.7)).scale(size * (0.9 + power * 0.4))
+            c.put(mut out, M_PUFF, p.add(around), v3(size * 0.55, size * 0.55, size * 0.55), turn * 9.0, turn * 5.0, 0.0, v3(1.0, 1.0, 1.0), M_KERNEL)
+        }
+    }
+
+    for i in 0..PARTICLES {
+        let o = i * PARTICLE_STRIDE
+        let life = g.particles[o + 6]
+        if life <= 0.0 { continue }
+        let p = v3(g.particles[o], g.particles[o + 1], g.particles[o + 2])
+        let code = g.particles[o + 8].to_u32()
+        let kind = code / 16
+        let color = palette(code % 16)
+        let age = g.particles[o + 10]
+        let fade = smooth(0.0, 0.18, life)
+        let size = g.particles[o + 7] * fade
+        let spin = g.particles[o + 11] + age * 7.0
+        if kind == P_SHELL {
+            c.put(mut out, M_PUFF, p, v3(size, size, size), spin, spin * 0.7, 0.0, v3(1.0, 1.0, 1.0), M_KERNEL)
+        } else if kind == P_SMOKE || kind == P_DUST {
+            let grown = size * (0.6 + smooth(0.0, 0.25, age))
+            c.add(mut out, M_BALL, p, v3(grown, grown, grown), color, M_CLOTH)
+        } else if kind == P_CHUNK {
+            c.put(mut out, M_BOX, p, v3(size * 1.3, size * 0.8, size * 0.6), spin, spin * 0.8, 0.0, color, M_GLOSS)
+        } else if !reduced || code % 16 != 1 {
+            c.put(mut out, M_PUFF, p, v3(size, size, size), spin, spin, 0.0, color.add(v3(0.1, 0.1, 0.1)), M_GLOW)
+        }
+    }
+}

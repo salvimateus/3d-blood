@@ -1,0 +1,104 @@
+/// The bones and how each point of the bind pose follows them.
+namespace dog
+
+pub const BONES: u64 = 30
+pub const B_PELVIS: f32 = 0.0
+pub const B_SPINE: f32 = 1.0
+pub const B_CHEST: f32 = 2.0
+pub const B_NECK: f32 = 3.0
+pub const B_HEAD: f32 = 4.0
+pub const B_JAW: f32 = 5.0
+pub const B_EAR_LEFT: f32 = 6.0
+pub const B_EAR_RIGHT: f32 = 7.0
+pub const B_TAIL: f32 = 8.0
+/// Four legs of four bones: front left, front right, rear left, rear right; upper, middle, low, paw.
+pub const B_LEG: f32 = 11.0
+pub const B_TAG: f32 = 27.0
+pub const B_BROW_LEFT: f32 = 28.0
+pub const B_BROW_RIGHT: f32 = 29.0
+
+/// Two bones and the share of the second.
+@derive(Copy)
+pub struct Skin {
+    a: f32 = 0.0
+    b: f32 = 0.0
+    w: f32 = 0.0
+}
+
+pub fn only(bone: f32) -> Skin { Skin { a: bone, b: bone, w: 0.0 } }
+
+pub fn leg_bone(leg: u32, part: u32) -> f32 { B_LEG + (leg * 4 + part).to_f32() }
+
+fn torso_skin(p: V3) -> Skin {
+    if p.z < -0.04 { return Skin { a: B_PELVIS, b: B_SPINE, w: smooth(-0.28, -0.08, p.z) } }
+    Skin { a: B_SPINE, b: B_CHEST, w: smooth(-0.04, 0.16, p.z) }
+}
+
+/// Skin of the trunk, neck and head surface: along the back, then along the neck axis.
+pub fn neck_skin(p: V3) -> Skin {
+    let s = (p.y - 0.94) * 0.72 + (p.z - 0.40) * 0.69
+    if s >= 0.185 { return Skin { a: B_NECK, b: B_HEAD, w: smooth(0.185, 0.275, s) } }
+    let neck = smooth(-0.015, 0.185, s)
+    if neck > 0.0 { return Skin { a: B_CHEST, b: B_NECK, w: neck } }
+    torso_skin(p)
+}
+
+/// The body with the legs: each leg takes over from the trunk and then passes from joint to joint.
+pub fn body_skin(p: V3) -> Skin {
+    let front = p.z > 0.0
+    let side = fabs(p.x)
+    let leg: u32 = (if front { 0u32 } else { 2u32 }) + (if p.x > 0.0 { 0u32 } else { 1u32 })
+    let across = smooth(0.030, 0.105, side)
+    // Down where only legs are, every point follows its leg. Higher up the belly and the chest
+    // share the heights of the legs, so a point must lie inside the volume of a leg to follow it.
+    let reach = if front { smooth(0.10, 0.21, p.z) * smooth(0.56, 0.47, p.z) } else { smooth(-0.15, -0.27, p.z) }
+    let inside = mixf(reach * across, 1.0, smooth(0.50, 0.38, p.y))
+    let part = leg_part(front, leg, p.y)
+    if inside >= 0.999 && part.a >= B_LEG { return part }
+    let trunk = if front { neck_skin(p) } else { torso_skin(p) }
+    let bone = if trunk.w > 0.5 { trunk.b } else { trunk.a }
+    // Above the joints the leg fades into the trunk.
+    let height = if front { smooth(0.80, 0.56, p.y) } else { smooth(0.84, 0.54, p.y) }
+    let w = inside * height
+    if w <= 0.0 { return trunk }
+    Skin { a: bone, b: if part.w > 0.5 { part.b } else { part.a }, w }
+}
+
+/// The bones of one leg at a height. Above the second joint it is the upper bone alone.
+fn leg_part(front: bool, leg: u32, y: f32) -> Skin {
+    if front {
+        if y >= 0.565 { return Skin { a: 0.0, b: leg_bone(leg, 0), w: 1.0 } }
+        if y >= 0.47 { return Skin { a: leg_bone(leg, 0), b: leg_bone(leg, 1), w: smooth(0.575, 0.505, y) } }
+        if y >= 0.24 { return only(leg_bone(leg, 1)) }
+        if y >= 0.13 { return Skin { a: leg_bone(leg, 1), b: leg_bone(leg, 2), w: smooth(0.235, 0.165, y) } }
+    } else {
+        if y >= 0.54 { return Skin { a: 0.0, b: leg_bone(leg, 0), w: 1.0 } }
+        if y >= 0.40 { return Skin { a: leg_bone(leg, 0), b: leg_bone(leg, 1), w: smooth(0.545, 0.430, y) } }
+        if y >= 0.31 { return only(leg_bone(leg, 1)) }
+        if y >= 0.13 { return Skin { a: leg_bone(leg, 1), b: leg_bone(leg, 2), w: smooth(0.310, 0.205, y) } }
+    }
+    Skin { a: leg_bone(leg, 2), b: leg_bone(leg, 3), w: smooth(0.125, 0.075, y) }
+}
+
+pub fn skin(group: u32, p: V3) -> Skin {
+    if group == G_BODY || group == G_PAWS { return body_skin(p) }
+    if group == G_HEAD {
+        // The skin of each brow lifts on its own.
+        let brow = v3(fabs(p.x), p.y, p.z).sub(BROW_AT)
+        let lift = smooth(0.034, 0.010, v3(brow.x * 0.8, brow.y * 1.4, brow.z).length())
+        if lift > 0.0 { return Skin { a: B_HEAD, b: if p.x > 0.0 { B_BROW_LEFT } else { B_BROW_RIGHT }, w: lift } }
+        return neck_skin(p)
+    }
+    if group == G_JAW { return only(B_JAW) }
+    if group == G_NOSE { return only(B_HEAD) }
+    if group == G_EARS {
+        let side: f32 = if p.x < 0.0 { -1.0 } else { 1.0 }
+        let t = ear_coords(ear_frame(side), p).y
+        return Skin { a: B_HEAD, b: if side > 0.0 { B_EAR_LEFT } else { B_EAR_RIGHT }, w: smooth(-0.02, 0.34, t) }
+    }
+    let (_, along) = tail_at(p)
+    let k = along * 3.0
+    if k < 1.0 { return Skin { a: B_PELVIS, b: B_TAIL, w: smooth(0.0, 0.75, k) } }
+    if k < 2.0 { return Skin { a: B_TAIL, b: B_TAIL + 1.0, w: smooth(1.0, 2.0, k) } }
+    Skin { a: B_TAIL + 1.0, b: B_TAIL + 2.0, w: smooth(2.0, 3.0, k) }
+}

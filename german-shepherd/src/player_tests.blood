@@ -1,0 +1,214 @@
+namespace dog
+
+priv fn world() -> World {
+    let w = World {}
+    load_level(mut w)
+    w
+}
+
+priv fn standing(at: V3) -> Player {
+    let p = Player {}
+    place_player(mut p, at)
+    p.on = 1
+    p
+}
+
+priv fn run(sprint: bool) -> Intent { Intent { move_z: 1.0, sprint } }
+
+/// Steps the player and returns the highest point reached.
+priv fn advance_for(w: World, mut p: Player, i: Intent, seconds: f32) -> f32 {
+    let top = p.pos.y
+    let steps = (seconds / STEP).to_u64()
+    for n in 0..steps {
+        let now = i
+        now.jump_pressed = i.jump_pressed && n == 0
+        let _ = step_player(w, mut p, now, STEP)
+        top = fmax(top, p.pos.y)
+    }
+    top
+}
+
+/// Jumps from `from_z` on a run-up, presses again after `second` seconds and reports the landing.
+priv fn leap(w: World, start: V3, from_z: f32, second: f32, sprint: bool) -> Player {
+    let p = standing(start)
+    let go = run(sprint)
+    for _ in 0..600 {
+        if p.pos.z >= from_z { break }
+        let _ = step_player(w, mut p, go, STEP)
+    }
+    let air: f32 = 0.0
+    let jumped_again = false
+    for n in 0..360 {
+        let i = go
+        i.jump_held = true
+        i.jump_pressed = n == 0
+        if second >= 0.0 && !jumped_again && air >= second {
+            i.jump_pressed = true
+            jumped_again = true
+        }
+        let _ = step_player(w, mut p, i, STEP)
+        air += STEP
+        if n > 4 && p.grounded { break }
+        if p.pos.y < 0.0 { break }
+    }
+    p
+}
+
+/// True when some takeoff point and second press land on the goal side.
+priv fn crosses(start: V3, edge: f32, sprint: bool, double_jump: bool, far_z: f32, far_top: f32) -> bool {
+    let w = world()
+    for a in 0..8 {
+        let from_z = edge - 0.05 * a.to_f32() + 0.2
+        for b in 0..12 {
+            let second: f32 = if double_jump { 0.10 + 0.05 * b.to_f32() } else { -1.0 }
+            let p = leap(w, start, from_z, second, sprint)
+            if p.grounded && p.pos.z > far_z && fabs(p.pos.y - far_top) < 0.05 { return true }
+        }
+    }
+    false
+}
+
+/// Runs toward a point with a double jump and reports whether it ends standing at `height`.
+priv fn jumps_to(w: World, mut p: Player, goal: V3, seconds: f32) -> bool {
+    let steps = (seconds / STEP).to_u64()
+    for n in 0..steps {
+        let d = goal.sub(p.pos)
+        let far = std.f32.hypot(d.x, d.z)
+        let k: f32 = if far > 0.25 { 1.0 / far } else { 0.0 }
+        let i = Intent { move_x: d.x * k, move_z: d.z * k, jump_held: true, jump_pressed: n == 0 || n == 40 }
+        let _ = step_player(w, mut p, i, STEP)
+    }
+    p.grounded && fabs(p.pos.y - goal.y) < 0.05
+}
+
+test "the ball on the low ledge can be reached and left" {
+    let w = world()
+    let p = standing(v3(2.0, 1.2, 15.4))
+    assert jumps_to(w, mut p, v3(5.0, 0.4, 19.3), 2.0)
+    assert jumps_to(w, mut p, v3(2.0, 1.2, 23.2), 2.0)
+}
+
+test "a second jump goes much higher than one" {
+    let w = world()
+    let p = standing(v3(0.0, 0.0, 0.0))
+    let one = advance_for(w, mut p, Intent { jump_held: true, jump_pressed: true }, 1.0)
+    assert one > 0.95 && one < 1.25
+    assert p.grounded
+
+    let q = standing(v3(0.0, 0.0, 0.0))
+    let _ = advance_for(w, mut q, Intent { jump_held: true, jump_pressed: true }, 0.33)
+    let two = advance_for(w, mut q, Intent { jump_held: true, jump_pressed: true }, 1.0)
+    assert two > one + 0.6
+}
+
+test "releasing the button early makes a lower jump" {
+    let w = world()
+    let p = standing(v3(0.0, 0.0, 0.0))
+    let _ = advance_for(w, mut p, Intent { jump_held: true, jump_pressed: true }, 0.05)
+    let low = advance_for(w, mut p, Intent {}, 1.0)
+    assert low < 0.75
+}
+
+test "coyote time still gives the first jump just past a ledge" {
+    let w = world()
+    for late in 0..2 {
+        // Run off the far end of the stone step, then press.
+        let p = standing(v3(0.0, 0.6, 12.0))
+        for _ in 0..600 {
+            let _ = step_player(w, mut p, run(false), STEP)
+            if !p.grounded { break }
+        }
+        let wait: f32 = if late == 0 { 0.07 } else { 0.20 }
+        let _ = advance_for(w, mut p, run(false), wait)
+        let press = run(false)
+        press.jump_held = true
+        press.jump_pressed = true
+        let _ = step_player(w, mut p, press, STEP)
+        assert p.jumps == if late == 0 { 1u32 } else { 2u32 }
+        assert p.vel.y > 4.0
+    }
+}
+
+test "a jump pressed just before the landing is kept" {
+    let w = world()
+    let p = standing(v3(0.0, 0.0, 0.0))
+    p.pos.y = 1.2
+    p.grounded = false
+    p.on = 0
+    p.jumps = 2
+    let falling: u32 = 0
+    while p.pos.y > 0.45 && falling < 200 {
+        let _ = step_player(w, mut p, Intent {}, STEP)
+        falling += 1
+    }
+    let _ = step_player(w, mut p, Intent { jump_held: true, jump_pressed: true }, STEP)
+    let rose = advance_for(w, mut p, Intent { jump_held: true }, 0.5)
+    assert rose > 0.8
+}
+
+test "no standing up below the hedge roof of the tunnel" {
+    let w = world()
+    let p = standing(v3(0.0, 1.2, 28.6))
+    let low = Intent { move_z: 1.0, crouch: true }
+    let _ = advance_for(w, mut p, low, 1.4)
+    assert p.pos.z > 30.0 && p.pos.z < 33.0
+    // The button is released in the middle of the tunnel.
+    let _ = advance_for(w, mut p, Intent {}, 0.5)
+    assert p.crouched
+    let _ = advance_for(w, mut p, run(false), 2.8)
+    assert p.pos.z > 34.0
+    assert !p.crouched
+}
+
+test "a standing dog cannot enter the tunnel" {
+    let w = world()
+    let p = standing(v3(0.0, 1.2, 28.4))
+    let _ = advance_for(w, mut p, run(true), 1.0)
+    assert p.pos.z < 29.6
+}
+
+test "full speed does not pass through walls or thin floors" {
+    let w = world()
+    // The rock at the start, higher than a step, hit at sprint.
+    let p = standing(v3(-3.65, 0.0, -3.8))
+    let _ = advance_for(w, mut p, run(true), 1.0)
+    assert p.pos.z <= -1.8 - BODY_RADIUS + 0.02 && p.pos.z > -2.3
+
+    // The thinnest floor, reached at the highest falling speed.
+    let q = standing(v3(0.0, 9.0, 5.6))
+    q.grounded = false
+    q.on = 0
+    q.vel.y = 0.0 - MAX_FALL
+    let _ = advance_for(w, mut q, Intent {}, 1.5)
+    assert q.grounded
+    assert fabs(q.pos.y - 0.18) < 0.001
+}
+
+test "the high stone ledge needs the second jump" {
+    let start = v3(0.0, 3.4, 52.2)
+    assert !crosses(start, 55.0, false, false, 56.0, RUNWAY_TOP)
+    assert !crosses(start, 55.0, true, false, 56.0, RUNWAY_TOP)
+    assert crosses(start, 55.0, false, true, 56.0, RUNWAY_TOP)
+}
+
+test "the last gap needs the sprint" {
+    let start = v3(0.0, RUNWAY_TOP, 58.0)
+    let goal = RUNWAY_END + SPRINT_GAP - BODY_RADIUS
+    assert !crosses(start, RUNWAY_END, false, true, goal, RUNWAY_TOP)
+    assert crosses(start, RUNWAY_END, true, true, goal, RUNWAY_TOP)
+}
+
+test "the bounce pad reaches the high deck that two jumps do not" {
+    let w = world()
+    // Dropped on the pad with no button held.
+    let p = standing(v3(0.0, 1.8, 39.0))
+    p.grounded = false
+    p.on = 0
+    let top = advance_for(w, mut p, Intent {}, 0.9)
+    assert top > 3.9
+
+    let q = standing(v3(0.0, 1.2, 37.0))
+    let _ = advance_for(w, mut q, Intent { jump_held: true, jump_pressed: true }, 0.33)
+    let two = advance_for(w, mut q, Intent { jump_held: true, jump_pressed: true }, 1.0)
+    assert two < 3.4
+}

@@ -1,0 +1,8 @@
+/// Popcorn hero: Blood owns geometry, rig, animation and camera; the browser only draws.
+Package {
+    name: "popcorn"
+    toolchain: "0.0.26"
+    entry: "popcorn.root"
+    caps: []
+    ffi: Ffi { symbols: ["popcorn_*"] }
+}

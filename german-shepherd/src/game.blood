@@ -1,0 +1,615 @@
+/// One frame of the game: fixed steps of physics, collectibles, particles, camera and what the page draws.
+namespace dog
+
+/// Number of vec4 entries in the uniform block: 18 of scene, then three rows for each bone.
+pub const UNIFORMS: u64 = 108
+pub const INPUT_FLOATS: u64 = 20
+pub const OUT_FLOATS: u64 = 48
+pub const BOX_FLOATS: u64 = 8
+pub const ITEM_FLOATS: u64 = 8
+pub const ITEM_INSTANCES: u64 = 28
+pub const PARTICLES: u64 = 320
+pub const PARTICLE_FLOATS: u64 = 8
+const MAX_EVENTS: u32 = 16
+const BONES_AT: u64 = 18
+const NEAR: f32 = 0.12
+const FAR: f32 = 480.0
+const SUN: V3 = V3 { x: -0.52, y: 0.66, z: -0.54 }
+
+pub const I_MOVE_X: u64 = 0
+pub const I_MOVE_Y: u64 = 1
+pub const I_LOOK_X: u64 = 2
+pub const I_LOOK_Y: u64 = 3
+pub const I_ZOOM: u64 = 4
+pub const I_JUMP: u64 = 5
+pub const I_JUMP_PRESSED: u64 = 6
+pub const I_CROUCH: u64 = 7
+pub const I_SPRINT: u64 = 8
+pub const I_BARK: u64 = 9
+pub const I_RESTART: u64 = 10
+pub const I_PAUSE: u64 = 11
+pub const I_ASPECT: u64 = 12
+pub const I_DT: u64 = 13
+pub const I_REDUCED: u64 = 14
+pub const I_FREEZE: u64 = 15
+pub const I_STICK_X: u64 = 16
+pub const I_STICK_Y: u64 = 17
+pub const I_POSE: u64 = 18
+pub const I_PHASE: u64 = 19
+
+const P_DUST: u32 = 0
+const P_RING: u32 = 1
+const P_SPARK: u32 = 2
+const P_LEAF: u32 = 3
+const P_CONFETTI: u32 = 4
+
+@repr(C) @derive(Copy)
+pub struct Particle {
+    pos: V3 = V3 {}
+    vel: V3 = V3 {}
+    life: f32 = 0.0
+    span: f32 = 1.0
+    size: f32 = 0.0
+    kind: u32 = 0
+    rot: f32 = 0.0
+}
+
+@repr(C) @derive(Copy)
+pub struct Item {
+    pos: V3 = V3 {}
+    taken: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct Camera {
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    zoom: f32 = 1.0
+    zoom_goal: f32 = 1.0
+    target: V3 = V3 {}
+    idle: f32 = 0.0
+    dip: f32 = 0.0
+    dip_speed: f32 = 0.0
+    shake: f32 = 0.0
+    distance: f32 = 4.6
+    fov_extra: f32 = 0.0
+    roofed: f32 = 0.0
+}
+
+@repr(C) @derive(Copy)
+pub struct Game {
+    ready: bool = false
+    time: f32 = 0.0
+    pending: f32 = 0.0
+    world: World = World {}
+    player: Player = Player {}
+    before: V3 = V3 {}
+    before_yaw: f32 = 0.0
+    anim: Anim = Anim {}
+    camera: Camera = Camera {}
+    items: [Item; 23] = [Item {}; 23]
+    bones: u32 = 0
+    balls: u32 = 0
+    checkpoint: u32 = 0
+    respawn: f32 = 0.0
+    paused: bool = false
+    done: bool = false
+    done_time: f32 = 0.0
+    hitstop: f32 = 0.0
+    combo: u32 = 0
+    combo_time: f32 = 0.0
+    particles: [Particle; 320] = [Particle {}; 320]
+    next: u32 = 0
+    seed: u32 = 0
+    event_count: u32 = 0
+    events: [f32; 32] = [0.0; 32]
+}
+
+/// Puts a new game at a checkpoint.
+pub fn start_game(mut g: Game, checkpoint: u32) {
+    let cp = std.num.min(checkpoint, CHECKPOINTS.to_u32() - 1)
+    load_level(mut g.world)
+    place_player(mut g.player, checkpoint_at(cp))
+    g.before = g.player.pos
+    g.before_yaw = g.player.yaw
+    g.anim = Anim {}
+    g.camera = Camera {}
+    g.camera.yaw = std.f32.PI
+    g.camera.pitch = CAM_PITCH
+    g.camera.zoom = 1.0
+    g.camera.zoom_goal = 1.0
+    g.camera.distance = CAM_DISTANCE
+    g.camera.target = g.player.pos.add(v3(0.0, 0.85, 0.0))
+    for i in 0..ITEMS {
+        g.items[i] = Item { pos: item_home(i), taken: 0 }
+    }
+    g.bones = 0
+    g.balls = 0
+    g.checkpoint = cp
+    g.ready = true
+    g.done = false
+    g.paused = false
+    g.respawn = 0.0
+}
+
+fn emit(mut g: Game, kind: u32, strength: f32) {
+    if g.event_count >= MAX_EVENTS { return }
+    let o = g.event_count.to_u64() * 2
+    g.events[o] = kind.to_f32()
+    g.events[o + 1] = strength
+    g.event_count += 1
+}
+
+@overflow(wrap)
+fn roll(mut g: Game) -> f32 {
+    g.seed += 1
+    hash3(g.seed, 17, 91)
+}
+
+fn spawn(mut g: Game, kind: u32, pos: V3, vel: V3, span: f32, size: f32) {
+    let slot = g.next.to_u64()
+    g.next = (g.next + 1) % PARTICLES.to_u32()
+    let rot = roll(mut g) * std.f32.TAU
+    g.particles[slot] = Particle { pos, vel, life: span, span, size, kind, rot }
+}
+
+/// A burst of dust or leaves around a point on the ground.
+fn puff(mut g: Game, kind: u32, at: V3, count: u32, force: f32, size: f32) {
+    for _ in 0..count {
+        let a = roll(mut g) * std.f32.TAU
+        let out = (0.35 + roll(mut g) * 0.65) * force
+        let vel = v3(std.f32.cos(a) * out, (0.2 + roll(mut g) * 0.8) * force * 0.45, std.f32.sin(a) * out)
+        let span = 0.35 + roll(mut g) * 0.45
+        let scale = size * (0.6 + roll(mut g) * 0.8)
+        spawn(mut g, kind, at.add(v3(std.f32.cos(a) * 0.08, 0.04, std.f32.sin(a) * 0.08)), vel, span, scale)
+    }
+}
+
+fn surface(g: Game) -> u32 {
+    if g.player.on == 0 { return K_GRASS }
+    g.world.solids[g.player.on.to_u64() - 1].kind
+}
+
+/// Effects of one physics step.
+fn react(mut g: Game, events: u32, fall_speed: f32, reduced: bool) {
+    let at = g.player.pos
+    if (events & (1u32 << E_JUMP)) != 0 {
+        emit(mut g, E_JUMP, 1.0)
+        puff(mut g, P_DUST, at, 7, 0.9, 0.11)
+    }
+    if (events & (1u32 << E_DOUBLE)) != 0 {
+        emit(mut g, E_DOUBLE, 1.0)
+        spawn(mut g, P_RING, at.add(v3(0.0, 0.45, 0.0)), v3(0.0, -0.3, 0.0), 0.42, 0.55)
+        puff(mut g, P_DUST, at.add(v3(0.0, 0.35, 0.0)), 8, 1.1, 0.09)
+    }
+    if (events & (1u32 << E_LAND)) != 0 {
+        let force = fmin(fall_speed / 10.0, 1.4)
+        emit(mut g, E_LAND, force)
+        g.anim.squash_speed += force * SQUASH * 90.0
+        g.camera.dip_speed -= force * CAM_DIP * 26.0
+        if fall_speed > HARD_LANDING && !reduced { g.camera.shake = 1.0 }
+        puff(mut g, P_DUST, at, (5.0 + force * 12.0).to_u32(), 0.7 + force, 0.12 + force * 0.05)
+        if surface(g) == K_GRASS { puff(mut g, P_LEAF, at, (force * 8.0).to_u32(), 1.0 + force, 0.035) }
+        if g.player.on > 0 {
+            let i = g.player.on.to_u64() - 1
+            let s = g.world.solids[i]
+            s.dip_speed -= force * 0.75
+            g.world.solids[i] = s
+        }
+    }
+    if (events & (1u32 << E_BOUNCE)) != 0 {
+        emit(mut g, E_BOUNCE, 1.0)
+        g.hitstop = HITSTOP_BOUNCE
+        spawn(mut g, P_RING, at.add(v3(0.0, 0.06, 0.0)), v3(0.0, 0.2, 0.0), 0.45, 0.9)
+        puff(mut g, P_SPARK, at, 10, 1.6, 0.06)
+        for i in 0..g.world.count.to_u64() {
+            let s = g.world.solids[i]
+            if s.kind == K_BOUNCE {
+                s.dip_speed -= 2.6
+                g.world.solids[i] = s
+            }
+        }
+    }
+    if (events & (1u32 << E_SLIDE)) != 0 { emit(mut g, E_SLIDE, 1.0) }
+    if (events & (1u32 << E_SKID)) != 0 {
+        emit(mut g, E_SKID, 1.0)
+        puff(mut g, P_DUST, at, 8, 1.0, 0.12)
+    }
+}
+
+fn collect(mut g: Game, dt: f32) {
+    let mouth = g.player.pos.add(v3(0.0, if g.player.crouched { 0.4 } else { 0.7 }, 0.0))
+    g.combo_time = fmax(g.combo_time - dt, 0.0)
+    if g.combo_time <= 0.0 { g.combo = 0 }
+    for i in 0..ITEMS {
+        let item = g.items[i]
+        if item.taken != 0 { continue }
+        let away = mouth.sub(item.pos)
+        let dist = away.length()
+        if dist < MAGNET_RADIUS {
+            // The nearer, the stronger the pull.
+            let k = fmin((MAGNET_RADIUS - dist) * 14.0 * dt, 1.0)
+            item.pos = item.pos.add(away.scale(k))
+        }
+        if dist < PICK_RADIUS {
+            item.taken = 1
+            let ball = i >= BONES_TOTAL
+            if ball { g.balls += 1 } else { g.bones += 1 }
+            g.combo += 1
+            g.combo_time = COMBO_SECONDS
+            g.anim.excite = 1.0
+            emit(mut g, if ball { E_BALL } else { E_BONE }, g.combo.to_f32())
+            puff(mut g, P_SPARK, item.pos, if ball { 18 } else { 10 }, 1.5, 0.05)
+            if !ball && g.bones.to_u64() == BONES_TOTAL { g.hitstop = HITSTOP_LAST }
+        }
+        g.items[i] = item
+    }
+}
+
+fn progress(mut g: Game) {
+    if !g.player.grounded { return }
+    for i in (g.checkpoint + 1)..CHECKPOINTS.to_u32() {
+        let at = checkpoint_at(i)
+        if g.player.pos.sub(at).length() < 2.2 {
+            g.checkpoint = i
+            emit(mut g, E_CHECKPOINT, 1.0)
+            puff(mut g, P_SPARK, at.add(v3(1.0, 0.9, 0.0)), 14, 1.4, 0.05)
+        }
+    }
+    if !g.done && g.player.pos.z > FINISH_Z && surface(g) == K_GOAL {
+        g.done = true
+        g.done_time = 0.0
+        g.hitstop = HITSTOP_LAST
+        emit(mut g, E_FINISH, 1.0)
+    }
+}
+
+fn step_particles(mut g: Game, dt: f32) {
+    for i in 0..PARTICLES {
+        let p = g.particles[i]
+        if p.life <= 0.0 { continue }
+        p.life -= dt
+        if p.kind == P_DUST {
+            p.vel = p.vel.scale(1.0 - fmin(3.5 * dt, 1.0))
+        } else if p.kind == P_LEAF || p.kind == P_CONFETTI {
+            p.vel.y -= (if p.kind == P_LEAF { 4.0 } else { 2.2 }) * dt
+            p.vel = p.vel.scale(1.0 - fmin(1.4 * dt, 1.0))
+            p.rot += dt * 9.0
+        } else if p.kind == P_SPARK {
+            p.vel.y -= 3.0 * dt
+        }
+        p.pos = p.pos.add(p.vel.scale(dt))
+        g.particles[i] = p
+    }
+}
+
+/// One fixed step: world, player, fall and collectibles.
+fn tick(mut g: Game, intent: Intent, reduced: bool) {
+    g.before = g.player.pos
+    g.before_yaw = g.player.yaw
+    move_world(mut g.world, g.player.on, STEP)
+    if g.respawn > 0.0 {
+        let was = g.respawn
+        g.respawn = fmax(g.respawn - STEP, 0.0)
+        // Behind the dark middle of the fade, the dog returns.
+        if was > 0.35 && g.respawn <= 0.35 {
+            place_player(mut g.player, checkpoint_at(g.checkpoint))
+            g.before = g.player.pos
+            g.camera.target = g.player.pos.add(v3(0.0, 0.85, 0.0))
+            g.camera.yaw = std.f32.PI
+            g.camera.pitch = CAM_PITCH
+            g.anim = Anim {}
+        }
+        if g.respawn > 0.35 { return }
+    }
+    let fall = 0.0 - g.player.vel.y
+    let events = step_player(g.world, mut g.player, intent, STEP)
+    react(mut g, events, fall, reduced)
+    if g.player.pos.y < FALL_LIMIT && g.respawn <= 0.0 {
+        g.respawn = 0.7
+        emit(mut g, E_RESPAWN, 1.0)
+    }
+    collect(mut g, STEP)
+    progress(mut g)
+}
+
+fn put(mut u: [f32], at: u64, x: f32, y: f32, z: f32, w: f32) {
+    let o = at * 4
+    u[o] = x
+    u[o + 1] = y
+    u[o + 2] = z
+    u[o + 3] = w
+}
+
+fn put_v(mut u: [f32], at: u64, v: V3, w: f32) { put(mut u, at, v.x, v.y, v.z, w) }
+
+pub fn put_bone(mut u: [f32], bone: u64, m: Move) {
+    let at = BONES_AT + bone * 3
+    put(mut u, at, m.x.x, m.y.x, m.z.x, m.t.x)
+    put(mut u, at + 1, m.x.y, m.y.y, m.z.y, m.t.y)
+    put(mut u, at + 2, m.x.z, m.y.z, m.z.z, m.t.z)
+}
+
+/// Writes projection times view, column by column, for a camera with the given basis.
+fn put_camera(mut u: [f32], at: u64, eye: V3, right: V3, up: V3, forward: V3, sx: f32, sy: f32, a: f32, b: f32, w_scale: f32, w_bias: f32) {
+    let tx = 0.0 - right.dot(eye)
+    let ty = 0.0 - up.dot(eye)
+    let tz = 0.0 - forward.dot(eye)
+    put(mut u, at, right.x * sx, up.x * sy, forward.x * a, forward.x * w_scale)
+    put(mut u, at + 1, right.y * sx, up.y * sy, forward.y * a, forward.y * w_scale)
+    put(mut u, at + 2, right.z * sx, up.z * sy, forward.z * a, forward.z * w_scale)
+    put(mut u, at + 3, tx * sx, ty * sy, tz * a + b, tz * w_scale + w_bias)
+}
+
+/// Share of the segment from `a` to `b` that stays clear of every solid.
+fn clear_share(w: World, a: V3, b: V3) -> f32 {
+    let d = b.sub(a)
+    let best: f32 = 1.0
+    for i in 0..w.count.to_u64() {
+        let pad = v3(0.18, 0.18, 0.18)
+        let lo = w.solids[i].low().sub(pad)
+        let hi = w.solids[i].high().add(pad)
+        let enter: f32 = 0.0
+        let leave: f32 = 1.0
+        for axis in 0..3 {
+            let from: f32 = if axis == 0 { a.x } else if axis == 1 { a.y } else { a.z }
+            let step: f32 = if axis == 0 { d.x } else if axis == 1 { d.y } else { d.z }
+            let low: f32 = if axis == 0 { lo.x } else if axis == 1 { lo.y } else { lo.z }
+            let high: f32 = if axis == 0 { hi.x } else if axis == 1 { hi.y } else { hi.z }
+            if fabs(step) < 0.00001 {
+                if from < low || from > high { leave = -1.0 }
+            } else {
+                let t0 = (low - from) / step
+                let t1 = (high - from) / step
+                enter = fmax(enter, fmin(t0, t1))
+                leave = fmin(leave, fmax(t0, t1))
+            }
+        }
+        // A target that is already inside a padded box does not count.
+        if enter <= leave && enter > 0.02 { best = fmin(best, enter) }
+    }
+    best
+}
+
+fn wrapped(a: f32) -> f32 { a - std.f32.floor((a + std.f32.PI) / std.f32.TAU) * std.f32.TAU }
+
+/// Follow camera. Returns the eye and writes the view matrices.
+fn drive_camera(mut g: Game, input: [f32], pos: V3, dt: f32, mut u: [f32]) {
+    let reduced = input[I_REDUCED] > 0.5
+    let look_x = input[I_LOOK_X] * 3.4 + input[I_STICK_X] * 2.8 * dt
+    let look_y = input[I_LOOK_Y] * 2.4 + input[I_STICK_Y] * 1.9 * dt
+    let c = g.camera
+    if fabs(look_x) + fabs(look_y) > 0.0005 { c.idle = 0.0 } else { c.idle += dt }
+    c.yaw = wrapped(c.yaw - look_x)
+    c.pitch = std.f32.clamp(c.pitch + look_y, -0.10, 1.15)
+    let speed = std.f32.hypot(g.player.vel.x, g.player.vel.z)
+    if c.idle > CAM_ALIGN_AFTER && speed > 1.0 {
+        let behind = std.f32.atan2(0.0 - g.player.vel.x, 0.0 - g.player.vel.z)
+        let off = wrapped(behind - c.yaw)
+        // Running at the camera is left alone.
+        if fabs(off) < 2.3 { c.yaw = wrapped(c.yaw + off * fmin(dt * 0.8, 1.0)) }
+        c.pitch += (CAM_PITCH - c.pitch) * fmin(dt * 0.6, 1.0)
+    }
+    c.zoom_goal = std.f32.clamp(c.zoom_goal * input[I_ZOOM], 0.40, 1.9)
+    c.zoom += (c.zoom_goal - c.zoom) * (1.0 - std.f32.exp(0.0 - dt * 10.0))
+
+    let ahead = v3(g.player.vel.x * CAM_LOOK_AHEAD, 0.0, g.player.vel.z * CAM_LOOK_AHEAD)
+    let want = pos.add(ahead).add(v3(0.0, 0.85, 0.0))
+    if g.respawn <= 0.35 && g.player.pos.y > FALL_LIMIT + 1.5 {
+        let k = 1.0 - std.f32.exp(0.0 - CAM_FOLLOW * dt)
+        c.target.x += (want.x - c.target.x) * k
+        c.target.z += (want.z - c.target.z) * k
+        // Rising is followed gently, so that a jump reads against the frame.
+        let rise: f32 = if want.y < c.target.y || !g.player.grounded && fabs(want.y - c.target.y) > 1.4 { CAM_FOLLOW } else if g.player.grounded { CAM_RISE * 1.4 } else { CAM_RISE * 0.5 }
+        c.target.y += (want.y - c.target.y) * (1.0 - std.f32.exp(0.0 - rise * dt))
+    }
+    let left = dt
+    while left > 0.0 {
+        let h = fmin(left, 0.008)
+        c.dip_speed += (0.0 - c.dip * 120.0 - c.dip_speed * 14.0) * h
+        c.dip += c.dip_speed * h
+        left -= h
+    }
+    c.shake = fmax(c.shake - dt * 3.2, 0.0)
+    let rush = smooth(RUN_SPEED + 0.4, SPRINT_SPEED, speed)
+    c.fov_extra += ((if reduced { 0.0 } else { rush * CAM_SPRINT_FOV }) - c.fov_extra) * (1.0 - std.f32.exp(0.0 - dt * 6.0))
+
+    let aspect = fmax(input[I_ASPECT], 0.1)
+    let tan_y = std.f32.tan((CAM_FOV + c.fov_extra) * 0.5) * (if aspect < 1.0 { 1.15 } else { 1.0 })
+    // Under a roof the camera comes down and closes in behind, or the roof would hide the dog.
+    let roofed: f32 = if is_free(g.world, pos.x, pos.y + CROUCH_HEIGHT + 0.06, pos.z, BODY_RADIUS * 2.0, 0.7) { 0.0 } else { 1.0 }
+    c.roofed += (roofed - c.roofed) * (1.0 - std.f32.exp(0.0 - dt * 5.0))
+    let yaw = c.yaw + wrapped(std.f32.atan2(0.0 - std.f32.sin(g.player.yaw), 0.0 - std.f32.cos(g.player.yaw)) - c.yaw) * c.roofed
+    let pitch = mixf(c.pitch, 0.05, c.roofed)
+    let back = v3(std.f32.sin(yaw) * std.f32.cos(pitch), std.f32.sin(pitch), std.f32.cos(yaw) * std.f32.cos(pitch))
+    let target = c.target.add(v3(0.0, c.dip, 0.0))
+    target.y = mixf(target.y, pos.y + 0.48, c.roofed)
+    // Over the shoulder: the eye and its target move aside together, less on a narrow screen.
+    let shoulder = CAM_SHOULDER * c.zoom * (if aspect < 1.0 { 0.4 } else { 1.0 }) * (1.0 - c.roofed)
+    target = target.add(v3(std.f32.cos(yaw), 0.0, 0.0 - std.f32.sin(yaw)).scale(shoulder))
+    let reach = mixf(CAM_DISTANCE * c.zoom * (if aspect < 1.0 { 1.25 } else { 1.0 }), 2.7, c.roofed)
+    let share = clear_share(g.world, target, target.add(back.scale(reach)))
+    let allowed = fmax(reach * share - 0.05, 0.7)
+    // Pull in at once, ease back out.
+    c.distance = if allowed < c.distance { allowed } else { c.distance + (allowed - c.distance) * (1.0 - std.f32.exp(0.0 - dt * 4.0)) }
+    let eye = target.add(back.scale(c.distance))
+    let (under, floor) = floor_under(g.world, eye.x, eye.z, 0.3, eye.y + 0.6)
+    if under > 0 && eye.y < floor + 0.28 { eye.y = floor + 0.28 }
+    g.camera = c
+
+    let forward = target.sub(eye).unit()
+    let right = forward.cross(v3(0.0, 1.0, 0.0)).unit()
+    let up = right.cross(forward)
+    let jolt = c.shake * c.shake * CAM_SHAKE
+    eye = eye.add(right.scale(std.f32.sin(g.time * 71.0) * jolt)).add(up.scale(std.f32.sin(g.time * 93.0) * jolt))
+    let sy = 1.0 / tan_y
+    put_camera(mut u, 0, eye, right, up, forward, sy / aspect, sy, (FAR + NEAR) / (FAR - NEAR), 0.0 - 2.0 * FAR * NEAR / (FAR - NEAR), 1.0, 0.0)
+
+    let light = SUN.unit()
+    let light_forward = light.scale(-1.0)
+    let light_right = light_forward.cross(v3(0.0, 1.0, 0.0)).unit()
+    let light_up = light_right.cross(light_forward)
+    let size: f32 = 1.0 / 5.0
+    put_camera(mut u, 4, pos.add(v3(0.0, 0.5, 0.0)).add(light.scale(9.0)), light_right, light_up, light_forward, size, size, 2.0 / 18.0, -19.0 / 18.0, 0.0, 1.0)
+    put_v(mut u, 8, eye, g.time)
+    put(mut u, 10, 0.0, 0.0, aspect, tan_y)
+    put_v(mut u, 11, light, SHEEN)
+}
+
+fn put_instance(mut out: [f32], at: u64, p: V3, kind: f32, a: f32, b: f32, c: f32, d: f32) {
+    let o = at * 8
+    out[o] = p.x
+    out[o + 1] = p.y
+    out[o + 2] = p.z
+    out[o + 3] = kind
+    out[o + 4] = a
+    out[o + 5] = b
+    out[o + 6] = c
+    out[o + 7] = d
+}
+
+/// Advances the game by the elapsed time and writes everything that the page draws this frame.
+pub fn advance(mut g: Game, input: [f32], mut u: [f32], mut boxes: [f32], mut items: [f32], mut bits: [f32], mut out: [f32]) {
+    let frozen = input[I_FREEZE] >= 0.0
+    let reduced = input[I_REDUCED] > 0.5
+    let dt: f32 = if frozen { 0.0 } else { std.f32.clamp(input[I_DT], 0.0, 0.1) }
+    g.event_count = 0
+    if input[I_PAUSE] > 0.5 { g.paused = !g.paused }
+    let live: f32 = if g.paused { 0.0 } else { dt }
+    if !g.paused {
+        if input[I_RESTART] > 0.5 && g.respawn <= 0.0 {
+            g.respawn = 0.7
+            emit(mut g, E_RESPAWN, 1.0)
+        }
+        if input[I_BARK] > 0.5 {
+            g.anim.bark = 0.32
+            emit(mut g, E_BARK, 1.0)
+        }
+        // The stick is read in the frame of the camera.
+        let forward_x = 0.0 - std.f32.sin(g.camera.yaw)
+        let forward_z = 0.0 - std.f32.cos(g.camera.yaw)
+        let mx = input[I_MOVE_X]
+        let my = input[I_MOVE_Y]
+        let intent = Intent {
+            move_x: forward_x * my - forward_z * mx,
+            move_z: forward_z * my + forward_x * mx,
+            jump_held: input[I_JUMP] > 0.5,
+            jump_pressed: input[I_JUMP_PRESSED] > 0.5,
+            crouch: input[I_CROUCH] > 0.5,
+            sprint: input[I_SPRINT] > 0.5,
+        }
+        if g.hitstop > 0.0 {
+            g.hitstop -= live
+        } else {
+            g.pending += live
+        }
+        let steps: u32 = 0
+        while g.pending >= STEP && steps < 12 {
+            tick(mut g, intent, reduced)
+            // A press counts in one step only.
+            intent.jump_pressed = false
+            g.pending -= STEP
+            g.time += STEP
+            steps += 1
+        }
+        // A press between two steps waits for the next one.
+        if steps == 0 && intent.jump_pressed { g.player.buffer = BUFFER }
+        if g.hitstop <= 0.0 { step_particles(mut g, live) }
+        g.done_time += if g.done { live } else { 0.0 }
+    }
+
+    // Between the last two steps, so that motion stays smooth at any frame rate.
+    let t = clamp01(g.pending / STEP)
+    let pos = g.before.mix(g.player.pos, t)
+    let yaw = g.before_yaw + wrapped(g.player.yaw - g.before_yaw) * t
+
+    // The nearest collectible draws the eyes.
+    let look = v3(0.0, 0.0, 0.0)
+    let near: f32 = 3.2
+    for i in 0..ITEMS {
+        if g.items[i].taken == 0 {
+            let dist = g.items[i].pos.sub(pos).length()
+            if dist < near {
+                near = dist
+                look = g.items[i].pos
+            }
+        }
+    }
+    let motion = Motion {
+        pos, vel: g.player.vel, accel: g.player.accel, yaw, turn: g.player.turn,
+        grounded: g.player.grounded, crouched: g.player.crouched, slide: g.player.slide, skid: g.player.skid,
+        flip: g.player.flip, time: g.time, dt: if frozen { 0.016 } else if g.hitstop > 0.0 { 0.0 } else { live },
+        reduced, celebrate: g.done, sprinting: input[I_SPRINT] > 0.5,
+        look, look_weight: if near < 3.2 { 1.0 } else { 0.0 },
+        pose: input[I_POSE].to_u64().to_u32(), pose_phase: input[I_PHASE]
+    }
+    let paws = pose_dog(mut g.anim, motion, g.world, mut u)
+    let speed = std.f32.hypot(g.player.vel.x, g.player.vel.z)
+    for i in 0..paws.count.to_u64() {
+        let at = paws.at[i]
+        emit(mut g, E_STEP, surface(g).to_f32() + fmin(speed / 10.0, 0.9))
+        if speed > 2.0 { puff(mut g, P_DUST, at, 2, 0.45, 0.07) }
+        if surface(g) == K_GRASS && speed > 3.0 { puff(mut g, P_LEAF, at, 1, 0.9, 0.028) }
+    }
+    if g.anim.pant > 0.6 && std.f32.floor(g.time * 3.0) != std.f32.floor((g.time - live) * 3.0) { emit(mut g, E_PANT, g.anim.pant) }
+    if g.done && live > 0.0 && g.done_time < 3.5 {
+        for _ in 0..3 {
+            let from = v3((roll(mut g) - 0.5) * 5.0, RUNWAY_TOP + 2.2 + roll(mut g), RUNWAY_END + SPRINT_GAP + 2.0 + roll(mut g) * 5.0)
+            spawn(mut g, P_CONFETTI, from, v3((roll(mut g) - 0.5) * 1.5, -0.2, (roll(mut g) - 0.5) * 1.5), 2.2, 0.038)
+        }
+    }
+
+    drive_camera(mut g, input, pos, dt, mut u)
+
+    let blink = now_and_then(g.time, BLINK_PERIOD, 0.2, 7)
+    put(mut u, 9, blink, fmax(g.anim.pant, g.anim.happy * 0.75), g.anim.excite, EXPOSURE)
+    put_v(mut u, 12, BLACK, SPACING_FINE)
+    put(mut u, 13, SPACING_COARSE, ROOT_DARKNESS, g.camera.distance, 0.0)
+    let (under, floor) = floor_under(g.world, pos.x, pos.z, 0.2, pos.y + 0.2)
+    let height = pos.y - floor
+    put(mut u, 14, pos.x, if under > 0 { floor } else { -100.0 }, pos.z, 0.55 - fmin(height * 0.07, 0.22))
+    put_v(mut u, 15, pos, 0.85 - fmin(height * 0.16, 0.45))
+    // Fur streams against the motion.
+    put(mut u, 16, g.player.vel.x * -0.022, g.player.vel.y * -0.018, g.player.vel.z * -0.022, 0.0)
+    let fade: f32 = if g.respawn > 0.0 { std.f32.sin(g.respawn / 0.7 * std.f32.PI) } else { 0.0 }
+    put(mut u, 17, if reduced { 0.0 } else { smooth(RUN_SPEED + 0.4, SPRINT_SPEED, speed) }, fade, 0.0, 0.0)
+
+    for i in 0..g.world.count.to_u64() {
+        let s = g.world.solids[i]
+        let mid = s.low().add(s.high()).scale(0.5)
+        let half = s.high().sub(s.low()).scale(0.5)
+        put_instance(mut boxes, i, mid, s.kind.to_f32(), half.x, half.y, half.z, s.dip)
+    }
+    for i in 0..ITEMS {
+        let item = g.items[i]
+        let ball = i >= BONES_TOTAL
+        let bob = std.f32.sin(g.time * 2.4 + i.to_f32()) * 0.06
+        put_instance(mut items, i, item.pos.add(v3(0.0, bob, 0.0)), if ball { 1.0 } else { 0.0 }, g.time * 1.8 + i.to_f32() * 0.7, if item.taken != 0 { 0.0 } else if ball { 1.15 } else { 1.4 }, 0.0, 0.0)
+    }
+    for i in 0..CHECKPOINTS {
+        let at = checkpoint_at(i.to_u32()).add(v3(1.25, 0.0, -0.4))
+        put_instance(mut items, ITEMS + i, at, 2.0, std.f32.sin(g.time * 2.0 + i.to_f32()) * 0.25, 1.0, if g.checkpoint.to_u64() >= i { 1.0 } else { 0.0 }, 0.0)
+    }
+    for i in 0..PARTICLES {
+        let p = g.particles[i]
+        let alive: f32 = if p.life > 0.0 { 1.0 } else { 0.0 }
+        put_instance(mut bits, i, p.pos, p.size * alive, p.kind.to_f32(), 1.0 - p.life / p.span, p.rot, alive)
+    }
+    out[0] = g.bones.to_f32()
+    out[1] = g.balls.to_f32()
+    out[2] = BONES_TOTAL.to_f32()
+    out[3] = if g.paused { 1.0 } else { 0.0 }
+    out[4] = g.checkpoint.to_f32()
+    out[5] = fade
+    out[6] = if g.done { 1.0 } else { 0.0 }
+    out[7] = g.world.time
+    out[8] = g.camera.distance
+    out[9] = pos.x
+    out[10] = pos.y
+    out[11] = pos.z
+    out[12] = g.camera.yaw
+    out[13] = if g.player.grounded { 1.0 } else { 0.0 }
+    out[14] = if g.player.crouched { 1.0 } else { 0.0 }
+    out[15] = g.event_count.to_f32()
+    for i in 0..32 { out[16 + i] = g.events[i] }
+}

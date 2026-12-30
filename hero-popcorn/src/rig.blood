@@ -1,0 +1,242 @@
+/// Skeleton: joint positions of the bind pose and the skin transform of every bone.
+namespace popcorn
+
+pub const B_ROOT: u32 = 0
+pub const B_HIPS: u32 = 1
+pub const B_CHEST: u32 = 2
+pub const B_HEAD: u32 = 3
+pub const B_HAT: u32 = 4
+pub const B_ARM_L: u32 = 5
+pub const B_FORE_L: u32 = 6
+pub const B_ARM_R: u32 = 7
+pub const B_FORE_R: u32 = 8
+pub const B_CANNON: u32 = 9
+pub const B_KETTLE: u32 = 10
+pub const B_CRANK: u32 = 11
+pub const B_LID_L: u32 = 12
+pub const B_LID_R: u32 = 13
+pub const B_BROW_L: u32 = 14
+pub const B_BROW_R: u32 = 15
+pub const B_STACHE_L: u32 = 16
+pub const B_STACHE_R: u32 = 17
+pub const B_MOUTH: u32 = 18
+pub const B_THIGH_L: u32 = 19
+pub const B_SHIN_L: u32 = 20
+pub const B_THIGH_R: u32 = 21
+pub const B_SHIN_R: u32 = 22
+pub const B_EYES: u32 = 23
+pub const B_NEEDLE: u32 = 24
+pub const B_BOW: u32 = 25
+pub const B_WHEEL: u32 = 26
+pub const B_TAIL: u32 = 27
+pub const B_STATIC: u32 = 28
+pub const B_BOOT_L: u32 = 29
+pub const B_BOOT_R: u32 = 30
+pub const B_TANK: u32 = 31
+pub const BONES: u32 = 32
+
+pub const UPPER_ARM: f32 = 0.44
+pub const FORE_ARM: f32 = 0.56
+pub const THIGH: f32 = 0.26
+pub const SHIN: f32 = 0.27
+
+/// Turn of the torso in the bind pose: the left shoulder leads.
+pub const TWIST: f32 = -0.2
+
+pub fn shoulder_l() -> V3 { v3(0.50, 1.20, 0.10) }
+pub fn shoulder_r() -> V3 { v3(-0.50, 1.20, -0.09) }
+pub fn hip_l() -> V3 { v3(0.22, 0.68, 0.02) }
+pub fn hip_r() -> V3 { v3(-0.22, 0.68, -0.02) }
+pub fn ankle_l() -> V3 { v3(0.42, 0.26, 0.12) }
+pub fn ankle_r() -> V3 { v3(-0.43, 0.26, -0.14) }
+pub fn neck() -> V3 { v3(0.0, 1.40, 0.02) }
+pub fn head_center() -> V3 { v3(0.0, 1.77, 0.04) }
+pub fn hat_base() -> V3 { v3(0.17, 2.15, -0.03) }
+
+// The cannon is described along its own axis, from the rear cap (0) to the mouth (1.32).
+pub fn cannon_rear() -> V3 { v3(-0.59, 0.79, 0.50) }
+pub fn cannon_axis() -> V3 { v3(0.85, 0.09, 0.52).unit() }
+/// Horizontal side of the cannon that faces the body.
+pub fn cannon_side() -> V3 { v3(0.52, 0.0, -0.85).unit() }
+pub fn cannon_up() -> V3 { cannon_axis().cross(cannon_side()).unit() }
+
+/// Point at `t` along the axis, `side` toward the body and `up`.
+pub fn cannon_at(t: f32, side: f32, up: f32) -> V3 {
+    cannon_rear().add(cannon_axis().scale(t)).add(cannon_side().scale(side)).add(cannon_up().scale(up))
+}
+
+/// Where a glove closes on a handle, the axis of the handle and the direction of the wrist.
+@derive(Copy)
+pub struct Grip {
+    center: V3
+    along: V3
+    palm: V3
+}
+
+pub const HANDLE_RADIUS: f32 = 0.05
+const WRIST_REACH: f32 = 0.23
+
+pub fn grip_rear() -> Grip {
+    Grip { center: cannon_at(-0.13, 0.0, -0.02), along: cannon_up(), palm: cannon_axis().scale(-1.0).add(cannon_side().scale(-0.12)).unit() }
+}
+
+pub fn grip_front() -> Grip {
+    Grip { center: cannon_at(0.80, 0.29, 0.04), along: cannon_axis(), palm: cannon_side().add(cannon_up().scale(0.45)).unit() }
+}
+
+pub fn Grip.wrist(g: Grip) -> V3 { g.center.add(g.palm.scale(WRIST_REACH)) }
+
+/// Animation channels. Zero everywhere is the bind pose.
+@derive(Copy)
+pub struct Channels {
+    jump: f32 = 0.0
+    shift: f32 = 0.0
+    crouch: f32 = 0.0
+    lean: f32 = 0.0
+    twist: f32 = 0.0
+    breathe: f32 = 0.0
+    head_pitch: f32 = 0.0
+    head_yaw: f32 = 0.0
+    head_roll: f32 = 0.0
+    hat: f32 = 0.0
+    gun_back: f32 = 0.0
+    gun_lift: f32 = 0.0
+    gun_pitch: f32 = 0.0
+    gun_yaw: f32 = 0.0
+    swell: f32 = 0.0
+    stretch: f32 = 0.0
+    lid_l: f32 = 0.0
+    lid_r: f32 = 0.0
+    brow: f32 = 0.0
+    stache: f32 = 0.0
+    twitch: f32 = 0.0
+    grin: f32 = 0.0
+    look: f32 = 0.0
+    crank: f32 = 0.0
+    needle: f32 = 0.0
+    // Used by the playable scene only.
+    aim: f32 = 0.0
+    tilt: f32 = 0.0
+    foot_ly: f32 = 0.0
+    foot_lz: f32 = 0.0
+    foot_ry: f32 = 0.0
+    foot_rz: f32 = 0.0
+    tank_y: f32 = 0.0
+    tank_tilt: f32 = 0.0
+}
+
+/// Middle joint of a two-bone limb. `pole` chooses the side of the bend.
+pub fn ik(a: V3, b: V3, upper: f32, lower: f32, pole: V3) -> V3 {
+    let to = b.sub(a)
+    let dir = to.unit()
+    let d = std.f32.clamp(to.length(), std.f32.abs(upper - lower) + 0.001, upper + lower - 0.001)
+    let along = (upper * upper - lower * lower + d * d) / (2.0 * d)
+    let out = std.f32.sqrt(std.f32.max(upper * upper - along * along, 0.0))
+    let side = pole.sub(dir.scale(pole.dot(dir))).unit()
+    a.add(dir.scale(along)).add(side.scale(out))
+}
+
+/// Frame of a limb segment from `a` to `b`, stable against the pole.
+fn segment(a: V3, b: V3, pole: V3) -> Xf {
+    let y = b.sub(a).unit()
+    let x = pole.cross(y).unit()
+    frame_of(a, x, y, x.cross(y))
+}
+
+/// Skin transform of a segment that moved from the joints `a0`-`b0` to `a`-`b`.
+fn follow(a: V3, b: V3, a0: V3, b0: V3, pole: V3) -> Xf { segment(a, b, pole).then(segment(a0, b0, pole).inverse()) }
+
+pub fn arm_pole(left: bool) -> V3 { if left { v3(1.0, -0.15, -0.35) } else { v3(-0.55, -0.1, -1.0) } }
+pub fn leg_pole(left: bool) -> V3 { if left { v3(0.45, 0.0, 1.0) } else { v3(-0.45, 0.0, 1.0) } }
+
+/// Skin transforms of all bones: each maps the bind pose to the pose of `c`.
+pub fn pose(c: Channels) -> Vec<Xf> {
+    let out: Vec<Xf> = Vec.filled<Xf>(BONES.to_u64(), identity())
+    let root = at(0.0, c.jump, 0.0)
+    let lean_body = about(v3(0.0, 0.68, 0.0), rot_x(c.tilt))
+    let hips = root.then(at(c.shift, 0.0 - c.crouch, 0.0)).then(about(v3(0.0, 0.68, 0.0), rot_z(c.shift * -0.3))).then(lean_body)
+    let chest = hips.then(about(v3(0.0, 0.86, 0.0), rot_y(c.twist + c.aim).then(rot_x(c.lean)).then(rot_z(c.shift * 0.5))))
+        .then(at(0.0, c.breathe, 0.0))
+    let head = chest.then(about(neck(), rot_y(c.head_yaw).then(rot_x(c.head_pitch)).then(rot_z(c.head_roll))))
+    out[B_ROOT.to_u64()] = root
+    out[B_HIPS.to_u64()] = hips
+    out[B_CHEST.to_u64()] = chest
+    out[B_HEAD.to_u64()] = head
+    out[B_HAT.to_u64()] = head.then(at(0.0, c.hat, 0.0)).then(about(hat_base(), rot_z(c.hat * -2.5)))
+
+    // The cannon rides on the hips, so both gloves stay on their handles by construction.
+    let middle = cannon_at(0.45, 0.0, 0.0)
+    let carry = root.then(at(c.shift, c.gun_lift - c.crouch * 0.7 + c.breathe * 0.6, 0.0)).then(lean_body).then(rot_y(c.aim))
+    let cannon = carry.then(translate(cannon_axis().scale(0.0 - c.gun_back)))
+        .then(about(middle, rot_y(c.gun_yaw).then(rot_axis(cannon_side().scale(-1.0), c.gun_pitch))))
+    out[B_CANNON.to_u64()] = cannon
+    let a = cannon_axis()
+    let long = 1.0 + c.stretch
+    let fat = 1.0 + c.swell
+    let squash = frame_of(v3(0.0, 0.0, 0.0), axis_scale(v3(1.0, 0.0, 0.0), a, long, fat), axis_scale(v3(0.0, 1.0, 0.0), a, long, fat), axis_scale(v3(0.0, 0.0, 1.0), a, long, fat))
+    let kettle = cannon.then(about(cannon_at(0.08, 0.0, 0.0), squash))
+    out[B_KETTLE.to_u64()] = kettle
+    out[B_CRANK.to_u64()] = kettle.then(about(cannon_at(0.27, -0.33, 0.08), rot_axis(cannon_side(), c.crank)))
+    out[B_NEEDLE.to_u64()] = kettle.then(about(cannon_at(0.63, -0.34, 0.17), rot_axis(cannon_side(), c.needle)))
+    out[B_WHEEL.to_u64()] = kettle.then(about(cannon_at(0.46, -0.385, -0.20), rot_axis(cannon_side(), c.crank * 0.5)))
+
+    let boot_l = root.then(at(0.0, c.foot_ly, c.foot_lz))
+    let boot_r = root.then(at(0.0, c.foot_ry, c.foot_rz))
+    out[B_BOOT_L.to_u64()] = boot_l
+    out[B_BOOT_R.to_u64()] = boot_r
+    out[B_TANK.to_u64()] = chest.then(at(0.0, c.tank_y, 0.0)).then(about(v3(0.0, 1.3, -0.45), rot_x(c.tank_tilt)))
+    for side in 0..2 {
+        let left = side == 0
+        let shoulder0 = if left { shoulder_l() } else { shoulder_r() }
+        let wrist0 = if left { grip_front().wrist() } else { grip_rear().wrist() }
+        let pole = arm_pole(left)
+        let shoulder = chest.point(shoulder0)
+        let wrist = cannon.point(wrist0)
+        let elbow0 = ik(shoulder0, wrist0, UPPER_ARM, FORE_ARM, pole)
+        let elbow = ik(shoulder, wrist, UPPER_ARM, FORE_ARM, pole)
+        let upper = if left { B_ARM_L } else { B_ARM_R }
+        let lower = if left { B_FORE_L } else { B_FORE_R }
+        out[upper.to_u64()] = follow(shoulder, elbow, shoulder0, elbow0, pole)
+        // The forearm ends exactly on the wrist, so it stretches when the limb is at full reach.
+        out[lower.to_u64()] = reach(elbow, wrist, elbow0, wrist0, pole)
+
+        let hip0 = if left { hip_l() } else { hip_r() }
+        let foot = if left { ankle_l() } else { ankle_r() }
+        let bend = leg_pole(left)
+        let hip = hips.point(hip0)
+        let ankle = (if left { boot_l } else { boot_r }).point(foot)
+        let knee0 = ik(hip0, foot, THIGH, SHIN, bend)
+        let knee = ik(hip, ankle, THIGH, SHIN, bend)
+        out[(if left { B_THIGH_L } else { B_THIGH_R }).to_u64()] = follow(hip, knee, hip0, knee0, bend)
+        out[(if left { B_SHIN_L } else { B_SHIN_R }).to_u64()] = reach(knee, ankle, knee0, foot, bend)
+    }
+
+    for side in 0..2 {
+        let s: f32 = if side == 0 { 1.0 } else { -1.0 }
+        let left = side == 0
+        let lid = if left { c.lid_l } else { c.lid_r }
+        let eye = v3(s * 0.175, 1.83, 0.40)
+        out[(if left { B_LID_L } else { B_LID_R }).to_u64()] = head.then(about(eye, rot_x(lid * 1.9)))
+        let brow = v3(s * 0.19, 1.99, 0.46)
+        out[(if left { B_BROW_L } else { B_BROW_R }).to_u64()] = head.then(at(0.0, c.brow * 0.04, 0.0))
+            .then(about(brow, rot_z(s * c.brow * 0.22)))
+        let lip = v3(s * 0.03, 1.62, 0.50)
+        let lift = s * (c.stache + c.twitch * (if left { 1.0 } else { 0.55 }))
+        out[(if left { B_STACHE_L } else { B_STACHE_R }).to_u64()] = head.then(about(lip, rot_z(lift)))
+    }
+    let jaw = v3(0.0, 1.55, 0.44)
+    out[B_MOUTH.to_u64()] = head.then(about(jaw, frame_of(v3(0.0, 0.0, 0.0), v3(1.0 + c.grin * 0.12, 0.0, 0.0), v3(0.0, 1.0 + c.grin * 0.55, 0.0), v3(0.0, 0.0, 1.0))))
+    out[B_EYES.to_u64()] = head.then(at(c.look * 0.025, 0.0, 0.0))
+    out[B_BOW.to_u64()] = chest.then(about(v3(0.0, 1.35, 0.40), rot_z(c.hat * 1.5)))
+    out[B_TAIL.to_u64()] = hips
+    out
+}
+
+/// Image of a basis vector under a scale of `long` along `axis` and `fat` across it.
+fn axis_scale(e: V3, axis: V3, long: f32, fat: f32) -> V3 { e.scale(fat).add(axis.scale(e.dot(axis) * (long - fat))) }
+
+fn reach(a: V3, b: V3, a0: V3, b0: V3, pole: V3) -> Xf {
+    let now = segment(a, b, pole)
+    let ratio = b.sub(a).length() / b0.sub(a0).length()
+    frame_of(now.o, now.x, now.y.scale(ratio), now.z).then(segment(a0, b0, pole).inverse())
+}

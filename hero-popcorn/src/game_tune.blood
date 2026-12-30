@@ -1,0 +1,63 @@
+/// Every value of the playable fair: body, camera, shooting and effects.
+namespace popcorn
+
+pub const STEP: f32 = 0.008333333
+/// Height of the hero in the world is its model height times this.
+pub const HERO_SCALE: f32 = 0.55
+
+pub const BODY_RADIUS: f32 = 0.34
+pub const STAND_HEIGHT: f32 = 1.40
+pub const CROUCH_HEIGHT: f32 = 0.85
+pub const RUN_SPEED: f32 = 5.5
+pub const SPRINT_SPEED: f32 = 8.2
+pub const CROUCH_SPEED: f32 = 2.6
+pub const SLIDE_BOOST: f32 = 9.5
+pub const SLIDE_SECONDS: f32 = 0.7
+pub const GROUND_ACCEL: f32 = 48.0
+pub const AIR_ACCEL: f32 = 26.0
+pub const RISE_GRAVITY: f32 = 24.0
+pub const FALL_GRAVITY: f32 = 34.0
+/// Extra gravity while rising after the jump button is released.
+pub const CUT_GRAVITY: f32 = 2.6
+pub const TERMINAL_SPEED: f32 = 24.0
+pub const JUMP_SPEED: f32 = 9.1
+pub const DOUBLE_JUMP_SPEED: f32 = 8.4
+pub const COYOTE_SECONDS: f32 = 0.10
+pub const BUFFER_SECONDS: f32 = 0.12
+pub const TRAMPOLINE_SPEED: f32 = 16.5
+pub const STEP_UP: f32 = 0.24
+/// Longest move resolved at once, below the half thickness of every solid.
+pub const SUBSTEP: f32 = 0.12
+
+pub const PAD_DEAD_ZONE: f32 = 0.18
+pub const MOUSE_YAW: f32 = 0.0026
+pub const MOUSE_PITCH: f32 = 0.0022
+pub const STICK_YAW: f32 = 2.9
+pub const STICK_PITCH: f32 = 1.9
+pub const TOUCH_YAW: f32 = 3.6
+pub const VIEW_DISTANCE: f32 = 4.4
+pub const VIEW_PITCH: f32 = 0.30
+pub const VIEW_SHOULDER: f32 = 0.5
+pub const VIEW_FOV: f32 = 0.92
+pub const SPRINT_FOV: f32 = 0.10
+pub const LOOK_AHEAD: f32 = 0.16
+/// Seconds without camera input before it drifts behind the run.
+pub const FOLLOW_AFTER: f32 = 1.4
+
+pub const CHARGE_SECONDS: f32 = 0.9
+pub const SHOT_COOLDOWN: f32 = 0.24
+pub const SHOT_SPEED: f32 = 26.0
+pub const SHOT_GRAVITY: f32 = 3.0
+pub const SHOT_LIFE: f32 = 1.4
+pub const AIM_ASSIST_COS: f32 = 0.985
+pub const HIT_STOP: f32 = 0.07
+pub const COMBO_SECONDS: f32 = 2.2
+pub const MAGNET_RADIUS: f32 = 2.0
+pub const COLLECT_RADIUS: f32 = 0.75
+
+pub const SHELLS_PER_SHOT: u32 = 7
+pub const SMOKE_PER_SHOT: u32 = 5
+pub const PIECES_PER_HIT: u32 = 10
+pub const SHAKE_DECAY: f32 = 3.4
+pub const SHAKE_SIZE: f32 = 0.16
+pub const FALL_FADE_SECONDS: f32 = 0.45

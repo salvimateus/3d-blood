@@ -1,0 +1,265 @@
+namespace popcorn
+
+/// A long floor whose top is at zero.
+fn floor_only() -> Vec<Block> {
+    [block(-50.0, -1.0, -50.0, 50.0, 0.0, 50.0, K_GROUND)]
+}
+
+fn run_steps(mut b: Body, world: [Block], i: Intent, count: u32) {
+    for _ in 0..count {
+        b.step(world, i, STEP)
+    }
+}
+
+/// A body at rest on the floor.
+fn settled(world: [Block], x: f32, y: f32, z: f32) -> Body {
+    let b = Body { x, y: y + 0.02, z }
+    run_steps(mut b, world, Intent {}, 30)
+    b
+}
+
+/// Highest point of one jump; `held` is how many steps the button stays down.
+fn apex(held: u32, second_at: u32) -> f32 {
+    let world = floor_only()
+    let b = settled(world.view_of(), 0.0, 0.0, 0.0)
+    let top: f32 = 0.0
+    for n in 0..220u32 {
+        let down = n < held || (second_at > 0 && n >= second_at)
+        b.step(world.view_of(), Intent { jump_pressed: n == 0 || (second_at > 0 && n == second_at), jump_held: down }, STEP)
+        top = std.f32.max(top, b.y)
+    }
+    top
+}
+
+test "a held jump goes higher than a tapped one, and the double jump higher still" {
+    let tap = apex(6, 0)
+    let full = apex(200, 0)
+    let twice = apex(200, 45)
+    dbg(tap)
+    dbg(full)
+    dbg(twice)
+    assert(tap < full * 0.6)
+    assert(full > 1.5 && full < 1.9)
+    assert(twice > full + 1.0)
+}
+
+test "there is one second jump and no third" {
+    let world = floor_only()
+    let b = settled(world.view_of(), 0.0, 0.0, 0.0)
+    let jumps: u32 = 0
+    let doubles: u32 = 0
+    for n in 0..100u32 {
+        b.step(world.view_of(), Intent { jump_pressed: n % 20 == 0, jump_held: true }, STEP)
+        if b.events & E_JUMP != 0 { jumps += 1 }
+        if b.events & E_DOUBLE != 0 { doubles += 1 }
+    }
+    assert(jumps == 1)
+    assert(doubles == 1)
+}
+
+/// What a jump press does, a number of steps after the feet leave a ledge.
+fn after_ledge(delay: u32) -> u32 {
+    let world: Vec<Block> = [block(-2.0, -1.0, -10.0, 2.0, 0.0, 0.0, K_GROUND)]
+    let b = settled(world.view_of(), 0.0, 0.0, -3.0)
+    let walk = Intent { move_z: 1.0 }
+    for _ in 0..400 {
+        b.step(world.view_of(), walk, STEP)
+        if b.grounded == 0 { break }
+    }
+    run_steps(mut b, world.view_of(), walk, delay)
+    b.step(world.view_of(), Intent { move_z: 1.0, jump_pressed: true, jump_held: true }, STEP)
+    b.events
+}
+
+test "coyote time allows a late first jump, then only the second one" {
+    assert(after_ledge(8) & E_JUMP != 0)
+    let late = after_ledge(20)
+    assert(late & E_JUMP == 0)
+    assert(late & E_DOUBLE != 0)
+}
+
+/// Whether a press made `early` steps before landing still jumps.
+fn buffered(early: u32) -> bool {
+    let world = floor_only()
+    // Count the steps of this fall with both jumps already spent.
+    let start = Body { x: 0.0, y: 2.0, z: 0.0, jumps: 2 }
+    let probe = start
+    let steps: u32 = 0
+    while probe.grounded == 0 && steps < 400 {
+        probe.step(world.view_of(), Intent {}, STEP)
+        steps += 1
+    }
+    let b = start
+    let jumped = false
+    for n in 0..steps + 20 {
+        b.step(world.view_of(), Intent { jump_pressed: n == steps - early, jump_held: n >= steps - early }, STEP)
+        if b.events & E_JUMP != 0 { jumped = true }
+    }
+    jumped
+}
+
+test "a press just before landing is kept, an old one is not" {
+    assert(buffered(10))
+    assert(!buffered(24))
+}
+
+test "no standing up below a ceiling" {
+    let world: Vec<Block> = [block(-5.0, -1.0, -5.0, 5.0, 0.0, 5.0, K_GROUND), block(-1.0, 1.0, -1.0, 1.0, 2.0, 1.0, K_ROOF)]
+    let b = settled(world.view_of(), 0.0, 0.0, -3.0)
+    for _ in 0..200 {
+        b.step(world.view_of(), Intent { move_z: 1.0, crouch: true }, STEP)
+        if b.z > -0.2 { break }
+    }
+    assert(b.z > -0.4)
+    b.vz = 0.0
+    run_steps(mut b, world.view_of(), Intent {}, 60)
+    assert(b.crouched == 1)
+    run_steps(mut b, world.view_of(), Intent { move_z: 1.0 }, 200)
+    assert(b.z > 1.4)
+    assert(b.crouched == 0)
+}
+
+test "a standing body cannot enter the low passage of the level" {
+    let world = solids(Moving { balloon: BALLOON_LOW }, 0.0)
+    let b = settled(world.view_of(), 0.0, 0.0, 68.0)
+    run_steps(mut b, world.view_of(), Intent { move_z: 1.0, sprint: true }, 200)
+    assert(b.z < 71.0)
+    run_steps(mut b, world.view_of(), Intent { move_z: 1.0, crouch: true }, 500)
+    assert(b.z > 78.0)
+}
+
+test "no tunnel through thin solids at any speed the game can reach" {
+    let world: Vec<Block> = [block(-5.0, -0.25, -5.0, 5.0, 0.0, 5.0, K_GROUND), block(-5.0, 0.0, 2.0, 5.0, 3.0, 2.2, K_WALL)]
+    let fall = Body { x: 0.0, y: 6.0, z: 0.0, vy: 0.0 - TERMINAL_SPEED }
+    run_steps(mut fall, world.view_of(), Intent {}, 120)
+    assert(std.f32.abs(fall.y) < 0.001)
+    let dash = settled(world.view_of(), 0.0, 0.0, 0.0)
+    dash.vz = 60.0
+    dash.step(world.view_of(), Intent { move_z: 1.0 }, STEP)
+    run_steps(mut dash, world.view_of(), Intent { move_z: 1.0 }, 60)
+    assert(dash.z <= 2.0 - BODY_RADIUS + 0.001)
+}
+
+/// Runs from `from` toward the far side, jumps at the edge and reports whether it lands there.
+fn crosses(from: V3, edge: f32, far: f32, top: f32, sprint: bool, double: bool) -> bool {
+    let world = solids(Moving { balloon: BALLOON_LOW }, 0.0)
+    let b = settled(world.view_of(), from.x, from.y, from.z)
+    let jumped = false
+    let second = false
+    for _ in 0..600 {
+        let go = !jumped && b.grounded != 0 && b.z >= edge + BODY_RADIUS * 0.5
+        let again = jumped && double && !second && b.vy < 0.5
+        if go { jumped = true }
+        if again { second = true }
+        b.step(world.view_of(), Intent { move_z: 1.0, sprint, jump_pressed: go || again, jump_held: jumped }, STEP)
+        if jumped && b.grounded != 0 { return b.z >= far - BODY_RADIUS - 0.01 && b.y >= top - 0.01 }
+    }
+    false
+}
+
+test "the first gap needs the double jump" {
+    assert(!crosses(v3(0.0, 0.0, 9.0), 16.0, 22.4, 0.0, false, false))
+    assert(!crosses(v3(0.0, 0.0, 9.0), 16.0, 22.4, 0.0, true, false))
+    assert(crosses(v3(0.0, 0.0, 9.0), 16.0, 22.4, 0.0, false, true))
+}
+
+test "the second gap needs the sprint" {
+    assert(!crosses(v3(0.0, 0.0, 25.0), 33.0, 42.0, 0.0, false, true))
+    assert(crosses(v3(0.0, 0.0, 25.0), 33.0, 42.0, 0.0, true, true))
+}
+
+test "the bridge pit is too wide to jump" {
+    assert(!crosses(v3(0.0, 0.0, 46.0), 54.0, 66.0, 0.0, true, true))
+}
+
+/// A double jump from one platform that steers to the next and stops there.
+fn hop(from: V3, edge: V3, goal: V3) -> bool {
+    let world = solids(Moving { balloon: BALLOON_LOW }, 0.0)
+    let b = settled(world.view_of(), from.x, from.y, from.z)
+    let jumped = false
+    let second = false
+    for _ in 0..600 {
+        let aim = if jumped { goal } else { edge }
+        let dx = aim.x - b.x
+        let dz = aim.z - b.z
+        let d = std.f32.hypot(dx, dz)
+        let go = !jumped && d < 0.3
+        let again = jumped && !second && b.vy < 0.0
+        if go { jumped = true }
+        if again { second = true }
+        let k = if jumped { std.f32.min(d, 1.0) / std.f32.max(d, 0.001) } else { 1.0 / std.f32.max(d, 0.001) }
+        b.step(world.view_of(), Intent { move_x: dx * k, move_z: dz * k, jump_pressed: go || again, jump_held: true }, STEP)
+        if jumped && b.grounded != 0 { return std.f32.abs(b.y - goal.y) < 0.2 && std.f32.hypot(goal.x - b.x, goal.z - b.z) < 2.5 }
+    }
+    false
+}
+
+test "every platform of the upper path can be reached from the one before" {
+    assert(hop(v3(0.0, 5.0, 96.0), v3(0.0, 5.0, 99.8), v3(0.0, 4.6, 104.0)))
+    assert(hop(v3(0.0, 4.6, 104.0), v3(0.7, 4.6, 104.9), v3(2.0, 4.0, 109.0)))
+    assert(hop(v3(2.0, 4.0, 109.0), v3(1.3, 4.0, 110.0), v3(-1.0, 3.4, 114.0)))
+    assert(hop(v3(-1.0, 3.4, 114.0), v3(-0.7, 3.4, 115.0), v3(0.0, 3.4, 119.0)))
+    assert(hop(v3(0.0, 3.4, 119.0), v3(0.0, 3.4, 120.3), v3(0.0, 3.0, 125.0)))
+    assert(hop(v3(0.0, 3.0, 127.0), v3(2.5, 3.0, 129.8), v3(2.5, 3.0, 133.5)))
+    assert(hop(v3(2.5, 3.0, 141.0), v3(1.0, 3.0, 144.0), v3(0.0, 3.0, 148.5)))
+    assert(hop(v3(-6.0, 5.0, 109.5), v3(-5.0, 5.0, 109.5), v3(-1.0, 3.4, 114.0)))
+    assert(hop(v3(0.0, 4.6, 104.0), v3(-1.0, 4.6, 104.6), v3(-6.0, 5.0, 109.5)))
+}
+
+test "the trampoline reaches the tower and the raised balloon reaches the stage" {
+    let world = solids(Moving { balloon: BALLOON_LOW }, 0.0)
+    let b = Body { x: 0.0, y: 1.2, z: 88.8 }
+    for _ in 0..400 {
+        b.step(world.view_of(), Intent { move_z: if b.y > 3.0 { 1.0 } else { 0.0 } }, STEP)
+        if b.grounded != 0 && b.z > 92.0 { break }
+    }
+    assert(std.f32.abs(b.y - 5.0) < 0.01)
+    let raised = solids(Moving { balloon: BALLOON_HIGH }, 0.0)
+    let r = settled(raised.view_of(), 0.0, BALLOON_HIGH, 148.5)
+    for n in 0..200u32 {
+        r.step(raised.view_of(), Intent { move_z: 1.0, jump_pressed: r.z > 150.2 && r.grounded != 0, jump_held: true }, STEP)
+        if n > 40 && r.grounded != 0 && r.z > 153.0 { break }
+    }
+    assert(r.z > 153.0 && std.f32.abs(r.y - 9.0) < 0.01)
+}
+
+test "a stick inside the dead zone is silent and the edge of the circle is full" {
+    assert(stick(0.1, -0.1).length() == 0.0)
+    assert(std.f32.abs(stick(0.0, 1.0).length() - 1.0) < 0.001)
+    assert(std.f32.abs(stick(0.8, 0.8).length() - 1.0) < 0.001)
+}
+
+test "both gloves stay within reach of the shoulders in every movement" {
+    let worst: f32 = 0.0
+    for step in 0..900u32 {
+        let t = step.to_f32() * 0.0137
+        let m = Motion {
+            phase: t * 1.7 - std.f32.floor(t * 1.7),
+            run: if step % 3 == 0 { 1.0 } else { 0.0 },
+            sprint: if step % 6 == 0 { 1.0 } else { 0.0 },
+            air: if step % 5 == 0 { 1.0 } else { 0.0 },
+            rise: sin_turn(t) * 9.0,
+            crouch: if step % 7 == 0 { 1.0 } else { 0.0 },
+            slide: if step % 11 == 0 { 1.0 } else { 0.0 },
+            present: if step % 13 == 0 { 1.0 } else { 0.0 },
+            victory: if step % 17 == 0 { t } else { -1.0 },
+            land: if step % 4 == 0 { 1.0 } else { 0.0 },
+            since_shot: (step % 60).to_f32() * 0.01,
+            since_double: (step % 55).to_f32() * 0.01,
+            charge: (step % 9).to_f32() / 8.0,
+            shot_power: 1.0,
+            aim_turn: sin_turn(t * 0.3) * 1.5,
+            aim_pitch: sin_turn(t * 0.7) * 0.45
+        }
+        let bones = pose(play_channels(t, m, false))
+        for side in 0..2 {
+            let left = side == 0
+            let shoulder = bones[B_CHEST.to_u64()].point(if left { shoulder_l() } else { shoulder_r() })
+            let grip = if left { grip_front() } else { grip_rear() }
+            worst = std.f32.max(worst, bones[B_CANNON.to_u64()].point(grip.wrist()).sub(shoulder).length() / (UPPER_ARM + FORE_ARM))
+        }
+    }
+    dbg(worst)
+    // Past 1 the forearm stretches; a little is not visible.
+    assert(worst < 1.06)
+}

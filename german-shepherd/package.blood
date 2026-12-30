@@ -1,0 +1,8 @@
+/// Standing German Shepherd: Blood owns geometry, coat, motion and camera; the browser only draws.
+Package {
+    name: "shepherd"
+    toolchain: "0.0.26"
+    entry: "dog.root"
+    caps: []
+    ffi: Ffi { symbols: ["dog_*"] }
+}

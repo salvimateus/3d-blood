@@ -1,0 +1,97 @@
+/// Animation: the channels of the rig as functions of time.
+namespace popcorn
+
+/// Damped wobble that starts at `start`, for overshoot and settle.
+fn wobble(t: f32, start: f32, rate: f32, damping: f32) -> f32 {
+    let x = t - start
+    if x <= 0.0 { 0.0 } else { std.f32.sin(x * rate) * std.f32.exp(0.0 - x * damping) * smooth(0.0, 0.05, x) }
+}
+
+/// Closing amount of a blink that happens every few seconds.
+fn blink(t: f32) -> f32 {
+    let period: f32 = 3.1
+    let n = std.f32.floor(t / period)
+    let start = 0.6 + hash(n.to_u32() + 11) * 1.8
+    let x = t - n * period - start
+    let once = track(x, [0.0, 0.0, 0.07, 1.0, 0.10, 1.0, 0.19, 0.0])
+    // Some blinks come in pairs.
+    let twice = if hash(n.to_u32() + 29) > 0.6 { track(x - 0.26, [0.0, 0.0, 0.07, 1.0, 0.10, 1.0, 0.19, 0.0]) } else { 0.0 }
+    std.f32.max(once, twice)
+}
+
+/// Channels at idle time `t`; `a` is the time since an attack began, negative if none.
+pub fn channels(t: f32, a: f32, calm: bool) -> Channels {
+    let amount: f32 = if calm { 0.25 } else { 1.0 }
+    let beat = t * IDLE_RATE
+    let bounce = (0.5 - 0.5 * cos_turn(beat)) * amount
+    let late = (0.5 - 0.5 * cos_turn(beat - 0.14)) * amount
+    let sway = sin_turn(beat * 0.5) * amount
+    let twitch_phase = t - std.f32.floor(t / 4.3) * 4.3
+    let twitch = if twitch_phase < 0.7 { sin_turn(twitch_phase * 5.5) * sin_turn(twitch_phase / 1.4) * 0.16 * amount } else { 0.0 }
+    let c = Channels {
+        shift: sway * 0.035,
+        crouch: bounce * 0.045,
+        lean: late * 0.03,
+        twist: sway * 0.035,
+        breathe: (0.5 - late) * 0.012 * amount,
+        head_pitch: (late - 0.5) * 0.07,
+        head_yaw: sin_turn(t * 0.13) * 0.13 * amount,
+        head_roll: sway * -0.04,
+        hat: (bounce - late) * 0.06,
+        gun_lift: (0.5 - late) * 0.018,
+        gun_pitch: sin_turn(beat - 0.3) * 0.022 * amount,
+        lid_l: std.f32.max(blink(t), 0.12),
+        lid_r: std.f32.max(blink(t), 0.12),
+        brow: std.f32.max(sin_turn(t * 0.21), 0.0) * 0.6 * amount,
+        twitch,
+        look: sin_turn(t * 0.13) * 0.8 * amount,
+        needle: sin_turn(t * 0.9) * 0.25,
+        crank: t * 0.6 * amount
+    }
+    if a < 0.0 || a >= ATTACK_SECONDS { return c }
+    attack(c, a, amount)
+}
+
+/// Brace, shot with recoil, settle, then a victory hop. Every track starts and ends at zero.
+fn attack(idle: Channels, a: f32, amount: f32) -> Channels {
+    let c = idle
+    // The idle motion steps back while the attack plays.
+    let calm = track(a, [0.0, 1.0, 0.25, 0.25, 3.0, 0.25, 3.5, 1.0])
+    c.crouch *= calm
+    c.shift *= calm
+    c.gun_pitch *= calm
+    c.head_yaw *= calm
+
+    c.crouch += track(a, [0.0, 0.0, 0.34, 0.11, 0.50, 0.12, 0.66, 0.06, 1.1, 0.03, 1.45, 0.0, 1.70, 0.10, 1.90, -0.03, 2.12, -0.01, 2.30, 0.12, 2.55, 0.0])
+    c.jump = track(a, [1.70, 0.0, 1.98, 0.20, 2.26, 0.0]) * amount + std.f32.max(wobble(a, 2.3, 16.0, 7.0), 0.0) * 0.03
+    c.lean += track(a, [0.0, 0.0, 0.40, 0.16, 0.50, 0.17, 0.64, -0.20, 0.95, -0.07, 1.3, 0.0, 1.75, 0.10, 1.98, -0.11, 2.6, -0.06, 3.1, 0.0])
+    c.twist += track(a, [0.0, 0.0, 0.42, -0.08, 0.66, 0.11, 1.2, 0.0, 1.95, -0.10, 2.8, -0.06, 3.3, 0.0])
+    c.head_pitch += track(a, [0.0, 0.0, 0.40, 0.10, 0.52, 0.10, 0.70, -0.24, 1.05, 0.02, 1.4, 0.0, 1.75, 0.10, 2.0, -0.20, 2.7, -0.13, 3.2, 0.0]) * amount
+    c.head_roll += track(a, [1.5, 0.0, 2.05, -0.17, 2.8, -0.14, 3.3, 0.0]) + wobble(a, 0.6, 14.0, 4.0) * 0.06
+    c.hat += track(a, [0.52, 0.0, 0.72, 0.13, 0.95, 0.0]) + wobble(a, 0.95, 18.0, 5.0) * 0.035 + track(a, [1.78, 0.0, 2.02, 0.07, 2.28, 0.0]) + wobble(a, 2.28, 18.0, 6.0) * 0.03
+
+    c.gun_back = track(a, [0.0, 0.0, 0.34, 0.07, 0.50, 0.09, 0.56, -0.05, 0.70, 0.13, 1.0, 0.04, 1.3, 0.0]) + wobble(a, 1.0, 15.0, 5.0) * 0.02
+    c.gun_pitch += track(a, [0.0, 0.0, 0.42, -0.07, 0.55, -0.05, 0.72, 0.30, 1.05, -0.04, 1.35, 0.0, 1.70, -0.10, 2.02, 0.50, 2.7, 0.40, 3.3, 0.0]) + wobble(a, 2.05, 13.0, 4.0) * 0.07
+    c.gun_lift += track(a, [1.65, 0.0, 1.72, -0.02, 2.02, 0.18, 2.7, 0.13, 3.25, 0.0])
+    c.gun_yaw = track(a, [0.0, 0.0, 0.45, -0.10, 0.72, 0.06, 1.3, 0.0])
+
+    // The cannon swells with each pop, stretches on the shot and squashes back.
+    let charge = smooth(0.08, 0.50, a) * (1.0 - smooth(0.50, 0.56, a))
+    let pops = std.f32.abs(sin_turn(a * 9.0)) * charge
+    c.swell = charge * 0.14 + pops * 0.045 + track(a, [0.50, 0.0, 0.57, -0.12, 0.68, 0.20, 0.85, -0.04, 1.0, 0.0]) + wobble(a, 1.0, 22.0, 5.0) * 0.05
+    c.stretch = charge * -0.07 + track(a, [0.50, 0.0, 0.57, 0.22, 0.68, -0.17, 0.85, 0.05, 1.0, 0.0]) - wobble(a, 1.0, 22.0, 5.0) * 0.04
+
+    let effort = track(a, [0.0, 0.0, 0.25, 1.0, 0.55, 1.0, 0.8, 0.0])
+    let joy = track(a, [1.45, 0.0, 1.85, 1.0, 2.9, 1.0, 3.35, 0.0])
+    c.brow = c.brow * calm - effort * 1.0 + joy * 1.1
+    c.grin = joy + track(a, [0.52, 0.0, 0.66, 0.8, 1.2, 0.0])
+    c.stache = joy * 0.14 + wobble(a, 0.55, 26.0, 3.5) * 0.3
+    c.lid_l = std.f32.max(c.lid_l, effort * 0.42)
+    c.lid_r = std.f32.max(c.lid_r, std.f32.max(effort * 0.42, track(a, [2.0, 0.0, 2.14, 1.0, 2.62, 1.0, 2.76, 0.0])))
+    c.look = c.look * calm
+    c.needle += track(a, [0.0, 0.0, 0.50, 2.4, 0.62, -0.4, 1.4, 0.0])
+    c.crank += track(a, [0.0, 0.0, 0.50, 12.566371, 3.5, 12.566371])
+    // A whole number of turns, so that the crank has no jump when the attack ends.
+    if a >= 3.45 { c.crank = idle.crank }
+    c
+}
