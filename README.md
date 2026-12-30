@@ -6,6 +6,8 @@
 
 <p align="center"><strong>Games, simulations and a short film in the Blood programming language.</strong></p>
 
+<p align="center"><strong><a href="https://salvimateus.github.io/3d-blood/">Play online</a></strong>: salvimateus.github.io/3d-blood</p>
+
 ![The short film: a warrior with a red cape and long hair in the wind, on a cliff above a mountain range](docs/media/hero-warrior-film.webp)
 
 This repository holds 3D and 2D experiments in the [Blood programming language](https://blood-lang.org). Blood compiles to WebAssembly, WebGL2 draws the scene, and each web page is one HTML file. The warrior film and the cloth video are offline renders.
@@ -20,6 +22,7 @@ This repository holds 3D and 2D experiments in the [Blood programming language](
 - [Research papers](#research-papers)
 - [What is not in the repository](#what-is-not-in-the-repository)
 - [Third-party notices](#third-party-notices)
+- [Rights](#rights)
 
 ## Gallery
 
@@ -27,45 +30,47 @@ This repository holds 3D and 2D experiments in the [Blood programming language](
 
 | | |
 |---|---|
-| [![A toy crane truck next to a fallen tower of colored blocks](docs/media/crane-truck.webp)](paper-avbd/) | [![A fortress of blocks that collapses after shots from a slingshot](docs/media/slingshot.webp)](slingshot/) |
+| [![A toy crane truck next to a fallen tower of colored blocks](docs/media/crane-truck.webp)](https://salvimateus.github.io/3d-blood/paper-avbd/dist/) | [![A fortress of blocks that collapses after shots from a slingshot](docs/media/slingshot.webp)](https://salvimateus.github.io/3d-blood/slingshot/dist/) |
 | **[Crane truck](paper-avbd/)**: demolish towers, a bridge and a house with a wrecking ball. | **[Slingshot](slingshot/)**: throw little characters and bring a fortress down. |
-| [![A German shepherd that runs between platforms in a park, with bones to collect](docs/media/german-shepherd.webp)](german-shepherd/) | [![The popcorn seller hero in a colorful fair with striped tents](docs/media/ze-pipoca.webp)](hero-popcorn/) |
+| [![A German shepherd that runs between platforms in a park, with bones to collect](docs/media/german-shepherd.webp)](https://salvimateus.github.io/3d-blood/german-shepherd/dist/) | [![The popcorn seller hero in a colorful fair with striped tents](docs/media/ze-pipoca.webp)](https://salvimateus.github.io/3d-blood/hero-popcorn/dist/) |
 | **[German shepherd](german-shepherd/)**: run, jump and collect bones in a 3D platform game. | **[Zé Pipoca](hero-popcorn/)**: a popcorn seller turns hero in a platform game at a fair. |
-| [![A toy bulldozer that pushes sand on a beach, between two green flags](docs/media/sand.webp)](paper-merge-split/) | [![A toy tugboat and rubber ducks in a glass tank with water](docs/media/aquarium.webp)](paper-fluid/) |
+| [![A toy bulldozer that pushes sand on a beach, between two green flags](docs/media/sand.webp)](https://salvimateus.github.io/3d-blood/paper-merge-split/dist/) | [![A toy tugboat and rubber ducks in a glass tank with water](docs/media/aquarium.webp)](https://salvimateus.github.io/3d-blood/paper-fluid/dist/) |
 | **[Sand](paper-merge-split/)**: drive a toy bulldozer on a beach made of particles. | **[Aquarium](paper-fluid/)**: a toy tugboat in a glass tank with simulated 3D water. |
-| [![A green slime on a wooden floor, with coins and dice](docs/media/slime.webp)](slime/) | [![Purple jelly and a caramel pudding on a checked tablecloth](docs/media/jelly.webp)](jelly/) |
+| [![A green slime on a wooden floor, with coins and dice](docs/media/slime.webp)](https://salvimateus.github.io/3d-blood/slime/dist/) | [![Purple jelly and a caramel pudding on a checked tablecloth](docs/media/jelly.webp)](https://salvimateus.github.io/3d-blood/jelly/dist/) |
 | **[Slime](slime/)**: swallow things, grow and find your way through a room. | **[Jelly](jelly/)**: grab, stretch and throw elastic jellies. |
-| [![A bust with long wavy auburn hair](docs/media/hair.webp)](paper-hair/) | [![A test dummy that walks and turns in a gym](docs/media/trained-character.webp)](paper-add/) |
+| [![A bust with long wavy auburn hair](docs/media/hair.webp)](https://salvimateus.github.io/3d-blood/paper-hair/dist/) | [![A test dummy that walks and turns in a gym](docs/media/trained-character.webp)](https://salvimateus.github.io/3d-blood/paper-add/dist/) |
 | **[Hair](paper-hair/)**: a salon with strand hair that reacts to wind and motion. | **[Trained character](paper-add/)**: a dummy that keeps its balance with a learned policy. |
 
 ### 3D scenes
 
 | | |
 |---|---|
-| [![An anatomical heart surrounded by red blood cells](docs/media/heart.webp)](heart/) | [![A fluffy orange kitten with large eyes on a round cushion](docs/media/cat.webp)](cat/) |
+| [![An anatomical heart surrounded by red blood cells](docs/media/heart.webp)](https://salvimateus.github.io/3d-blood/heart/dist/) | [![A fluffy orange kitten with large eyes on a round cushion](docs/media/cat.webp)](https://salvimateus.github.io/3d-blood/cat/dist/) |
 | **[Heart](heart/)**: an anatomical heart that beats among blood cells. | **[Cat](cat/)**: a fluffy kitten that watches you, plays and purrs. |
-| [![The crossguard and blade of a worn steel sword](docs/media/sword-realistic.webp)](sword-realistic/) | [![A cartoon sword with pink gems, stuck in a rock](docs/media/sword-cartoon.webp)](sword-cartoon/) |
+| [![The crossguard and blade of a worn steel sword](docs/media/sword-realistic.webp)](https://salvimateus.github.io/3d-blood/sword-realistic/dist/) | [![A cartoon sword with pink gems, stuck in a rock](docs/media/sword-cartoon.webp)](https://salvimateus.github.io/3d-blood/sword-cartoon/dist/) |
 | **[Realistic sword](sword-realistic/)**: a European arming sword of about 1300, in worn steel. | **[Cartoon sword](sword-cartoon/)**: an enchanted toy sword stuck in a stone. |
-| [![A personal trainer who does a biceps curl with a dumbbell](docs/media/trainer.webp)](trainer/) | |
+| [![A personal trainer who does a biceps curl with a dumbbell](docs/media/trainer.webp)](https://salvimateus.github.io/3d-blood/trainer/dist/) | |
 | **[Trainer](trainer/)**: a personal trainer who does four dumbbell exercises. | |
 
 ### Film, video and valley
 
 | | |
 |---|---|
-| [![The warrior with a red cape on the cliff](docs/media/warrior-film.webp)](warrior-film/) | [![A long cloth with many colors, twisted between two rings](docs/media/cloth.webp)](paper-cubic-barrier/) |
-| **[Warrior film](warrior-film/)**: a 10 second shot. [Watch the video](warrior-film/dist/warrior2.mp4). | **[Cloth](paper-cubic-barrier/)**: cloth with contact, simulated offline. [Watch the video](docs/media/cloth.mp4). |
-| [![Muddy water with foam that runs down a valley with rocks and grass](docs/media/valley.webp)](valley-water/) | |
-| **[Valley](valley-water/)** (in progress): open the gate of a lake and see the water run down. | |
+| [![The warrior with a red cape on the cliff](docs/media/warrior-film.webp)](https://salvimateus.github.io/3d-blood/warrior-film/dist/warrior2.mp4) | [![A long cloth with many colors, twisted between two rings](docs/media/cloth.webp)](https://salvimateus.github.io/3d-blood/docs/media/cloth.mp4) |
+| **[Warrior film](warrior-film/)**: a 10 second shot. | **[Cloth](paper-cubic-barrier/)**: cloth with contact, simulated offline. |
+| [![A waterfall below a dam, in a green valley with pine trees](docs/media/valley.webp)](https://salvimateus.github.io/3d-blood/valley-water/dist/) | |
+| **[Valley](valley-water/)**: open the gate of a lake and see the water run down. | |
 
 ### 2D games
 
 | | |
 |---|---|
-| [![A 2D valley where water falls through two water wheels](docs/media/vale-2d.webp)](2d/vale/) | [![A 2D water tank with a boat, ducks and crates](docs/media/aquario-2d.webp)](2d/aquario/) |
+| [![A 2D valley where water falls through two water wheels](docs/media/vale-2d.webp)](https://salvimateus.github.io/3d-blood/2d/vale/dist/) | [![A 2D water tank with a boat, ducks and crates](docs/media/aquario-2d.webp)](https://salvimateus.github.io/3d-blood/2d/aquario/dist/) |
 | **[Vale](2d/vale/)**: open the gate, turn the water wheels and fill the basin. | **[Aquário](2d/aquario/)**: a tank with a boat, toys, waves and a drain. |
-| [![A yellow crane truck next to a mountain of rubble at sunset](docs/media/demolicao-2d.webp)](2d/demolicao/) | |
-| **[Demolição](2d/demolicao/)**: a crane truck against a city of 2,000 pieces. | |
+| [![A yellow crane truck next to a mountain of rubble at sunset](docs/media/demolicao-2d.webp)](https://salvimateus.github.io/3d-blood/2d/demolicao/dist/) | [![A yellow excavator with a claw full of sand and candy](docs/media/areia-2d.webp)](https://salvimateus.github.io/3d-blood/2d/areia/dist/) |
+| **[Demolição](2d/demolicao/)**: a crane truck against a city of 2,000 pieces. | **[Areia](2d/areia/)**: dig with a claw and sort candy by color. |
+| [![A slingshot shot breaks the gate of a castle with monsters](docs/media/estilingue-2d.webp)](https://salvimateus.github.io/3d-blood/2d/estilingue/dist/) | |
+| **[Estilingue](2d/estilingue/)**: throw monsters at a castle of 600 blocks. | |
 
 ## In motion
 
@@ -79,20 +84,14 @@ The water of the 2D Vale game.
 
 ## Status
 
-- The 3D valley is in progress. It has no finished page in this repository.
-- Some 2D games are in progress. Vale, Aquário and Demolição are ready.
+- The 3D valley is ready.
+- Some 2D games are in progress. Vale, Aquário, Demolição, Areia and Estilingue are ready.
 - The new skills of the trained character are in progress. The run is in test, and the character sometimes falls.
 
 ## How to play
 
-1. Download the repository: use **Code > Download ZIP** on GitHub, or run the command below.
-2. Open the file `<project>/dist/index.html` in a desktop browser with WebGL2. For example, open `slingshot/dist/index.html`.
+The demos open in the browser at [salvimateus.github.io/3d-blood](https://salvimateus.github.io/3d-blood/). Use a desktop browser with WebGL2.
 
-```sh
-git clone https://github.com/salvimateus/3d-blood.git
-```
-
-- No server and no installation are necessary.
 - A controller works in the games.
 - The interface is in Brazilian Portuguese.
 - The warrior film and the cloth are videos. Play the MP4 files.
@@ -194,3 +193,7 @@ To train the character again, you need an NVIDIA GPU setup with PyTorch. The tra
 - [Trained character](paper-add/THIRD-PARTY-NOTICES.md)
 
 Read the hair notices before a commercial use: hair meshes are protected by patents. The notices of the trained character say that the rights of its motion clips are not stated.
+
+## Rights
+
+This repository is a portfolio only. All rights are reserved: do not copy or reuse the code or the material. Third-party material keeps its own license. See [LICENSE](LICENSE).

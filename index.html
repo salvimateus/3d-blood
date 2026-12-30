@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mateus Salvi: jogos, simulações e filme em Blood</title>
+<meta name="description" content="Portfólio de Mateus Salvi: jogos, simulações e um filme curto feitos na linguagem Blood, com WebAssembly e WebGL2.">
+<link rel="canonical" href="https://salvimateus.github.io/3d-blood/">
+<link rel="icon" type="image/svg+xml" href="docs/logo.svg">
+<meta name="theme-color" content="#0c0b0e">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://salvimateus.github.io/3d-blood/">
+<meta property="og:title" content="Mateus Salvi: jogos, simulações e filme em Blood">
+<meta property="og:description" content="Demos que abrem direto no navegador, feitas na linguagem Blood com WebAssembly e WebGL2.">
+<meta property="og:image" content="https://salvimateus.github.io/3d-blood/docs/media/social.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Guerreira de capa vermelha, de cabelo ao vento, diante de uma cadeia de montanhas">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+@layer reset, base, components;
+@layer reset {
+  :where(*, *::before, *::after) { box-sizing: border-box; margin: 0; padding: 0; }
+  :where(img, video) { display: block; max-width: 100%; }
+}
+@layer base {
+  :root { color-scheme: dark; --bg: oklch(0.15 0.008 300); --panel: oklch(0.2 0.012 300); --line: oklch(0.34 0.015 300); --text: oklch(0.96 0.008 80); --muted: oklch(0.8 0.015 80); --accent: oklch(0.78 0.13 45); --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; }
+  html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+  body { background: var(--bg); color: var(--text); font: 1rem/1.55 system-ui, "Segoe UI", sans-serif; }
+  h1, h2, h3 { font-family: var(--serif); font-weight: 600; line-height: 1.15; text-wrap: balance; }
+  a { color: var(--accent); text-underline-offset: 0.2em; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+}
+@layer components {
+  .skip { position: absolute; left: 1rem; top: -5rem; z-index: 3; background: var(--bg); padding: 0.5rem 1rem; }
+  .skip:focus { top: 1rem; }
+  .hero { position: relative; display: grid; align-content: end; min-height: min(92svh, 58rem); isolation: isolate; overflow: hidden; }
+  .hero video { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; object-fit: cover; object-position: 50% 25%; }
+  .hero::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(to top, var(--bg) 2%, oklch(0.15 0.008 300 / 0.86) 24%, oklch(0.15 0.008 300 / 0.15) 58%, oklch(0.15 0.008 300 / 0.35)); }
+  .wrap { width: min(100% - 2rem, 76rem); margin-inline: auto; }
+  .hero .wrap { padding-block: 6rem 2.5rem; }
+  .hero h1 { font-size: clamp(2.75rem, 9vw, 6rem); letter-spacing: -0.02em; text-shadow: 0 2px 24px oklch(0 0 0 / 0.6); }
+  .hero p { max-width: 36rem; font-size: clamp(1rem, 2.2vw, 1.25rem); margin-top: 0.75rem; text-shadow: 0 1px 8px oklch(0 0 0 / 0.8); }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1.5rem; }
+  .button { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0.5rem 1.25rem; border: 1px solid var(--line); border-radius: 99rem; background: oklch(0.15 0.008 300 / 0.75); color: var(--text); text-decoration: none; transition: border-color 120ms; }
+  .button:hover { border-color: var(--accent); }
+  .button.primary { background: var(--accent); border-color: var(--accent); color: oklch(0.17 0.03 45); font-weight: 600; }
+  .tools { position: absolute; top: 1rem; right: 1rem; display: flex; gap: 0.5rem; }
+  .tools button { min-width: 2.75rem; min-height: 2.75rem; padding: 0 0.9rem; border: 1px solid var(--line); border-radius: 99rem; background: oklch(0.15 0.008 300 / 0.8); }
+  .tools button[aria-pressed="true"].lang { background: var(--text); color: var(--bg); }
+  .phone { display: none; margin-top: 2rem; padding: 0.9rem 1rem; border-left: 3px solid var(--accent); background: var(--panel); }
+  @media (hover: none) and (pointer: coarse) { .phone { display: block; } }
+  .group { container-type: inline-size; padding-top: 3.5rem; }
+  .group h2 { font-size: clamp(1.6rem, 4vw, 2.25rem); margin-bottom: 1.25rem; }
+  .grid { display: grid; gap: 1.25rem; list-style: none; }
+  @container (width >= 38rem) { .grid { grid-template-columns: repeat(2, 1fr); } }
+  @container (width >= 62rem) { .grid:not(.films) { grid-template-columns: repeat(3, 1fr); } }
+  .card { display: flex; flex-direction: column; height: 100%; overflow: hidden; border: 1px solid var(--line); border-radius: 0.9rem; background: var(--panel); color: var(--text); text-decoration: none; transition: border-color 120ms, transform 200ms; }
+  .card:hover { border-color: var(--accent); transform: translateY(-3px); }
+  .card img { width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; }
+  .card-body { display: flex; flex: 1; flex-direction: column; gap: 0.4rem; padding: 0.9rem 1rem 1rem; }
+  .card h3 { font-size: 1.3rem; }
+  .card p { color: var(--muted); }
+  .tags { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: auto; padding-top: 0.5rem; list-style: none; font-size: 0.8125rem; }
+  .tags li { padding: 0.1rem 0.6rem; border: 1px solid var(--line); border-radius: 99rem; color: var(--muted); }
+  .tags .heavy { border-color: var(--accent); color: var(--accent); }
+  footer { margin-top: 4rem; border-top: 1px solid var(--line); padding-block: 2rem 3rem; color: var(--muted); }
+  footer p + p { margin-top: 0.5rem; }
+  dialog { width: min(100% - 1.5rem, 70rem); margin: auto; padding: 0.75rem; border: 1px solid var(--line); border-radius: 0.9rem; background: var(--panel); color: var(--text); }
+  dialog::backdrop { background: oklch(0 0 0 / 0.85); }
+  dialog header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 0.75rem; }
+  dialog button { min-height: 2.75rem; padding: 0 1rem; border: 1px solid var(--line); border-radius: 99rem; background: none; }
+  dialog video { width: 100%; max-height: 75dvh; background: #000; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 1ms !important; scroll-behavior: auto !important; }
+  .card:hover { transform: none; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#demos" data-t="skip">Ir para as demos</a>
+<header class="hero">
+  <video id="opening" muted loop playsinline preload="none" poster="docs/media/hero-poster.webp" aria-label="Filme curto: guerreira de capa vermelha sobre um penhasco, com o cabelo ao vento" data-t-aria="openingLabel"></video>
+  <div class="tools">
+    <button type="button" id="motion" hidden data-t="pause">Pausar vídeo</button>
+    <button type="button" class="lang" data-lang="pt" lang="pt-BR" aria-label="Português" aria-pressed="true">PT</button>
+    <button type="button" class="lang" data-lang="en" lang="en" aria-label="English" aria-pressed="false">EN</button>
+  </div>
+  <div class="wrap">
+    <h1>Mateus Salvi</h1>
+    <p data-t="lead">Jogos, simulações e um filme curto na linguagem de programação Blood. As demos abrem direto no navegador, com WebAssembly e WebGL2.</p>
+    <div class="actions">
+      <a class="button primary" href="#demos" data-t="see">Ver as demos</a>
+      <a class="button" href="https://github.com/salvimateus/3d-blood" data-t="repo">Repositório no GitHub</a>
+    </div>
+  </div>
+</header>
+<main class="wrap" id="demos">
+  <p class="phone" data-t="phone">Você está no celular. As demos são feitas para computador: abra esta página em um computador para jogar.</p>
+  <noscript><p>A lista de demos precisa de JavaScript. Veja os projetos no <a href="https://github.com/salvimateus/3d-blood">repositório</a>.</p></noscript>
+  <div id="groups"></div>
+</main>
+<footer>
+  <div class="wrap">
+    <p data-t="tech">Feito na linguagem <a href="https://blood-lang.org">Blood</a>, compilada para WebAssembly, com desenho em WebGL2. O filme da guerreira e o vídeo do tecido são renderizados fora do navegador.</p>
+    <p data-t="rights">© 2026 Mateus Salvi. Todos os direitos reservados. Este site é um portfólio: não é permitido reutilizar o código nem o material.</p>
+  </div>
+</footer>
+<dialog id="player" aria-labelledby="player-title">
+  <header>
+    <h2 id="player-title"></h2>
+    <form method="dialog"><button data-t="close">Fechar</button></form>
+  </header>
+  <video controls playsinline></video>
+</dialog>
+<script>
+'use strict';
+// One demo for each line: [group, address, image, controls, heavy, name pt, name en, line pt, line en].
+// Controls: m = mouse, k = keyboard, x = Xbox controller. An address that ends in .mp4 opens in the player.
+const DEMOS = [
+  ['g3', 'german-shepherd/dist/', 'german-shepherd', 'mkx', 0, 'Pastor-alemão', 'German shepherd', 'Corra, pule e junte ossos em um parque.', 'Run, jump and collect bones in a park.'],
+  ['g3', 'hero-popcorn/dist/', 'ze-pipoca', 'mkx', 0, 'Zé Pipoca', 'Zé Pipoca', 'O pipoqueiro que virou herói, em uma feira com plataformas.', 'A popcorn seller turned hero, in a fair full of platforms.'],
+  ['g3', 'paper-avbd/dist/', 'crane-truck', 'mkx', 0, 'Caminhão guindaste', 'Crane truck', 'Derrube torres, uma ponte e uma casa com a bola de aço.', 'Demolish towers, a bridge and a house with a wrecking ball.'],
+  ['g3', 'slingshot/dist/', 'slingshot', 'mkx', 1, 'Estilingue monstro', 'Monster slingshot', 'Lance os personagens e derrube a fortaleza.', 'Throw the characters and bring the fortress down.'],
+  ['g3', 'slime/dist/', 'slime', 'mkx', 0, 'Gosma', 'Slime', 'Engula coisas, cresça e encontre o caminho pelo quarto.', 'Swallow things, grow and find your way through a room.'],
+  ['g3', 'paper-merge-split/dist/', 'sand', 'mkx', 0, 'Trator na praia', 'Beach bulldozer', 'Dirija um trator de brinquedo em uma praia de partículas.', 'Drive a toy bulldozer on a beach made of particles.'],
+  ['g2', '2d/vale/dist/', 'vale-2d', 'mkx', 0, 'Vale', 'Vale', 'Abra a comporta, gire as rodas e encha a bacia.', 'Open the gate, turn the water wheels and fill the basin.'],
+  ['g2', '2d/aquario/dist/', 'aquario-2d', 'mkx', 0, 'Aquário', 'Aquarium 2D', 'Um tanque com barco, brinquedos, ondas e ralo.', 'A tank with a boat, toys, waves and a drain.'],
+  ['g2', '2d/demolicao/dist/', 'demolicao-2d', 'mkx', 0, 'Demolição', 'Demolition', 'Um caminhão guindaste contra uma cidade de 2.000 peças.', 'A crane truck against a city of 2,000 pieces.'],
+  ['g2', '2d/areia/dist/', 'areia-2d', 'mkx', 0, 'Areia', 'Sand', 'Cave com a garra e separe os doces por cor.', 'Dig with the claw and sort the candy by color.'],
+  ['g2', '2d/estilingue/dist/', 'estilingue-2d', 'mkx', 0, 'Estilingue', 'Slingshot', 'Lance monstros contra um castelo de 600 blocos.', 'Throw monsters at a castle of 600 blocks.'],
+  ['sim', 'valley-water/dist/', 'valley', 'mkx', 1, 'O vale da comporta', 'The gate valley', 'Abra a comporta do lago e veja a água descer o vale.', 'Open the gate of a lake and see the water run down the valley.'],
+  ['sim', 'paper-fluid/dist/', 'aquarium', 'mkx', 0, 'Aquário do rebocador', 'Tugboat tank', 'Um rebocador de brinquedo em um tanque com água em 3D.', 'A toy tugboat in a tank with simulated 3D water.'],
+  ['sim', 'jelly/dist/', 'jelly', 'mk', 0, 'Gelatinas', 'Jellies', 'Agarre, estique e arremesse gelatinas elásticas.', 'Grab, stretch and throw elastic jellies.'],
+  ['sim', 'paper-hair/dist/', 'hair', 'mkx', 1, 'Salão de cabelo', 'Hair salon', 'Cabelo fio a fio que reage ao vento e ao movimento.', 'Strand hair that reacts to wind and motion.'],
+  ['sim', 'paper-add/dist/', 'trained-character', 'mkx', 1, 'Boneco treinado', 'Trained character', 'Um boneco de teste que se equilibra com uma política treinada.', 'A test dummy that keeps its balance with a learned policy.'],
+  ['mod', 'heart/dist/', 'heart', 'mk', 0, 'Coração', 'Heart', 'Um coração anatômico que bate entre as células do sangue.', 'An anatomical heart that beats among blood cells.'],
+  ['mod', 'cat/dist/', 'cat', 'mk', 0, 'Gatinho', 'Kitten', 'Um filhote que olha, brinca e ronrona com o seu carinho.', 'A kitten that watches you, plays and purrs.'],
+  ['mod', 'sword-realistic/dist/', 'sword-realistic', 'mk', 0, 'Espada medieval', 'Medieval sword', 'Uma espada europeia de cerca de 1300, em aço usado e couro.', 'A European sword of about 1300, in worn steel and leather.'],
+  ['mod', 'sword-cartoon/dist/', 'sword-cartoon', 'mk', 0, 'Espada encantada', 'Enchanted sword', 'Uma espada de desenho animado, cravada em uma pedra.', 'A cartoon sword stuck in a stone.'],
+  ['mod', 'trainer/dist/', 'trainer', 'mk', 0, 'Personal trainer', 'Personal trainer', 'Quatro exercícios com halteres.', 'Four dumbbell exercises.'],
+  ['film', 'warrior-film/dist/warrior2.mp4', 'warrior-film', '', 0, 'A guerreira', 'The warrior', 'Um plano de 10 segundos sobre um penhasco.', 'A 10 second shot on a cliff.'],
+  ['film', 'docs/media/cloth.mp4', 'cloth', '', 0, 'Tecido', 'Cloth', 'Um tecido torcido entre duas argolas, simulado fora do navegador.', 'A cloth twisted between two rings, simulated offline.'],
+];
+
+const GROUPS = { g3: ['Jogos 3D', '3D games'], g2: ['Jogos 2D', '2D games'], sim: ['Simulações e personagem', 'Simulations and character'], mod: ['Modelos', 'Models'], film: ['Filmes', 'Films'] };
+const CONTROLS = { m: ['Mouse', 'Mouse'], k: ['Teclado', 'Keyboard'], x: ['Controle Xbox', 'Xbox controller'] };
+const WORDS = { heavy: ['Pesado', 'Heavy'], video: ['Vídeo', 'Video'], play: ['Tocar vídeo', 'Play video'], pause: ['Pausar vídeo', 'Pause video'] };
+const EN = {
+  skip: 'Skip to the demos',
+  lead: 'Games, simulations and a short film in the Blood programming language. The demos open directly in the browser, with WebAssembly and WebGL2.',
+  see: 'See the demos',
+  repo: 'Repository on GitHub',
+  phone: 'You are on a phone. The demos are made for a computer: open this page on a computer to play.',
+  tech: 'Made in the <a href="https://blood-lang.org">Blood</a> language, compiled to WebAssembly and drawn with WebGL2. The warrior film and the cloth video are rendered outside the browser.',
+  rights: '© 2026 Mateus Salvi. All rights reserved. This site is a portfolio: you may not reuse the code or the material.',
+  close: 'Close',
+  openingLabel: 'Short film: a warrior with a red cape on a cliff, with her hair in the wind',
+};
+const TITLE = ['Mateus Salvi: jogos, simulações e filme em Blood', 'Mateus Salvi: games, simulations and a film in Blood'];
+
+const $ = (selector) => document.querySelector(selector);
+const translated = [...document.querySelectorAll('[data-t]')].map((node) => [node, node.innerHTML]);
+const opening = $('#opening');
+const motion = $('#motion');
+const player = $('#player');
+const film = player.querySelector('video');
+let language = 0;
+
+function element(tag, attributes = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), attributes);
+  node.append(...children);
+  return node;
+}
+
+function card([, address, image, controls, heavy, ...text]) {
+  const name = text[language];
+  const video = address.endsWith('.mp4');
+  const tags = [...controls].map((c) => element('li', {}, CONTROLS[c][language]));
+  if (video) tags.push(element('li', {}, WORDS.video[language]));
+  if (heavy) tags.push(element('li', { className: 'heavy' }, WORDS.heavy[language]));
+  const link = element('a', { className: 'card', href: address },
+    element('img', { src: `docs/media/${image}.webp`, alt: '', width: 960, height: 540, loading: 'lazy', decoding: 'async' }),
+    element('div', { className: 'card-body' }, element('h3', {}, name), element('p', {}, text[2 + language]), element('ul', { className: 'tags' }, ...tags)));
+  if (video) {
+    link.addEventListener('click', (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      $('#player-title').textContent = name;
+      film.src = address;
+      player.showModal();
+      opening.pause();
+      film.play().catch(() => {});
+    });
+  }
+  return element('li', {}, link);
+}
+
+function motionLabel() {
+  motion.textContent = WORDS[opening.paused ? 'play' : 'pause'][language];
+}
+
+function show(code) {
+  language = code === 'en' ? 1 : 0;
+  document.documentElement.lang = language ? 'en' : 'pt-BR';
+  document.title = TITLE[language];
+  for (const [node, original] of translated) node.innerHTML = language ? EN[node.dataset.t] ?? original : original;
+  for (const node of document.querySelectorAll('[data-t-aria]')) {
+    node.dataset.pt ??= node.getAttribute('aria-label');
+    node.setAttribute('aria-label', language ? EN[node.dataset.tAria] : node.dataset.pt);
+  }
+  for (const button of document.querySelectorAll('.lang')) button.setAttribute('aria-pressed', String((button.dataset.lang === 'en') === !!language));
+  $('#groups').replaceChildren(...Object.entries(GROUPS).map(([key, title]) => element('section', { className: 'group' },
+    element('h2', {}, title[language]),
+    element('ul', { className: key === 'film' ? 'grid films' : 'grid' }, ...DEMOS.filter((demo) => demo[0] === key).map(card)))));
+  motionLabel();
+}
+
+for (const button of document.querySelectorAll('.lang')) {
+  button.addEventListener('click', () => {
+    localStorage.setItem('language', button.dataset.lang);
+    show(button.dataset.lang);
+  });
+}
+show(new URLSearchParams(location.search).get('lang') ?? localStorage.getItem('language') ?? 'pt');
+
+// With reduced motion, the poster stays and the video loads only on request.
+function startOpening() {
+  if (!opening.src) opening.src = 'warrior-film/dist/warrior2.mp4';
+  opening.muted = true;
+  opening.play().catch(() => {});
+}
+opening.addEventListener('play', motionLabel);
+opening.addEventListener('pause', motionLabel);
+motion.addEventListener('click', () => (opening.paused ? startOpening() : opening.pause()));
+motion.hidden = false;
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+if (!reduced.matches) startOpening();
+reduced.addEventListener('change', () => (reduced.matches ? opening.pause() : startOpening()));
+player.addEventListener('close', () => {
+  film.pause();
+  film.removeAttribute('src');
+  film.load();
+  if (!reduced.matches) startOpening();
+});
+</script>
+</body>
+</html>
