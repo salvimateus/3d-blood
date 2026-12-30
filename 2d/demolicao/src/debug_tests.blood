@@ -1,0 +1,47 @@
+namespace solid
+
+fn one(floors: u32, alpha: f32, gamma: f32, beta: f32, k_max: f32, iterations: u32) {
+    let w = World.new()
+    w.gravity = 11.0
+    w.ground = 0.0
+    w.alpha = alpha
+    w.gamma = gamma
+    w.beta = beta
+    w.k_max = k_max
+    w.max_speed = 60.0
+    let ground = box_body(60.0, -4.0, 220.0, 4.0, MAT_GROUND)
+    ground.freeze()
+    let _ = w.add(move ground)
+    let rng = Rng { state: 88172645463325252 }
+    w.building(mut rng, 14.0, floors, 4, 3.6, 0)
+    w.settle(90)
+    w.iterations = iterations
+    w.wake(1)
+    w.bodies[1].v = v2(14.0, 0.0)
+    let fastest: f32 = 0.0
+    let risen: f32 = 0.0
+    let home: Vec<f32> = []
+    for i in 0..w.bodies.len() { home.push(w.bodies[i].p.y) }
+    let early: f32 = 0.0
+    for s in 0..300u32 {
+        w.step()
+        w.events.clear()
+        for i in 1..w.bodies.len() {
+            let b = w.bodies[i]
+            fastest = std.f32.max(fastest, b.v.length())
+            risen = std.f32.max(risen, b.p.y - home[i])
+        }
+        if s == 60 { early = fastest }
+    }
+    let _ = dbg("floors=$floors a=$alpha g=$gamma b=$beta k=$k_max it=$iterations early=$early fastest=$fastest risen=$risen")
+}
+
+test "debug variants" {
+    one(6, 0.95, 0.99, 100000.0, 2000000.0, 8)
+    one(12, 0.95, 0.99, 100000.0, 2000000.0, 8)
+    one(12, 0.95, 0.99, 100000.0, 2000000.0, 20)
+    one(12, 0.99, 0.999, 100000.0, 2000000.0, 8)
+    one(12, 0.95, 0.99, 10000.0, 2000000.0, 8)
+    one(12, 0.95, 0.99, 100000.0, 20000.0, 8)
+    one(12, 0.0, 0.99, 100000.0, 2000000.0, 8)
+}

@@ -1,0 +1,177 @@
+/// The functions that JavaScript calls. Each game package adds game_new, game_step and game_hud.
+namespace fx
+
+pub const INPUTS: u64 = 32
+pub const HUD: u64 = 48
+pub const BODY_FLOATS: u64 = 8
+pub const PART_FLOATS: u64 = 8
+
+/// One fixed step of every solver that the game turned on.
+pub fn World.step(mut w: World, input: [f32]) {
+    w.events.clear()
+    w.body_gravity(w.dt)
+    game_step(mut w, input)
+    w.step_water(w.dt)
+    w.step_grains(w.dt, 4)
+    w.step_goo(w.dt, 3)
+    w.time += w.dt
+    w.steps += 1
+}
+
+@export("fx_new")
+pub fn fx_new(level: u32) -> u64 {
+    std.hot.box_new<World>(game_new(level))
+}
+
+@export("fx_drop")
+pub fn fx_drop(handle: u64) {
+    let w = std.hot.box_take<World>(handle)
+    w.steps = 0
+}
+
+/// Grid width, height, capacities and the size of the domain in millimetres.
+@export("fx_sizes")
+pub fn fx_sizes(handle: u64, mut out: [u32]) {
+    if out.len() < 12 { return }
+    let w = std.hot.box_take<World>(handle)
+    out[0] = w.grid.w.to_u32()
+    out[1] = (w.grid.ny + 3).to_u32()
+    out[2] = w.water.capacity.to_u32()
+    out[3] = w.grains.capacity.to_u32()
+    out[4] = w.goo.capacity.to_u32()
+    out[5] = (w.grid.width * 1000.0).to_u32()
+    out[6] = (w.grid.height * 1000.0).to_u32()
+    out[7] = (w.grid.h * 100000.0).to_u32()
+    std.hot.box_put<World>(handle, move w)
+}
+
+/// `counts` receives water, grains, goo, bodies, parts, events and the terrain version.
+@export("fx_step")
+pub fn fx_step(handle: u64, input: [f32], run: u32, mut hud: [f32], mut events: [f32], mut counts: [u32]) {
+    if input.len() < INPUTS || hud.len() < HUD || counts.len() < 8 || events.len() < 72 { return }
+    let w = std.hot.box_take<World>(handle)
+    if run != 0 { w.step(input) }
+    counts[0] = w.water.n.to_u32()
+    counts[1] = w.grains.n.to_u32()
+    counts[2] = w.goo.n.to_u32()
+    counts[3] = w.bodies.len().to_u32()
+    counts[4] = w.parts.len().to_u32()
+    counts[5] = w.events.len().to_u32()
+    counts[6] = w.terrain_version
+    for i in 0..w.events.len() {
+        events[i * 3] = w.events[i].kind.to_f32()
+        events[i * 3 + 1] = w.events[i].strength
+        events[i * 3 + 2] = w.events[i].x
+    }
+    hud[0] = w.water.n.to_f32()
+    hud[1] = w.grains.n.to_f32()
+    hud[2] = w.goo.n.to_f32()
+    hud[3] = w.water.kinetic
+    hud[4] = w.water.splash
+    hud[5] = w.water.divergence
+    hud[6] = w.time
+    hud[7] = w.goo.centre_x
+    hud[8] = w.goo.centre_y
+    hud[9] = w.goo.touching
+    game_hud(w, mut hud)
+    std.hot.box_put<World>(handle, move w)
+}
+
+@overflow(wrap)
+fn pack_water(w: World, mut out: [u32]) {
+    let sx = 65535.0 / w.grid.width
+    let sy = 65535.0 / w.grid.height
+    let g = w.grid
+    for p in 0..std.num.min(w.water.n, out.len() / 2) {
+        let x = w.water.px[p]
+        let y = w.water.py[p]
+        let c = (x * g.inv + 1.0).to_u64() + g.w * (y * g.inv + 1.0).to_u64()
+        let vx = clampf(w.water.vx[p] * 8.0 + 128.0, 0.0, 255.0).to_u32()
+        let vy = clampf(w.water.vy[p] * 8.0 + 128.0, 0.0, 255.0).to_u32()
+        let foam = clampf(w.water.foam[p] * 255.0, 0.0, 255.0).to_u32()
+        let dense = clampf((w.water.mc[c] + w.water.wall[c]) * 40.0, 0.0, 255.0).to_u32()
+        out[p * 2] = (x * sx).to_u32() | ((y * sy).to_u32() << 16)
+        out[p * 2 + 1] = vx | (vy << 8) | (foam << 16) | (dense << 24)
+    }
+}
+
+/// Everything that the page draws. Empty buffers are skipped.
+@export("fx_read")
+pub fn fx_read(handle: u64, mut water: [u32], mut grains: [f32], mut goo: [f32], mut bodies: [f32], mut parts: [f32]) {
+    let w = std.hot.box_take<World>(handle)
+    pack_water(w, mut water)
+    for i in 0..std.num.min(w.grains.n, grains.len() / 4) {
+        grains[i * 4] = w.grains.x[i]
+        grains[i * 4 + 1] = w.grains.y[i]
+        grains[i * 4 + 2] = w.grains.r[i]
+        grains[i * 4 + 3] = w.grains.kind[i].to_f32()
+    }
+    for i in 0..std.num.min(w.goo.n, goo.len() / 4) {
+        goo[i * 4] = w.goo.x[i]
+        goo[i * 4 + 1] = w.goo.y[i]
+        goo[i * 4 + 2] = w.goo.vx[i]
+        goo[i * 4 + 3] = w.goo.vy[i]
+    }
+    for b in 0..std.num.min(w.bodies.len(), bodies.len() / BODY_FLOATS) {
+        let body = w.bodies[b]
+        let o = b * BODY_FLOATS
+        bodies[o] = body.kind.to_f32()
+        bodies[o + 1] = body.x
+        bodies[o + 2] = body.y
+        bodies[o + 3] = body.a
+        bodies[o + 4] = body.mode.to_f32()
+        bodies[o + 5] = body.tag
+        bodies[o + 6] = body.vx
+        bodies[o + 7] = body.vy
+    }
+    for p in 0..std.num.min(w.parts.len(), parts.len() / PART_FLOATS) {
+        let part = w.parts[p]
+        let o = p * PART_FLOATS
+        let gone = w.bodies[part.body].mode == GONE
+        parts[o] = part.ax
+        parts[o + 1] = part.ay
+        parts[o + 2] = part.bx
+        parts[o + 3] = part.by
+        parts[o + 4] = if gone { 0.0 } else { part.r }
+        parts[o + 5] = part.material.to_f32()
+        parts[o + 6] = w.bodies[part.body].kind.to_f32()
+        parts[o + 7] = part.body.to_f32()
+    }
+    std.hot.box_put<World>(handle, move w)
+}
+
+/// The terrain distance and material at every node.
+@export("fx_terrain")
+pub fn fx_terrain(handle: u64, mut sdf: [f32], mut material: [u32]) {
+    let w = std.hot.box_take<World>(handle)
+    for c in 0..std.num.min(w.grid.cells, sdf.len()) {
+        sdf[c] = w.sdf[c]
+        material[c] = w.material[c]
+    }
+    std.hot.box_put<World>(handle, move w)
+}
+
+/// Anchor: the compiler only keeps in the .wasm what the root can reach.
+@export("fx_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let sizes: [u32; 16] = [0; 16]
+        let counts: [u32; 8] = [0; 8]
+        let input: [f32; 32] = [0.0; 32]
+        let hud: [f32; 48] = [0.0; 48]
+        let events: [f32; 72] = [0.0; 72]
+        let water: [u32; 8] = [0; 8]
+        let grains: [f32; 8] = [0.0; 8]
+        let goo: [f32; 8] = [0.0; 8]
+        let bodies: [f32; 16] = [0.0; 16]
+        let parts: [f32; 16] = [0.0; 16]
+        let h = fx_new(0)
+        fx_sizes(h, mut sizes)
+        fx_step(h, input, 1, mut hud, mut events, mut counts)
+        fx_read(h, mut water, mut grains, mut goo, mut bodies, mut parts)
+        fx_terrain(h, mut grains, mut water)
+        fx_drop(h)
+        return sizes[0] + counts[0]
+    }
+    0
+}

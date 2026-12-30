@@ -1,0 +1,391 @@
+/// Goo as a viscoelastic particle fluid with plastic springs (Clavet et al. 2005), which sticks
+/// to what it touches and crawls where the game steers it.
+namespace fx
+
+const LINKS: u64 = 10
+
+pub struct Goo {
+    capacity: u64
+    n: u64 = 0
+    x: Vec<f32>
+    y: Vec<f32>
+    ox: Vec<f32>
+    oy: Vec<f32>
+    vx: Vec<f32>
+    vy: Vec<f32>
+    /// Surface that each particle holds: normal and strength, zero in free air.
+    nx: Vec<f32>
+    ny: Vec<f32>
+    held: Vec<f32>
+    spring: Vec<u32>
+    length: Vec<f32>
+    cw: u64 = 1
+    ch: u64 = 1
+    start: Vec<u32>
+    order: Vec<u32>
+    key: Vec<u32>
+    /// Interaction radius and rest density.
+    h: f32 = 0.14
+    rest: f32 = 4.0
+    stiffness: f32 = 0.012
+    near: f32 = 0.022
+    /// Strength of the hold on surfaces.
+    grip: f32 = 1.0
+    crawl_x: f32 = 0.0
+    crawl_y: f32 = 0.0
+    centre_x: f32 = 0.0
+    centre_y: f32 = 0.0
+    touching: f32 = 0.0
+}
+
+const EMPTY: u32 = 4294967295
+
+pub fn Goo.new(capacity: u64) -> Goo {
+    Goo {
+        capacity,
+        x: zeros(capacity), y: zeros(capacity), ox: zeros(capacity), oy: zeros(capacity),
+        vx: zeros(capacity), vy: zeros(capacity), nx: zeros(capacity), ny: zeros(capacity), held: zeros(capacity),
+        spring: Vec.filled(capacity * LINKS, EMPTY), length: zeros(capacity * LINKS),
+        start: [], order: flags(capacity), key: flags(capacity),
+    }
+}
+
+/// A disc of goo with a hexagonal lattice.
+pub fn World.goo_blob(mut w: World, cx: f32, cy: f32, count: u64, spacing: f32) {
+    w.goo.h = spacing * 2.6
+    w.goo.cw = (w.grid.width / w.goo.h).to_u64() + 2
+    w.goo.ch = (w.grid.height / w.goo.h).to_u64() + 2
+    w.goo.start = flags(w.goo.cw * w.goo.ch + 1)
+    let radius = std.f32.sqrt(count.to_f32() * spacing * spacing * 0.866 / 3.14159)
+    let y = 0.0 - radius
+    let row = 0u32
+    while y <= radius + spacing && w.goo.n < count {
+        let x = 0.0 - radius - (if row % 2 == 0 { 0.0 } else { spacing * 0.5 })
+        while x <= radius && w.goo.n < count {
+            if x * x + y * y <= (radius + spacing) * (radius + spacing) && w.goo.n < w.goo.capacity {
+                let n = w.goo.n
+                w.goo.x[n] = cx + x
+                w.goo.y[n] = cy + y
+                w.goo.n += 1
+            }
+            x += spacing
+        }
+        y += spacing * 0.866
+        row += 1
+    }
+    // The rest density of a full neighborhood of this lattice.
+    let rest = 0.0f32
+    for ring in 1u32..3 {
+        let q = 1.0 - ring.to_f32() * spacing / w.goo.h
+        rest += 6.0 * ring.to_f32() * q * q
+    }
+    w.goo.rest = rest * 0.85
+}
+
+pub fn World.remove_goo(mut w: World, i: u64) {
+    let last = w.goo.n - 1
+    w.goo.x[i] = w.goo.x[last]
+    w.goo.y[i] = w.goo.y[last]
+    w.goo.vx[i] = w.goo.vx[last]
+    w.goo.vy[i] = w.goo.vy[last]
+    for k in 0..LINKS { w.goo.spring[i * LINKS + k] = EMPTY }
+    for p in 0..w.goo.n {
+        for k in 0..LINKS {
+            let s = p * LINKS + k
+            if w.goo.spring[s] == i.to_u32() { w.goo.spring[s] = EMPTY }
+        }
+    }
+    for k in 0..LINKS {
+        let from = last * LINKS + k
+        let to = i * LINKS + k
+        w.goo.spring[to] = if i != last && w.goo.spring[from] != i.to_u32() { w.goo.spring[from] } else { EMPTY }
+        w.goo.length[to] = w.goo.length[from]
+        w.goo.spring[from] = EMPTY
+    }
+    for p in 0..w.goo.n {
+        for k in 0..LINKS {
+            let s = p * LINKS + k
+            if w.goo.spring[s] == last.to_u32() { w.goo.spring[s] = i.to_u32() }
+        }
+    }
+    w.goo.n = last
+}
+
+@overflow(wrap)
+fn index_goo(mut g: Goo) {
+    for c in 0..g.start.len() { g.start[c] = 0 }
+    let inv = 1.0 / g.h
+    for i in 0..g.n {
+        let c = (clampf(g.x[i] * inv, 0.0, (g.cw - 2).to_f32()).to_u64() + 1) + g.cw * clampf(g.y[i] * inv, 0.0, (g.ch - 2).to_f32()).to_u64()
+        g.key[i] = c.to_u32()
+        g.start[c] += 1
+    }
+    let total = 0u32
+    for c in 0..g.start.len() {
+        total += g.start[c]
+        g.start[c] = total
+    }
+    for i in 0..g.n {
+        let c = g.key[i].to_u64()
+        g.start[c] -= 1
+        g.order[g.start[c].to_u64()] = i.to_u32()
+    }
+}
+
+/// Springs stretch, flow and break; a long one lets the body split.
+@overflow(wrap)
+fn springs(mut g: Goo, step: f32) {
+    let h = g.h
+    for i in 0..g.n {
+        for k in 0..LINKS {
+            let s = i * LINKS + k
+            let other = g.spring[s]
+            if other == EMPTY { continue }
+            let j = other.to_u64()
+            if j >= g.n {
+                g.spring[s] = EMPTY
+                continue
+            }
+            let dx = g.x[j] - g.x[i]
+            let dy = g.y[j] - g.y[i]
+            let d = length(dx, dy)
+            let rest = g.length[s]
+            let give = 0.1 * rest
+            if d > rest + give { rest += step * 2.2 * (d - rest - give) }
+            else if d < rest - give { rest -= step * 4.0 * (rest - give - d) }
+            if d > h * 1.6 || rest > h * 0.95 {
+                g.spring[s] = EMPTY
+                continue
+            }
+            g.length[s] = rest
+            if d > 0.000001 {
+                let move_by = 0.055 * (1.0 - rest / h) * (rest - d) * 0.5
+                let mx = dx / d * move_by
+                let my = dy / d * move_by
+                g.x[i] -= mx
+                g.y[i] -= my
+                g.x[j] += mx
+                g.y[j] += my
+            }
+        }
+    }
+}
+
+fn link(mut g: Goo, i: u64, j: u64, d: f32) {
+    let free = EMPTY
+    let slot = 0u64
+    let found = false
+    for k in 0..LINKS {
+        let s = i * LINKS + k
+        if g.spring[s] == j.to_u32() { return }
+        if g.spring[s] == free && !found {
+            slot = s
+            found = true
+        }
+    }
+    if found {
+        g.spring[slot] = j.to_u32()
+        g.length[slot] = d
+    }
+}
+
+/// Double density relaxation: pressure keeps the volume, near pressure gives surface tension.
+@overflow(wrap)
+fn relax(mut g: Goo, mut list: Vec<u32>, mut share: Vec<f32>) {
+    let h = g.h
+    let h2 = h * h
+    let w = g.cw
+    for i in 0..g.n {
+        list.clear()
+        share.clear()
+        let density = 0.0f32
+        let near = 0.0f32
+        let c = g.key[i].to_u64()
+        let row = c / w
+        let from_row = if row > 0 { row - 1 } else { 0 }
+        let to_row = if row + 1 < g.ch { row + 1 } else { row }
+        for r in from_row..to_row + 1 {
+            let base = c - row * w + r * w
+            let from = g.start[base - 1].to_u64()
+            let to = g.start[base + 2].to_u64()
+            for k in from..to {
+                let j = g.order[k].to_u64()
+                if j == i { continue }
+                let dx = g.x[j] - g.x[i]
+                let dy = g.y[j] - g.y[i]
+                let d2 = dx * dx + dy * dy
+                if d2 >= h2 || list.len() >= 24 { continue }
+                let d = std.f32.sqrt(d2)
+                let q = 1.0 - d / h
+                density += q * q
+                near += q * q * q
+                list.push(j.to_u32())
+                share.push(q)
+                if j > i && d < h * 0.62 { link(mut g, i, j, d) }
+            }
+        }
+        let pressure = g.stiffness * (density - g.rest)
+        let close = g.near * near
+        let mx = 0.0f32
+        let my = 0.0f32
+        for n in 0..list.len() {
+            let j = list[n].to_u64()
+            let q = share[n]
+            let dx = g.x[j] - g.x[i]
+            let dy = g.y[j] - g.y[i]
+            let d = length(dx, dy)
+            if d <= 0.000001 { continue }
+            let amount = clampf(h * (pressure * q + close * q * q) * 0.08, -0.004, 0.012)
+            let sx = dx / d * amount
+            let sy = dy / d * amount
+            g.x[j] += sx
+            g.y[j] += sy
+            mx -= sx
+            my -= sy
+        }
+        g.x[i] += mx
+        g.y[i] += my
+    }
+}
+
+fn World.goo_solids(mut w: World, step: f32) {
+    let skin = w.goo.h * 0.28
+    let reach = w.goo.h * 1.1
+    let touching = 0.0f32
+    for i in 0..w.goo.n {
+        let x = w.goo.x[i]
+        let y = w.goo.y[i]
+        let probe = w.probe(x, y)
+        let d = probe.d
+        let nx = probe.nx
+        let ny = probe.ny
+        let hit = 1000000u64
+        for b in 0..w.bodies.len() {
+            let body = w.bodies[b]
+            if body.mode == GONE || body.tag > 0.5 { continue }
+            let dx = x - body.x
+            let dy = y - body.y
+            let far = body.radius + reach
+            if dx * dx + dy * dy > far * far { continue }
+            let other = w.body_distance(b, x, y)
+            if other < d {
+                let e = 0.02
+                let gx = w.body_distance(b, x + e, y) - w.body_distance(b, x - e, y)
+                let gy = w.body_distance(b, x, y + e) - w.body_distance(b, x, y - e)
+                let l = length(gx, gy)
+                if l > 0.00001 {
+                    d = other
+                    nx = gx / l
+                    ny = gy / l
+                    hit = b
+                }
+            }
+        }
+        w.goo.held[i] *= 0.9
+        if d >= reach { continue }
+        if d < reach * 0.85 {
+            w.goo.nx[i] = nx
+            w.goo.ny[i] = ny
+            w.goo.held[i] = 1.0
+            touching += 1.0
+        }
+        let mx = 0.0f32
+        let my = 0.0f32
+        if d < skin {
+            mx = nx * (skin - d)
+            my = ny * (skin - d)
+            // Slimy drag along the surface.
+            let tx = x - w.goo.ox[i]
+            let ty = y - w.goo.oy[i]
+            let tn = tx * nx + ty * ny
+            let drag = 0.22 * w.goo.grip
+            mx -= (tx - tn * nx) * drag
+            my -= (ty - tn * ny) * drag
+        } else {
+            let pull = (d - skin) * (1.0 - d / reach) * 0.035 * w.goo.grip
+            mx = 0.0 - nx * pull
+            my = 0.0 - ny * pull
+        }
+        w.goo.x[i] += mx
+        w.goo.y[i] += my
+        if hit < w.bodies.len() {
+            let mass = 0.9
+            w.push_body(hit, x, y, 0.0 - mx * mass / step * 0.25, 0.0 - my * mass / step * 0.25)
+        }
+    }
+    w.goo.touching = if w.goo.n > 0 { touching / w.goo.n.to_f32() } else { 0.0 }
+}
+
+/// Loose things (tag above one half) sink in, travel with the goo around them and float inside.
+fn World.engulf(mut w: World, dt: f32) {
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.mode != DYNAMIC || body.tag < 0.5 { continue }
+        let reach = body.radius + w.goo.h
+        let n = 0.0f32
+        let sx = 0.0f32
+        let sy = 0.0f32
+        let svx = 0.0f32
+        let svy = 0.0f32
+        for i in 0..w.goo.n {
+            let dx = w.goo.x[i] - body.x
+            let dy = w.goo.y[i] - body.y
+            if dx * dx + dy * dy > reach * reach { continue }
+            n += 1.0
+            sx += dx
+            sy += dy
+            svx += w.goo.vx[i]
+            svy += w.goo.vy[i]
+        }
+        if n < 4.0 { continue }
+        let hold = std.f32.min(n / 40.0, 1.0)
+        let k = std.f32.min(dt * 9.0 * hold, 1.0)
+        w.bodies[b].vx += (svx / n - body.vx) * k + sx / n * dt * 45.0 * hold
+        w.bodies[b].vy += (svy / n - body.vy) * k + sy / n * dt * 45.0 * hold + GRAVITY * dt * hold
+        w.bodies[b].w *= 1.0 - k * 0.3
+        w.bodies[b].wet = hold
+    }
+}
+
+pub fn World.step_goo(mut w: World, dt: f32, substeps: u32) {
+    if w.goo.n == 0 { return }
+    let step = dt / substeps.to_f32()
+    let list: Vec<u32> = Vec.with_capacity<u32>(32u64)
+    let share: Vec<f32> = Vec.with_capacity<f32>(32u64)
+    for s in 0..substeps {
+        let cx = 0.0f32
+        let cy = 0.0f32
+        for i in 0..w.goo.n {
+            cx += w.goo.x[i]
+            cy += w.goo.y[i]
+        }
+        w.goo.centre_x = cx / w.goo.n.to_f32()
+        w.goo.centre_y = cy / w.goo.n.to_f32()
+        for i in 0..w.goo.n {
+            let held = w.goo.held[i] * w.goo.grip
+            let ax = w.goo.crawl_x * (if held > 0.3 { 17.0 } else { 3.0 })
+            let ay = w.goo.crawl_y * (if held > 0.3 { 19.0 } else { 2.5 })
+            // What holds a surface hangs on it instead of falling.
+            let fall = GRAVITY * (1.0 - std.f32.min(held, 1.0) * 0.82)
+            w.goo.vx[i] = (w.goo.vx[i] + ax * step) * 0.998
+            w.goo.vy[i] = (w.goo.vy[i] + (ay - fall) * step) * 0.998
+            w.goo.ox[i] = w.goo.x[i]
+            w.goo.oy[i] = w.goo.y[i]
+            w.goo.x[i] += w.goo.vx[i] * step
+            w.goo.y[i] += w.goo.vy[i] * step
+        }
+        index_goo(mut w.goo)
+        springs(mut w.goo, step)
+        relax(mut w.goo, mut list, mut share)
+        w.goo_solids(step)
+        for i in 0..w.goo.n {
+            let vx = (w.goo.x[i] - w.goo.ox[i]) / step
+            let vy = (w.goo.y[i] - w.goo.oy[i]) / step
+            let speed = length(vx, vy)
+            let cap = if speed > 7.0 { 7.0 / speed } else { 1.0 }
+            w.goo.vx[i] = vx * cap
+            w.goo.vy[i] = vy * cap
+        }
+        w.engulf(step)
+    }
+}

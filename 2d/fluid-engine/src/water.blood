@@ -1,0 +1,762 @@
+/// FLIP water on a staggered grid, after our 3D solver: variational walls and bodies, and a
+/// second solve that turns density errors into a particle shift (Kugelstadt et al. 2019),
+/// so that the water keeps its volume.
+namespace fx
+
+pub const BLEND: f32 = 0.96
+
+pub struct Water {
+    capacity: u64
+    n: u64 = 0
+    px: Vec<f32>
+    py: Vec<f32>
+    vx: Vec<f32>
+    vy: Vec<f32>
+    foam: Vec<f32>
+    swap: Vec<f32>
+    key: Vec<u32>
+    count: Vec<u32>
+
+    u: Vec<f32>
+    v: Vec<f32>
+    u0: Vec<f32>
+    v0: Vec<f32>
+    mu: Vec<f32>
+    mv: Vec<f32>
+    mc: Vec<f32>
+    /// Open share of each face, of the terrain alone and with the bodies.
+    su: Vec<f32>
+    sv: Vec<f32>
+    au: Vec<f32>
+    av: Vec<f32>
+    /// Body number plus one that covers a face, and that lies over a cell.
+    owner_u: Vec<u32>
+    owner_v: Vec<u32>
+    near: Vec<u32>
+    /// Cells that a body changed in the last step, and the front of the extrapolation.
+    touched: Vec<u32>
+    front: Vec<u32>
+    /// Density that the walls add to each cell centre, in particles.
+    wall: Vec<f32>
+    valid_u: Vec<u32>
+    valid_v: Vec<u32>
+    liquid: Vec<u32>
+    q: Vec<f32>
+    drift: Vec<f32>
+    solver: Solver
+    seen: u32 = 0
+    kinetic: f32 = 0.0
+    splash: f32 = 0.0
+    divergence: f32 = 0.0
+}
+
+fn zeros(n: u64) -> Vec<f32> { Vec.filled(n, 0.0f32) }
+fn flags(n: u64) -> Vec<u32> { Vec.filled(n, 0u32) }
+
+pub fn Water.new(grid: Grid, capacity: u64) -> Water {
+    let n = if capacity == 0 { 1u64 } else { grid.cells }
+    Water {
+        capacity,
+        px: zeros(capacity), py: zeros(capacity), vx: zeros(capacity), vy: zeros(capacity),
+        foam: zeros(capacity), swap: zeros(capacity), key: flags(capacity), count: flags(n + 1),
+        u: zeros(n), v: zeros(n), u0: zeros(n), v0: zeros(n), mu: zeros(n), mv: zeros(n), mc: zeros(n),
+        su: zeros(n), sv: zeros(n), au: zeros(n), av: zeros(n),
+        owner_u: flags(n), owner_v: flags(n), near: flags(n), wall: zeros(n), touched: [], front: [],
+        valid_u: flags(n), valid_v: flags(n), liquid: flags(n), q: zeros(n), drift: zeros(n),
+        solver: Solver.new(grid),
+    }
+}
+
+pub fn World.add_water(mut w: World, x: f32, y: f32, vx: f32, vy: f32) {
+    if w.water.n >= w.water.capacity { return }
+    let n = w.water.n
+    w.water.px[n] = x
+    w.water.py[n] = y
+    w.water.vx[n] = vx
+    w.water.vy[n] = vy
+    w.water.foam[n] = 0.0
+    w.water.n += 1
+}
+
+/// Fills a rectangle with water at rest, four particles in each cell, outside the terrain and bodies.
+pub fn World.fill(mut w: World, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let step = w.grid.h * 0.5
+    let y = y0 + step * 0.5
+    while y < y1 {
+        let x = x0 + step * 0.5
+        while x < x1 {
+            let jx = (w.rand() - 0.5) * step * 0.5
+            let jy = (w.rand() - 0.5) * step * 0.5
+            if w.distance(x, y) > step * 0.5 && !w.inside_body(x, y, step * 0.5) { w.add_water(x + jx, y + jy, 0.0, 0.0) }
+            x += step
+        }
+        y += step
+    }
+}
+
+pub fn World.inside_body(w: World, x: f32, y: f32, margin: f32) -> bool {
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.mode == GONE { continue }
+        let dx = x - body.x
+        let dy = y - body.y
+        let far = body.radius + margin
+        if dx * dx + dy * dy <= far * far && w.body_distance(b, x, y) < margin { return true }
+    }
+    false
+}
+
+/// Open share of a face from the distances at its two ends.
+fn open_share(a: f32, b: f32) -> f32 {
+    if a >= 0.0 && b >= 0.0 { return 1.0 }
+    if a < 0.0 && b < 0.0 { return 0.0 }
+    let high = std.f32.max(a, b)
+    let low = std.f32.min(a, b)
+    let share = high / (high - low)
+    if share < 0.05 { 0.0 } else { share }
+}
+
+/// Face shares and wall density of the terrain, after each change of it.
+fn World.static_faces(mut w: World) {
+    let g = w.grid
+    let volume: Vec<f32> = zeros(g.cells)
+    for j in 0..g.ny + 2 {
+        for i in 0..g.w {
+            let c = i + g.w * j
+            let border = i == 0 || i > g.nx || j == 0 || j > g.ny
+            w.water.su[c] = if i < 2 || i > g.nx || j == 0 || j > g.ny { 0.0 } else { open_share(w.sdf[c], w.sdf[c + g.w]) }
+            w.water.sv[c] = if j < 2 || j > g.ny || i == 0 || i > g.nx { 0.0 } else { open_share(w.sdf[c], w.sdf[c + 1]) }
+            if border { continue }
+            let centre = (w.sdf[c] + w.sdf[c + 1] + w.sdf[c + g.w] + w.sdf[c + g.w + 1]) * 0.25
+            volume[c] = clampf(centre * g.inv + 0.5, 0.0, 1.0)
+        }
+    }
+    for j in 1..g.ny + 1 {
+        for i in 1..g.nx + 1 {
+            let c = i + g.w * j
+            let sum = 0.0f32
+            for dj in 0u64..3 {
+                for di in 0u64..3 {
+                    let k = c - g.w - 1 + di + g.w * dj
+                    let wx = if di == 1 { 0.75 } else { 0.125 }
+                    let wy = if dj == 1 { 0.75 } else { 0.125 }
+                    sum += wx * wy * (1.0 - volume[k])
+                }
+            }
+            w.water.wall[c] = sum * PPC
+        }
+    }
+    for c in 0..g.cells {
+        w.water.au[c] = w.water.su[c]
+        w.water.av[c] = w.water.sv[c]
+        w.water.owner_u[c] = 0
+        w.water.owner_v[c] = 0
+        w.water.near[c] = 0
+    }
+    w.water.touched.clear()
+    w.water.seen = w.terrain_version
+}
+
+/// Lays the bodies over the faces: they close them and own them.
+fn World.body_faces(mut w: World) {
+    let g = w.grid
+    for n in 0..w.water.touched.len() {
+        let c = w.water.touched[n].to_u64()
+        w.water.au[c] = w.water.su[c]
+        w.water.av[c] = w.water.sv[c]
+        w.water.owner_u[c] = 0
+        w.water.owner_v[c] = 0
+        w.water.near[c] = 0
+    }
+    w.water.touched.clear()
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.mode == GONE { continue }
+        let pad = body.radius + g.h * 2.0
+        let i0 = clampf((body.x - pad) * g.inv + 1.0, 1.0, g.nx.to_f32()).to_u64()
+        let i1 = clampf((body.x + pad) * g.inv + 1.0, 1.0, g.nx.to_f32()).to_u64()
+        let j0 = clampf((body.y - pad) * g.inv + 1.0, 1.0, g.ny.to_f32()).to_u64()
+        let j1 = clampf((body.y + pad) * g.inv + 1.0, 1.0, g.ny.to_f32()).to_u64()
+        for j in j0..j1 + 1 {
+            for i in i0..i1 + 1 {
+                let c = i + g.w * j
+                let x = (i.to_f32() - 1.0) * g.h
+                let y = (j.to_f32() - 1.0) * g.h
+                let centre = w.body_distance(b, x + g.h * 0.5, y + g.h * 0.5)
+                if centre > g.h * 1.5 { continue }
+                w.water.near[c] = (b + 1).to_u32()
+                w.water.touched.push(c.to_u32())
+                let corner = w.body_distance(b, x, y)
+                let left = open_share(corner, w.body_distance(b, x, y + g.h))
+                if left < w.water.au[c] {
+                    w.water.au[c] = left
+                    w.water.owner_u[c] = (b + 1).to_u32()
+                }
+                let low = open_share(corner, w.body_distance(b, x + g.h, y))
+                if low < w.water.av[c] {
+                    w.water.av[c] = low
+                    w.water.owner_v[c] = (b + 1).to_u32()
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn to_grid(mut s: Water, g: Grid) {
+    for c in 0..g.cells {
+        s.u[c] = 0.0
+        s.v[c] = 0.0
+        s.mu[c] = 0.0
+        s.mv[c] = 0.0
+        s.mc[c] = 0.0
+    }
+    let w = g.w
+    for p in 0..s.n {
+        let gx = s.px[p] * g.inv + 1.0
+        let gy = s.py[p] * g.inv + 1.0
+        let pu = s.vx[p]
+        let pv = s.vy[p]
+        let i = gx.to_u64()
+        let j = gy.to_u64()
+        let fx = gx - i.to_f32()
+        let fy = gy - j.to_f32()
+        let ih = (gx - 0.5).to_u64()
+        let jh = (gy - 0.5).to_u64()
+        let hx = gx - 0.5 - ih.to_f32()
+        let hy = gy - 0.5 - jh.to_f32()
+
+        let c = i + w * jh
+        let a = (1.0 - fx) * (1.0 - hy)
+        let b = fx * (1.0 - hy)
+        let d = (1.0 - fx) * hy
+        let e = fx * hy
+        s.u[c] += a * pu
+        s.u[c + 1] += b * pu
+        s.u[c + w] += d * pu
+        s.u[c + w + 1] += e * pu
+        s.mu[c] += a
+        s.mu[c + 1] += b
+        s.mu[c + w] += d
+        s.mu[c + w + 1] += e
+
+        let k = ih + w * j
+        let a2 = (1.0 - hx) * (1.0 - fy)
+        let b2 = hx * (1.0 - fy)
+        let d2 = (1.0 - hx) * fy
+        let e2 = hx * fy
+        s.v[k] += a2 * pv
+        s.v[k + 1] += b2 * pv
+        s.v[k + w] += d2 * pv
+        s.v[k + w + 1] += e2 * pv
+        s.mv[k] += a2
+        s.mv[k + 1] += b2
+        s.mv[k + w] += d2
+        s.mv[k + w + 1] += e2
+
+        let m = ih + w * jh
+        s.mc[m] += (1.0 - hx) * (1.0 - hy)
+        s.mc[m + 1] += hx * (1.0 - hy)
+        s.mc[m + w] += (1.0 - hx) * hy
+        s.mc[m + w + 1] += hx * hy
+    }
+    for c in 0..g.cells {
+        if s.mu[c] > 0.0 { s.u[c] /= s.mu[c] }
+        if s.mv[c] > 0.0 { s.v[c] /= s.mv[c] }
+        s.u0[c] = s.u[c]
+        s.v0[c] = s.v[c]
+    }
+}
+
+/// Liquid cells: enough water, some open face, and no sink.
+fn World.classify(mut w: World) {
+    let g = w.grid
+    for c in 0..g.cells { w.water.liquid[c] = 0 }
+    w.water.solver.cells.clear()
+    for j in 1..g.ny + 1 {
+        for i in 1..g.nx + 1 {
+            let c = i + g.w * j
+            if w.water.mc[c] < 0.45 { continue }
+            if w.water.au[c] + w.water.au[c + 1] + w.water.av[c] + w.water.av[c + g.w] <= 0.0 { continue }
+            w.water.liquid[c] = 1
+        }
+    }
+    for k in 0..w.sinks.len() {
+        let sink = w.sinks[k]
+        if !sink.on { continue }
+        for j in 1..g.ny + 1 {
+            for i in 1..g.nx + 1 {
+                let x = (i.to_f32() - 0.5) * g.h
+                let y = (j.to_f32() - 0.5) * g.h
+                if x > sink.x0 && x < sink.x1 && y > sink.y0 && y < sink.y1 { w.water.liquid[i + g.w * j] = 0 }
+            }
+        }
+    }
+    for j in 1..g.ny + 1 {
+        for i in 1..g.nx + 1 {
+            let c = i + g.w * j
+            if w.water.liquid[c] == 1 { w.water.solver.cells.push(c.to_u32()) } else { w.water.q[c] = 0.0 }
+        }
+    }
+}
+
+/// The matrix, the couplings of the bodies and the right side.
+fn World.assemble(mut w: World) {
+    let g = w.grid
+    let row = g.w
+    for c in 0..g.cells {
+        w.water.solver.diag[c] = 0.0
+        w.water.solver.base[c] = 0.0
+        w.water.solver.ax[c] = 0.0
+        w.water.solver.ay[c] = 0.0
+    }
+    for n in 0..w.water.solver.cells.len() {
+        let c = w.water.solver.cells[n].to_u64()
+        let left = w.water.au[c]
+        let right = w.water.au[c + 1]
+        let down = w.water.av[c]
+        let up = w.water.av[c + row]
+        let diag = left + right + down + up
+        w.water.solver.diag[c] = diag
+        w.water.solver.base[c] = diag
+        if w.water.liquid[c + 1] == 1 { w.water.solver.ax[c] = 0.0 - right }
+        if w.water.liquid[c + row] == 1 { w.water.solver.ay[c] = 0.0 - up }
+        w.water.solver.rhs[c] = left * w.water.u[c] - right * w.water.u[c + 1] + down * w.water.v[c] - up * w.water.v[c + row]
+    }
+    w.water.solver.couples.clear()
+    w.water.solver.starts.clear()
+    for b in 0..w.bodies.len() {
+        w.water.solver.starts.push(w.water.solver.couples.len())
+        let body = w.bodies[b]
+        if body.mode == GONE { continue }
+        let mine = (b + 1).to_u32()
+        let pad = body.radius + g.h * 2.0
+        let i0 = clampf((body.x - pad) * g.inv + 1.0, 1.0, g.nx.to_f32()).to_u64()
+        let i1 = clampf((body.x + pad) * g.inv + 1.0, 1.0, g.nx.to_f32()).to_u64()
+        let j0 = clampf((body.y - pad) * g.inv + 1.0, 1.0, g.ny.to_f32()).to_u64()
+        let j1 = clampf((body.y + pad) * g.inv + 1.0, 1.0, g.ny.to_f32()).to_u64()
+        for j in j0..j1 + 1 {
+            for i in i0..i1 + 1 {
+                let c = i + row * j
+                if w.water.liquid[c] != 1 { continue }
+                let x = (i.to_f32() - 1.0) * g.h
+                let y = (j.to_f32() - 1.0) * g.h
+                for face in 0u32..4 {
+                    let f = if face == 1 { c + 1 } else if face == 3 { c + row } else { c }
+                    let flat = face < 2
+                    let owner = if flat { w.water.owner_u[f] } else { w.water.owner_v[f] }
+                    if owner != mine { continue }
+                    let covered = if flat { w.water.su[f] - w.water.au[f] } else { w.water.sv[f] - w.water.av[f] }
+                    if covered <= 0.0 { continue }
+                    let sign = if face == 1 || face == 3 { 1.0 } else { -1.0 }
+                    let jx = if flat { sign * covered } else { 0.0 }
+                    let jy = if flat { 0.0 } else { sign * covered }
+                    let rx = x + (if face == 0 { 0.0 } else if face == 1 { g.h } else { g.h * 0.5 }) - body.x
+                    let ry = y + (if face == 2 { 0.0 } else if face == 3 { g.h } else { g.h * 0.5 }) - body.y
+                    let jw = rx * jy - ry * jx
+                    w.water.solver.couples.push(Couple { cell: c.to_u32(), body: b.to_u32(), jx, jy, jw })
+                    w.water.solver.rhs[c] -= jx * body.vx + jy * body.vy + jw * body.w
+                    w.water.solver.diag[c] += w.water.solver.scale * ((jx * jx + jy * jy) * body.im + jw * jw * body.ii)
+                }
+            }
+        }
+    }
+    w.water.solver.starts.push(w.water.solver.couples.len())
+}
+
+/// Applies the pressure to the bodies and to the faces.
+fn World.apply_pressure(mut w: World) {
+    let g = w.grid
+    for b in 0..w.bodies.len() {
+        let from = w.water.solver.starts[b]
+        let to = w.water.solver.starts[b + 1]
+        if from == to { continue }
+        let gx = 0.0f32
+        let gy = 0.0f32
+        let gw = 0.0f32
+        for e in from..to {
+            let k = w.water.solver.couples[e]
+            let value = w.water.q[k.cell.to_u64()]
+            gx += k.jx * value
+            gy += k.jy * value
+            gw += k.jw * value
+        }
+        let body = w.bodies[b]
+        w.bodies[b].vx += gx * w.water.solver.scale * body.im
+        w.bodies[b].vy += gy * w.water.solver.scale * body.im
+        w.bodies[b].w += gw * w.water.solver.scale * body.ii
+    }
+    for c in 0..g.cells {
+        w.water.valid_u[c] = 0
+        w.water.valid_v[c] = 0
+    }
+    for j in 1..g.ny + 1 {
+        for i in 1..g.nx + 2 {
+            let c = i + g.w * j
+            let low = w.water.liquid[c - 1] == 1
+            let high = w.water.liquid[c] == 1
+            if w.water.au[c] > 0.0 {
+                if low || high {
+                    w.water.u[c] -= w.water.q[c] - w.water.q[c - 1]
+                    w.water.valid_u[c] = 1
+                } else if w.water.mu[c] > 0.05 {
+                    w.water.valid_u[c] = 1
+                }
+            } else {
+                // A closed face takes the velocity of what closes it.
+                let owner = w.water.owner_u[c]
+                let value = 0.0f32
+                if owner > 0 {
+                    let body = w.bodies[owner.to_u64() - 1]
+                    value = body.vx - body.w * ((j.to_f32() - 0.5) * g.h - body.y)
+                }
+                w.water.u[c] = value
+                if low || high { w.water.valid_u[c] = 1 }
+            }
+        }
+    }
+    for j in 1..g.ny + 2 {
+        for i in 1..g.nx + 1 {
+            let c = i + g.w * j
+            let low = w.water.liquid[c - g.w] == 1
+            let high = w.water.liquid[c] == 1
+            if w.water.av[c] > 0.0 {
+                if low || high {
+                    w.water.v[c] -= w.water.q[c] - w.water.q[c - g.w]
+                    w.water.valid_v[c] = 1
+                } else if w.water.mv[c] > 0.05 {
+                    w.water.valid_v[c] = 1
+                }
+            } else {
+                let owner = w.water.owner_v[c]
+                let value = 0.0f32
+                if owner > 0 {
+                    let body = w.bodies[owner.to_u64() - 1]
+                    value = body.vy + body.w * ((i.to_f32() - 0.5) * g.h - body.x)
+                }
+                w.water.v[c] = value
+                if low || high { w.water.valid_v[c] = 1 }
+            }
+        }
+    }
+}
+
+/// Grows the valid velocities into the empty faces around them.
+@overflow(wrap)
+fn extrapolate(mut value: Vec<f32>, mut valid: Vec<u32>, mut front: Vec<u32>, g: Grid) {
+    front.clear()
+    for j in 1..g.ny + 1 {
+        for i in 1..g.nx + 1 {
+            let c = i + g.w * j
+            if valid[c] == 0 && (valid[c - 1] == 1 || valid[c + 1] == 1 || valid[c - g.w] == 1 || valid[c + g.w] == 1) { front.push(c.to_u32()) }
+        }
+    }
+    let from = 0u64
+    for layer in 1u32..4 {
+        let to = front.len()
+        for n in from..to {
+            let c = front[n].to_u64()
+            if valid[c] != 0 { continue }
+            let sum = 0.0f32
+            let count = 0.0f32
+            for k in [c - 1, c + 1, c - g.w, c + g.w] {
+                if valid[k] != 0 && valid[k] <= layer {
+                    sum += value[k]
+                    count += 1.0
+                }
+            }
+            if count > 0.0 {
+                value[c] = sum / count
+                valid[c] = layer + 1
+            }
+        }
+        if layer < 3 {
+            for n in from..to {
+                let c = front[n].to_u64()
+                if c < g.w * 2 || c + g.w * 2 >= g.w * (g.ny + 2) { continue }
+                for k in [c - 1, c + 1, c - g.w, c + g.w] {
+                    let i = k % g.w
+                    if valid[k] == 0 && i >= 1 && i <= g.nx && k >= g.w && k < g.w * (g.ny + 1) { front.push(k.to_u32()) }
+                }
+            }
+        }
+        from = to
+    }
+}
+
+/// Bilinear sample of a face field. `ox` and `oy` are the offsets of the faces in cells.
+@overflow(wrap)
+@inline fn sample(field: Vec<f32>, w: u64, gx: f32, gy: f32, ox: f32, oy: f32) -> f32 {
+    let x = gx - ox
+    let y = gy - oy
+    let i = x.to_u64()
+    let j = y.to_u64()
+    let fx = x - i.to_f32()
+    let fy = y - j.to_f32()
+    let c = i + w * j
+    (field[c] * (1.0 - fx) + field[c + 1] * fx) * (1.0 - fy) + (field[c + w] * (1.0 - fx) + field[c + w + 1] * fx) * fy
+}
+
+@overflow(wrap)
+fn to_particles(mut s: Water, g: Grid, dt: f32) {
+    let w = g.w
+    let kinetic = 0.0f32
+    let splash = 0.0f32
+    for p in 0..s.n {
+        let gx = s.px[p] * g.inv + 1.0
+        let gy = s.py[p] * g.inv + 1.0
+        let u = sample(s.u, w, gx, gy, 0.0, 0.5)
+        let v = sample(s.v, w, gx, gy, 0.5, 0.0)
+        let du = u - sample(s.u0, w, gx, gy, 0.0, 0.5)
+        let dv = v - sample(s.v0, w, gx, gy, 0.5, 0.0)
+        let vx = BLEND * (s.vx[p] + du) + (1.0 - BLEND) * u
+        let vy = BLEND * (s.vy[p] + dv) + (1.0 - BLEND) * v
+        s.vx[p] = clampf(vx, -16.0, 16.0)
+        s.vy[p] = clampf(vy, -16.0, 16.0)
+        let speed = vx * vx + vy * vy
+        kinetic += speed
+        // Foam is born where fast water changes its velocity near the air.
+        let foam = s.foam[p] * 0.975
+        let c = gx.to_u64() + w * gy.to_u64()
+        if speed > 4.0 && (s.mc[c] < 2.6 || s.mc[c + w] < 1.2) {
+            let jolt = du * du + (dv + GRAVITY * dt) * (dv + GRAVITY * dt)
+            if jolt > 0.22 {
+                foam = std.f32.min(foam + jolt * 0.45, 1.0)
+                splash += 1.0
+            }
+        }
+        s.foam[p] = foam
+    }
+    s.kinetic = if s.n > 0 { kinetic / s.n.to_f32() } else { 0.0 }
+    s.splash = splash
+}
+
+/// The volume correction: a solve with the same matrix whose flux removes the density error.
+fn World.density_solve(mut w: World) {
+    let g = w.grid
+    let row = g.w
+    for n in 0..w.water.solver.cells.len() {
+        let c = w.water.solver.cells[n].to_u64()
+        w.water.solver.diag[c] = w.water.solver.base[c]
+        let error = clampf((w.water.mc[c] + w.water.wall[c]) / PPC - 1.0, -0.4, 1.2)
+        // Only water with water or a wall all around may draw particles in.
+        if error < 0.0 {
+            let open = (w.water.liquid[c - 1] == 1 || w.water.au[c] <= 0.0)
+                && (w.water.liquid[c + 1] == 1 || w.water.au[c + 1] <= 0.0)
+                && (w.water.liquid[c - row] == 1 || w.water.av[c] <= 0.0)
+                && (w.water.liquid[c + row] == 1 || w.water.av[c + row] <= 0.0)
+            if !open { error = 0.0 }
+        }
+        w.water.solver.rhs[c] = 0.5 * error * g.h
+    }
+    for c in 0..g.cells {
+        if w.water.liquid[c] == 0 { w.water.drift[c] = 0.0 }
+    }
+    let iterations = w.water.solver.iterations
+    w.water.solver.coarsen()
+    w.water.solver.solve(mut w.water.drift, w.bodies, false, 0.12, 6)
+    w.water.solver.iterations += iterations
+}
+
+/// Moves the particles through the grid velocity, adds the volume shift, and keeps them out of solids.
+@overflow(wrap)
+fn World.advect(mut w: World, dt: f32) {
+    let g = w.grid
+    let row = g.w
+    let margin = g.h * 0.3
+    let limit_x = g.width - g.h * 0.05
+    let limit_y = g.height - g.h * 0.05
+    let p = 0u64
+    while p < w.water.n {
+        let x = w.water.px[p]
+        let y = w.water.py[p]
+        let gx = x * g.inv + 1.0
+        let gy = y * g.inv + 1.0
+        let c = gx.to_u64() + row * gy.to_u64()
+        let u = sample(w.water.u, row, gx, gy, 0.0, 0.5)
+        let v = sample(w.water.v, row, gx, gy, 0.5, 0.0)
+        let mx = clampf(gx + u * 0.5 * dt * g.inv, 1.0, g.nx.to_f32() + 0.99)
+        let my = clampf(gy + v * 0.5 * dt * g.inv, 1.0, g.ny.to_f32() + 0.99)
+        let du = sample(w.water.u, row, mx, my, 0.0, 0.5) * dt
+        let dv = sample(w.water.v, row, mx, my, 0.5, 0.0) * dt
+        // Thin walls stop fast water: long moves are cut into cell sized parts.
+        let far = std.f32.max(std.f32.abs(du), std.f32.abs(dv)) * g.inv
+        let parts = if far > 0.8 { (far / 0.8).to_u64() + 1 } else { 1u64 }
+        let share = 1.0 / parts.to_f32()
+        for k in 0u64..parts {
+            x = clampf(x + du * share, 0.0, g.width)
+            y = clampf(y + dv * share, 0.0, g.height)
+            let sx = x * g.inv + 1.0
+            let sy = y * g.inv + 1.0
+            let i = sx.to_u64()
+            let j = sy.to_u64()
+            let s = i + row * j
+            if w.sdf[s] < 2.0 * g.h {
+                let d = w.distance(x, y)
+                if d < margin {
+                    let probe = w.probe(x, y)
+                    x += probe.nx * (margin - probe.d)
+                    y += probe.ny * (margin - probe.d)
+                    let vn = w.water.vx[p] * probe.nx + w.water.vy[p] * probe.ny
+                    if vn < 0.0 {
+                        w.water.vx[p] -= vn * probe.nx
+                        w.water.vy[p] -= vn * probe.ny
+                    }
+                }
+            }
+            let near = w.water.near[s]
+            if near > 0 {
+                let b = near.to_u64() - 1
+                let d = w.body_distance(b, x, y)
+                if d < margin {
+                    let e = g.h * 0.4
+                    let nx = w.body_distance(b, x + e, y) - w.body_distance(b, x - e, y)
+                    let ny = w.body_distance(b, x, y + e) - w.body_distance(b, x, y - e)
+                    let l = length(nx, ny)
+                    if l > 0.00001 {
+                        nx /= l
+                        ny /= l
+                        x += nx * (margin - d)
+                        y += ny * (margin - d)
+                        let body = w.bodies[b]
+                        let bvx = body.vx - body.w * (y - body.y)
+                        let bvy = body.vy + body.w * (x - body.x)
+                        let vn = (w.water.vx[p] - bvx) * nx + (w.water.vy[p] - bvy) * ny
+                        if vn < 0.0 {
+                            w.water.vx[p] -= vn * nx
+                            w.water.vy[p] -= vn * ny
+                            // A wheel takes the momentum of the water that hits it.
+                            if body.mode == PINNED {
+                                let mass = 1000.0 * g.h * g.h / PPC
+                                w.bodies[b].w += ((x - body.x) * ny - (y - body.y) * nx) * vn * mass * body.ii
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The volume shift, from the pressure of the density solve.
+        if w.water.liquid[c] == 1 && w.steps % 2 == 0 {
+            let fx = gx - (gx.to_u64()).to_f32()
+            let fy = gy - (gy.to_u64()).to_f32()
+            let q = w.water.drift[c]
+            let left = if w.water.au[c] > 0.0 { q - w.water.drift[c - 1] } else { 0.0 }
+            let right = if w.water.au[c + 1] > 0.0 { w.water.drift[c + 1] - q } else { 0.0 }
+            let down = if w.water.av[c] > 0.0 { q - w.water.drift[c - row] } else { 0.0 }
+            let up = if w.water.av[c + row] > 0.0 { w.water.drift[c + row] - q } else { 0.0 }
+            let reach = g.h * 0.3
+            let sx = clampf(0.0 - (left * (1.0 - fx) + right * fx), 0.0 - reach, reach)
+            let sy = clampf(0.0 - (down * (1.0 - fy) + up * fy), 0.0 - reach, reach)
+            if w.distance(x + sx, y + sy) > margin * 0.5 {
+                x += sx
+                y += sy
+            }
+        }
+        w.water.px[p] = clampf(x, g.h * 0.05, limit_x)
+        w.water.py[p] = clampf(y, g.h * 0.05, limit_y)
+        p += 1
+    }
+}
+
+fn World.remove_water(mut w: World, p: u64) {
+    let last = w.water.n - 1
+    w.water.px[p] = w.water.px[last]
+    w.water.py[p] = w.water.py[last]
+    w.water.vx[p] = w.water.vx[last]
+    w.water.vy[p] = w.water.vy[last]
+    w.water.foam[p] = w.water.foam[last]
+    w.water.n = last
+}
+
+fn World.flows(mut w: World, dt: f32) {
+    for k in 0..w.sinks.len() {
+        let sink = w.sinks[k]
+        if !sink.on { continue }
+        let p = 0u64
+        while p < w.water.n {
+            let x = w.water.px[p]
+            let y = w.water.py[p]
+            if x > sink.x0 && x < sink.x1 && y > sink.y0 && y < sink.y1 {
+                w.remove_water(p)
+                w.sinks[k].taken += 1.0
+            } else {
+                p += 1
+            }
+        }
+    }
+    for k in 0..w.sources.len() {
+        let source = w.sources[k]
+        if source.rate <= 0.0 { continue }
+        let want = source.carry + source.rate * dt
+        let count = want.to_u64()
+        w.sources[k].carry = want - count.to_f32()
+        let speed = length(source.vx, source.vy)
+        let tx = if speed > 0.0 { 0.0 - source.vy / speed } else { 1.0 }
+        let ty = if speed > 0.0 { source.vx / speed } else { 0.0 }
+        for i in 0..count {
+            let across = (w.rand() * 2.0 - 1.0) * source.half
+            let along = w.rand() * dt
+            let shake = (w.rand() - 0.5) * 0.7
+            w.add_water(source.x + tx * across + source.vx * along, source.y + ty * across + source.vy * along - w.rand() * 0.06, source.vx + tx * shake, source.vy + ty * shake)
+        }
+    }
+}
+
+/// Sorting by cell keeps the particle loops in the cache.
+@overflow(wrap)
+fn sort_water(mut s: Water, g: Grid) {
+    for c in 0..s.count.len() { s.count[c] = 0 }
+    for p in 0..s.n {
+        let c = (s.px[p] * g.inv + 1.0).to_u64() + g.w * (s.py[p] * g.inv + 1.0).to_u64()
+        s.key[p] = c.to_u32()
+        s.count[c] += 1
+    }
+    let total = 0u32
+    for c in 0..s.count.len() {
+        let k = s.count[c]
+        s.count[c] = total
+        total += k
+    }
+    for p in 0..s.n {
+        let c = s.key[p].to_u64()
+        s.key[p] = s.count[c]
+        s.count[c] += 1
+    }
+    reorder(mut s.px, mut s.swap, s.key, s.n)
+    reorder(mut s.py, mut s.swap, s.key, s.n)
+    reorder(mut s.vx, mut s.swap, s.key, s.n)
+    reorder(mut s.vy, mut s.swap, s.key, s.n)
+    reorder(mut s.foam, mut s.swap, s.key, s.n)
+}
+
+@overflow(wrap)
+fn reorder(mut values: Vec<f32>, mut swap: Vec<f32>, key: Vec<u32>, n: u64) {
+    for p in 0..n { swap[key[p].to_u64()] = values[p] }
+    for p in 0..n { values[p] = swap[p] }
+}
+
+/// One step of the water. Gravity of the bodies must be applied before.
+pub fn World.step_water(mut w: World, dt: f32) {
+    if w.water.capacity == 0 { return }
+    if w.water.seen != w.terrain_version { w.static_faces() }
+    w.flows(dt)
+    w.body_faces()
+    if w.steps % 6 == 0 { sort_water(mut w.water, w.grid) }
+    to_grid(mut w.water, w.grid)
+    for c in 0..w.grid.cells {
+        w.water.u[c] += w.gx * dt
+        w.water.v[c] += w.gy * dt
+    }
+    w.classify()
+    w.assemble()
+    w.water.solver.coarsen()
+    w.water.solver.solve(mut w.water.q, w.bodies, true, 0.004, 40)
+    w.water.divergence = w.water.solver.iterations.to_f32()
+    w.apply_pressure()
+    extrapolate(mut w.water.u, mut w.water.valid_u, mut w.water.front, w.grid)
+    extrapolate(mut w.water.v, mut w.water.valid_v, mut w.water.front, w.grid)
+    to_particles(mut w.water, w.grid, dt)
+    // The volume error grows slowly: every second step corrects it.
+    if w.steps % 2 == 0 { w.density_solve() }
+    w.advect(dt)
+}

@@ -1,0 +1,300 @@
+/// The water tank: a tug boat with a water cannon, floating toys, a wave paddle, a tilting tank,
+/// a drain that empties it and a pump that fills it.
+///
+/// Bodies: 1 boat, 3 crate, 5 ball, 6 duck, 7 wave paddle, 8 drain plug, 9 barrel.
+/// Variables: 0 waves, 1 wave phase, 2 drain, 3 pump, 4 tilt angle, 5 plug travel, 6 cannon carry,
+/// 7 ducks sent home, 8 heading of the boat, 9 aim angle, 10 cannon on, 11 held body, 12 brush held,
+/// 13 wave strength, 14 drained share.
+namespace fx
+
+const LEFT: f32 = 0.9
+const RIGHT: f32 = 15.1
+const FLOOR: f32 = 1.0
+const HOLE: f32 = 8.0
+/// Half the width of the drain.
+const MOUTH: f32 = 0.46
+
+fn World.boat(mut w: World, x: f32, y: f32) {
+    w.add_body(1, DYNAMIC, x, y, 0.5)
+    w.capsule(-0.55, -0.1, 0.55, -0.1, 0.13, WOOD)
+    w.capsule(-0.55, -0.1, -0.82, 0.22, 0.09, WOOD)
+    w.capsule(0.55, -0.1, 0.9, 0.24, 0.09, WOOD)
+    w.capsule(-0.4, 0.04, 0.45, 0.04, 0.07, WOOD)
+    w.finish()
+}
+
+fn World.duck(mut w: World, x: f32, y: f32) {
+    w.add_body(6, DYNAMIC, x, y, 0.3)
+    w.capsule(-0.1, 0.0, 0.1, 0.0, 0.17, WOOD)
+    w.capsule(0.13, 0.15, 0.15, 0.17, 0.11, WOOD)
+    w.finish()
+}
+
+fn World.crate(mut w: World, x: f32, y: f32) {
+    w.add_body(3, DYNAMIC, x, y, 0.45)
+    w.capsule(-0.14, -0.14, 0.14, -0.14, 0.1, WOOD)
+    w.capsule(-0.14, 0.14, 0.14, 0.14, 0.1, WOOD)
+    w.capsule(-0.14, 0.0, 0.14, 0.0, 0.1, WOOD)
+    w.finish()
+}
+
+fn World.ball(mut w: World, x: f32, y: f32) {
+    w.add_body(5, DYNAMIC, x, y, 2.6)
+    w.capsule(-0.01, 0.0, 0.01, 0.0, 0.24, METAL)
+    w.finish()
+}
+
+fn World.barrel(mut w: World, x: f32, y: f32) {
+    w.add_body(9, DYNAMIC, x, y, 0.55)
+    w.capsule(-0.13, 0.0, 0.13, 0.0, 0.23, WOOD)
+    w.finish()
+}
+
+pub fn game_new(level: u32) -> World {
+    let w = World.new(16.0, 9.0, 0.043, 150000, 0, 0)
+    w.block(LEFT - 0.16, FLOOR - 0.16, LEFT, 6.9, GLASS)
+    w.block(RIGHT, FLOOR - 0.16, RIGHT + 0.16, 6.9, GLASS)
+    w.block(LEFT - 0.16, FLOOR - 0.16, HOLE - MOUTH, FLOOR, METAL)
+    w.block(HOLE + MOUTH, FLOOR - 0.16, RIGHT + 0.16, FLOOR, METAL)
+    // A funnel under the hole leads the drained water away.
+    w.paint(HOLE - MOUTH, FLOOR - 0.1, HOLE - MOUTH, 0.3, 0.09, METAL, true)
+    w.paint(HOLE + MOUTH, FLOOR - 0.1, HOLE + MOUTH, 0.3, 0.09, METAL, true)
+
+    w.boat(4.2, 4.9)
+    w.add_body(8, KINEMATIC, HOLE, FLOOR - 0.06, 1.0)
+    w.capsule(-0.5, 0.0, 0.5, 0.0, 0.09, METAL)
+    w.finish()
+    w.add_body(7, KINEMATIC, 1.35, 3.4, 1.0)
+    w.capsule(0.0, -1.7, 0.0, 1.9, 0.09, METAL)
+    w.finish()
+
+    w.fill(LEFT, FLOOR, RIGHT, 4.55)
+    w.duck(7.0, 5.0)
+    w.duck(9.6, 5.0)
+    w.duck(12.4, 5.0)
+    w.crate(6.0, 5.1)
+    w.crate(11.0, 5.1)
+    w.barrel(13.6, 5.1)
+    w.ball(2.8, 5.3)
+
+    // The pipe of the pump, and everything that leaves the tank.
+    w.sources.push(Source { x: 13.9, y: 7.7, vx: -0.6, vy: -3.0, half: 0.17, rate: 0.0 })
+    w.sinks.push(Sink { x0: 0.0, y0: 0.0, x1: 16.0, y1: 0.45, on: true })
+    w.vars[8] = 1.0
+    w.vars[9] = 0.6
+    w
+}
+
+fn World.spawn_toy(mut w: World, x: f32, y: f32) {
+    if w.bodies.len() >= 60 || w.distance(x, y) < 0.3 || w.inside_body(x, y, 0.25) { return }
+    let pick = (w.rand() * 4.0).to_u32()
+    if pick == 0 { w.duck(x, y) }
+    else if pick == 1 { w.crate(x, y) }
+    else if pick == 2 { w.barrel(x, y) }
+    else { w.ball(x, y) }
+    w.emit(3, 0.7, x)
+}
+
+/// The water cannon takes water from under the boat and throws it at the aim.
+fn World.cannon(mut w: World, b: u64) {
+    let boat = w.bodies[b]
+    let c = std.f32.cos(boat.a)
+    let s = std.f32.sin(boat.a)
+    let mx = boat.x - s * 0.34
+    let my = boat.y + c * 0.34
+    let dx = std.f32.cos(w.vars[9])
+    let dy = std.f32.sin(w.vars[9])
+    let want = w.vars[6] + 4200.0 * w.dt
+    let count = want.to_u64()
+    w.vars[6] = want - count.to_f32()
+    let moved = 0u64
+    let p = (w.rand() * w.water.n.to_f32()).to_u64()
+    let tries = 0u64
+    while moved < count && tries < count * 12 && w.water.n > 0 {
+        p = (p + 7919) % w.water.n
+        tries += 1
+        // Only water of the tank, away from the muzzle, goes into the pump.
+        if w.water.py[p] > boat.y - 0.18 || w.water.py[p] < FLOOR { continue }
+        let spread = (w.rand() - 0.5) * 0.11
+        let along = w.rand() * 0.12
+        let speed = 8.2 + w.rand() * 0.6
+        w.water.px[p] = mx + dx * (0.5 + along) - dy * spread
+        w.water.py[p] = my + dy * (0.5 + along) + dx * spread
+        w.water.vx[p] = dx * speed
+        w.water.vy[p] = dy * speed
+        w.water.foam[p] = 0.5
+        moved += 1
+    }
+    let recoil = moved.to_f32() * 1000.0 * w.grid.h * w.grid.h / PPC * 8.0
+    w.push_body(b, mx, my, 0.0 - dx * recoil * 0.5, 0.0 - dy * recoil * 0.2)
+}
+
+/// Input: 1 and 2 pointer, 3 use, 5 tool (0 cannon, 1 hand, 2 toy), 6 drive, 8 and 9 aim stick,
+/// 12 held (16 and 32 tilt), 13 pressed (1 waves, 4 drain, 2 pump).
+pub fn game_step(mut w: World, input: [f32]) {
+    let x = input[1]
+    let y = input[2]
+    let use_now = input[3] > 0.5
+    let tool = input[5].to_u32()
+    let held = input[12].to_u32()
+    let pressed = input[13].to_u32()
+    let fresh = w.vars[12] < 0.5
+    w.vars[12] = if use_now { 1.0 } else { 0.0 }
+
+    if pressed & 1 != 0 { w.vars[0] = 1.0 - w.vars[0] }
+    if pressed & 4 != 0 {
+        w.vars[2] = 1.0 - w.vars[2]
+        w.emit(4, 1.0, HOLE)
+    }
+    if pressed & 2 != 0 {
+        w.vars[3] = 1.0 - w.vars[3]
+        w.emit(5, 1.0, 13.9)
+    }
+
+    // Tilt: gravity turns, and the page turns the tank with it.
+    let tilt_to = (if held & 16 != 0 { -0.28 } else { 0.0 }) + (if held & 32 != 0 { 0.28 } else { 0.0 })
+    w.vars[4] += clampf(tilt_to - w.vars[4], -0.45 * w.dt, 0.45 * w.dt)
+    w.gx = std.f32.sin(w.vars[4]) * GRAVITY
+    w.gy = 0.0 - std.f32.cos(w.vars[4]) * GRAVITY
+
+    // The wave paddle.
+    w.vars[13] = clampf(w.vars[13] + (if w.vars[0] > 0.5 { 0.8 } else { -0.8 }) * w.dt, 0.0, 1.0)
+    w.vars[1] += w.dt * 3.1
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.kind == 7 {
+            let goal = 1.32 + std.f32.sin(w.vars[1]) * 0.27 * w.vars[13]
+            // The paddle rests out of the way against the wall.
+            let rest = 1.0 + (goal - 1.0) * clampf(w.vars[13] * 4.0, 0.0, 1.0)
+            w.bodies[b].vx = clampf((rest - body.x) * 30.0, -2.5, 2.5)
+        }
+        if body.kind == 8 {
+            let goal = if w.vars[2] > 0.5 { HOLE + 1.02 } else { HOLE }
+            w.bodies[b].vx = clampf((goal - body.x) * 8.0, -1.2, 1.2)
+            w.bodies[b].vy = (FLOOR - 0.06 - (if body.x > HOLE + 0.02 { 0.16 } else { 0.0 }) - body.y) * 10.0
+        }
+    }
+
+    // Suction: the water near the open drain turns into a whirl.
+    if w.vars[2] > 0.5 {
+        for p in 0..w.water.n {
+            let dx = HOLE - w.water.px[p]
+            let dy = FLOOR - w.water.py[p]
+            let d2 = dx * dx + dy * dy
+            if d2 > 6.25 || dy > 0.05 { continue }
+            let d = std.f32.sqrt(d2) + 0.001
+            let pull = (1.0 - d / 2.5) * w.dt
+            w.water.vx[p] += (dx / d * 9.0 - dy / d * 6.0 * (if dx > 0.0 { 1.0 } else { -1.0 })) * pull
+            w.water.vy[p] += dy / d * 9.0 * pull
+            if d < 0.9 { w.water.foam[p] = std.f32.min(w.water.foam[p] + 0.02, 0.45) }
+        }
+    }
+
+    w.sources[0].rate = if w.vars[3] > 0.5 && w.water.n < 125000 { 16000.0 } else { 0.0 }
+
+    // The boat.
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.kind != 1 { continue }
+        let wet = w.distance(body.x, body.y) > 0.0 && w.wet_at(body.x, body.y - 0.3)
+        let drive = clampf(input[6], -1.0, 1.0)
+        if std.f32.abs(drive) > 0.15 { w.vars[8] = if drive > 0.0 { 1.0 } else { -1.0 } }
+        if wet {
+            w.bodies[b].vx += drive * 3.4 * w.dt - body.vx * 0.3 * w.dt
+            // The keel rights the boat.
+            w.bodies[b].w -= std.f32.sin(body.a - w.vars[4] * 0.0) * 11.0 * w.dt + body.w * 1.2 * w.dt
+            if std.f32.abs(drive) > 0.15 { w.wake(body.x - w.vars[8] * 0.95, body.y - 0.16, 0.0 - w.vars[8]) }
+        }
+        let aim_x = x - body.x
+        let aim_y = y - body.y - 0.34
+        if length(input[8], input[9]) > 0.3 { w.vars[9] = std.f32.atan2(input[9], input[8]) }
+        else if input[15] < 1.5 && length(aim_x, aim_y) > 0.2 { w.vars[9] = std.f32.atan2(aim_y, aim_x) }
+        let fire = (tool == 0 && use_now) || input[11] > 0.3
+        w.vars[10] = if fire { 1.0 } else { 0.0 }
+        if fire { w.cannon(b) }
+        if body.x < 0.0 || body.x > 16.0 || body.y < 0.5 {
+            w.bodies[b].x = 8.0
+            w.bodies[b].y = 7.6
+            w.bodies[b].vx = 0.0
+            w.bodies[b].vy = 0.0
+            w.bodies[b].a = 0.0
+        }
+    }
+
+    // Hand and toys.
+    if tool == 1 && use_now {
+        if fresh {
+            for b in 0..w.bodies.len() {
+                let body = w.bodies[b]
+                if body.mode == DYNAMIC && w.body_distance(b, x, y) < 0.15 {
+                    w.vars[11] = b.to_f32() + 1.0
+                    break
+                }
+            }
+        }
+        let grab = w.vars[11].to_u64()
+        if grab > 0 && grab <= w.bodies.len() {
+            let b = grab - 1
+            w.bodies[b].vx = clampf((x - w.bodies[b].x) * 10.0, -9.0, 9.0)
+            w.bodies[b].vy = clampf((y - w.bodies[b].y) * 10.0, -9.0, 9.0)
+            w.bodies[b].w *= 0.92
+        }
+    } else {
+        w.vars[11] = 0.0
+    }
+    if tool == 2 && use_now && fresh { w.spawn_toy(x, y) }
+
+    // Toys that fall out of the tank come back from above.
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.mode == DYNAMIC && body.kind != 1 && (body.y < 0.5 || body.x < 0.0 || body.x > 16.0) {
+            w.bodies[b].x = 3.0 + w.rand() * 10.0
+            w.bodies[b].y = 8.6
+            w.bodies[b].vx = 0.0
+            w.bodies[b].vy = 0.0
+        }
+    }
+}
+
+/// Whether there is water in the cell at a point.
+pub fn World.wet_at(w: World, x: f32, y: f32) -> bool {
+    let i = clampf(x * w.grid.inv + 1.0, 0.0, w.grid.nx.to_f32()).to_u64()
+    let j = clampf(y * w.grid.inv + 1.0, 0.0, w.grid.ny.to_f32()).to_u64()
+    w.water.mc[i + w.grid.w * j] > 1.0
+}
+
+/// The screw of the boat throws the water behind it backwards and churns it.
+fn World.wake(mut w: World, x: f32, y: f32, side: f32) {
+    let g = w.grid
+    for k in 0u32..5 {
+        let cx = x + side * k.to_f32() * 0.09
+        if !w.wet_at(cx, y) { continue }
+        let i = clampf(cx * g.inv + 1.0, 2.0, g.nx.to_f32() - 2.0).to_u64()
+        let j = clampf(y * g.inv + 1.0, 2.0, g.ny.to_f32() - 2.0).to_u64()
+        for dj in 0u64..3 {
+            let c = i + g.w * (j + dj - 1)
+            w.water.u[c] += side * 1.3 * w.dt * 60.0 * 0.2
+        }
+    }
+    for p in 0..w.water.n {
+        let dx = w.water.px[p] - x
+        let dy = w.water.py[p] - y
+        if dx * dx + dy * dy < 0.06 {
+            w.water.vx[p] += side * 14.0 * w.dt
+            w.water.vy[p] += (w.rand() - 0.45) * 0.5
+            w.water.foam[p] = std.f32.min(w.water.foam[p] + 0.12, 0.85)
+        }
+    }
+}
+
+/// HUD: 16 tilt, 17 waves, 18 drain, 19 pump, 20 cannon, 21 aim, 22 boat direction, 23 fill level.
+pub fn game_hud(w: World, mut hud: [f32]) {
+    hud[16] = w.vars[4]
+    hud[17] = w.vars[0]
+    hud[18] = w.vars[2]
+    hud[19] = w.vars[3]
+    hud[20] = w.vars[10]
+    hud[21] = w.vars[9]
+    hud[22] = w.vars[8]
+    hud[23] = w.water.n.to_f32() / 125000.0
+}

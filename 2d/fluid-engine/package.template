@@ -1,0 +1,8 @@
+/// The 2D particle engine with one game.
+Package {
+    name: "fx"
+    toolchain: "0.0.26"
+    entry: "fx.root"
+    caps: []
+    ffi: Ffi { symbols: ["fx_*"] }
+}

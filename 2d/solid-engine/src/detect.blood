@@ -1,0 +1,417 @@
+/// Finds the contacts of one step and warm starts them from the last one.
+namespace solid
+
+pub const TABLE: u64 = 262144
+pub const BETA_ANGLE: f32 = 500.0
+pub const BETA_SOFT: f32 = 4000.0
+pub const K_MIN: f32 = 20.0
+
+@inline
+@overflow(wrap)
+fn slot_of(key: u64) -> u64 { ((key * 0x9E3779B97F4A7C15) >> 46) % TABLE }
+
+/// Moves the contacts of the last step aside and indexes them by key.
+fn World.stash(mut w: World) {
+    w.old.clear()
+    for i in 0..w.contacts.len() { w.old.push(w.contacts[i]) }
+    w.contacts.clear()
+    for i in 0..TABLE { w.table[i] = NO }
+    for i in 0..std.num.min(w.old.len(), TABLE / 2) {
+        let s = slot_of(w.old[i].key)
+        while w.table[s] != NO { s = (s + 1) % TABLE }
+        w.table[s] = i.to_u32()
+    }
+}
+
+fn World.lookup(w: World, key: u64) -> u32 {
+    let s = slot_of(key)
+    while w.table[s] != NO {
+        let i = w.table[s]
+        if w.old[i.to_u64()].key == key { return i }
+        s = (s + 1) % TABLE
+    }
+    NO
+}
+
+fn World.mass_of(w: World, id: u32) -> f32 {
+    if id == NO { return 0.0 }
+    if id >= BODY { return w.bodies[(id - BODY).to_u64()].mass }
+    w.parts[id.to_u64()].mass
+}
+
+fn World.still_of(w: World, id: u32) -> bool {
+    if id == NO { return true }
+    if id >= BODY { return w.bodies[(id - BODY).to_u64()].resting() }
+    let p = w.parts[id.to_u64()]
+    p.mass <= 0.0 && p.v.x == 0.0 && p.v.y == 0.0
+}
+
+/// Adds a contact. `p0` and `p1` are the points of the two sides now, `offset` the distance that they keep.
+fn World.contact(mut w: World, c: Contact, p0: V2, p1: V2, p2: V2, offset: f32) {
+    let out = c
+    let found = w.lookup(c.key)
+    let t = c.n.perp()
+    let t_gap: f32 = 0.0
+    let a0 = p0
+    let a1 = p1
+    let a2 = p2
+    let light = std.f32.min(if w.mass_of(c.i0) > 0.0 { w.mass_of(c.i0) } else { 1000.0 }, if w.mass_of(c.i1) > 0.0 { w.mass_of(c.i1) } else { 1000.0 })
+    let low = clampf(0.1 * light / (w.h * w.h), K_MIN, 3000.0)
+    out.kn = low
+    out.kt = low
+    if found != NO {
+        let o = w.old[found.to_u64()]
+        let rest = w.still_of(c.i0) && w.still_of(c.i1) && w.still_of(c.i2)
+        let decay: f32 = if rest { 1.0 } else { w.alpha * w.gamma }
+        let keep: f32 = if rest { 1.0 } else { w.gamma }
+        out.ln = o.ln * decay
+        out.lt = o.lt * decay
+        out.kn = clampf(o.kn * keep, low, w.k_max)
+        out.kt = clampf(o.kt * keep, low, w.k_max)
+        // The multipliers belong to the old frame; turn them into the new one.
+        let ot = o.n.perp()
+        let force = o.n.scale(out.ln).add(ot.scale(out.lt))
+        out.ln = std.f32.max(force.dot(c.n), 0.0)
+        out.lt = force.dot(t)
+        if o.stick {
+            // Static friction: keep the old anchors and measure how far they slid apart.
+            out.l0 = o.l0
+            out.l1 = o.l1
+            if c.i0 != NO && c.i0 >= BODY { a0 = w.anchor(c.i0, o.l0) }
+            if c.i1 != NO && c.i1 >= BODY { a1 = w.anchor(c.i1, o.l1) }
+            if c.i2 != NO {
+                out.w1 = o.w1
+                out.w2 = o.w2
+            }
+            t_gap = t.dot(a0.scale(out.w0).add(a1.scale(out.w1)).add(a2.scale(out.w2)))
+        }
+    }
+    let gap = c.n.dot(p0.scale(c.w0).add(p1.scale(c.w1)).add(p2.scale(c.w2))) - offset
+    out.cn = if gap < 0.0 { (1.0 - w.alpha) * gap } else { gap }
+    out.ct = (1.0 - w.alpha) * t_gap
+    if c.i0 != NO && c.i0 >= BODY {
+        let arm = a0.sub(w.bodies[(c.i0 - BODY).to_u64()].p)
+        out.rn0 = c.w0 * arm.cross(c.n)
+        out.rt0 = c.w0 * arm.cross(t)
+    }
+    if c.i1 != NO && c.i1 >= BODY {
+        let arm = a1.sub(w.bodies[(c.i1 - BODY).to_u64()].p)
+        out.rn1 = out.w1 * arm.cross(c.n)
+        out.rt1 = out.w1 * arm.cross(t)
+    }
+    w.contacts.push(out)
+    // A moving side wakes a sleeping body.
+    w.disturb(c.i0, c.i1, c.i2)
+}
+
+fn World.speed_of(w: World, id: u32) -> f32 {
+    if id == NO { return 0.0 }
+    if id >= BODY {
+        let b = w.bodies[(id - BODY).to_u64()]
+        if b.asleep { return 0.0 }
+        return b.v.length() + std.f32.abs(b.w) * b.radius * 0.3
+    }
+    w.parts[id.to_u64()].v.length() * 0.5
+}
+
+fn World.disturb(mut w: World, a: u32, b: u32, c: u32) {
+    let fast = std.f32.max(std.f32.max(w.speed_of(a), w.speed_of(b)), w.speed_of(c))
+    if fast < 0.4 { return }
+    if a != NO && a >= BODY { w.wake((a - BODY).to_u64()) }
+    if b != NO && b >= BODY { w.wake((b - BODY).to_u64()) }
+}
+
+/// The corners of the box around a placed body.
+fn bounds(p: Placed, grow: f32) -> (V2, V2) {
+    if p.n == 0 { return (v2(p.p.x - p.radius - grow, p.p.y - p.radius - grow), v2(p.p.x + p.radius + grow, p.p.y + p.radius + grow)) }
+    let low = p.v[0]
+    let high = p.v[0]
+    for i in 1..p.n.to_u64() {
+        low = v2(std.f32.min(low.x, p.v[i].x), std.f32.min(low.y, p.v[i].y))
+        high = v2(std.f32.max(high.x, p.v[i].x), std.f32.max(high.y, p.v[i].y))
+    }
+    (v2(low.x - grow, low.y - grow), v2(high.x + grow, high.y + grow))
+}
+
+fn World.pair(mut w: World, a: u64, b: u64) {
+    let x = w.bodies[a]
+    let y = w.bodies[b]
+    if x.mass <= 0.0 && y.mass <= 0.0 { return }
+    if x.group != 0 && x.group == y.group { return }
+    if x.ghost || y.ghost { return }
+    // Speculative: everything that the two could close in one step.
+    let speed = x.v.sub(y.v).length() + std.f32.abs(x.w) * x.radius + std.f32.abs(y.w) * y.radius
+    let margin = w.margin + std.f32.min(speed * w.h, 0.45)
+    let reach = x.radius + y.radius + margin
+    let d = x.p.sub(y.p)
+    if d.dot(d) > reach * reach { return }
+    let hits = collide(w.placed[a], w.placed[b], margin)
+    if hits.count == 0 { return }
+    let ia = BODY + a.to_u32()
+    let ib = BODY + b.to_u32()
+    let mu = std.f32.sqrt(x.friction * y.friction)
+    for k in 0..hits.count {
+        let h = if k == 0 { hits.a } else { hits.b }
+        let key = (a << 41) | (b << 21) | h.feature.to_u64()
+        let c = Contact { i0: ia, i1: ib, n: h.n, mu, key, l0: x.local(h.pa), l1: y.local(h.pb) }
+        // Resting bodies keep a hair of space, so that the force starts at the first fall.
+        w.contact(c, h.pa, h.pb, V2 {}, w.margin * 0.25)
+    }
+}
+
+fn World.body_pairs(mut w: World) {
+    w.body_grid.clear()
+    w.large.clear()
+    w.placed.clear()
+    let count = w.bodies.len()
+    for i in 0..count { w.placed.push(place(w.bodies[i])) }
+    let small: Vec<u32> = []
+    for i in 0..count {
+        let b = w.bodies[i]
+        if !b.active { continue }
+        let grow = w.margin + std.f32.min(b.v.length() * w.h, 1.5)
+        let (low, high) = bounds(w.placed[i], grow)
+        let x0 = w.body_grid.coord(low.x)
+        let x1 = w.body_grid.coord(high.x)
+        let y0 = w.body_grid.coord(low.y)
+        let y1 = w.body_grid.coord(high.y)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > 24 {
+            w.large.push(i.to_u32())
+            continue
+        }
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                let node = w.body_grid.head[bucket(x, y)]
+                while node != NO {
+                    let n = node.to_u64()
+                    node = w.body_grid.next[n]
+                    if w.body_grid.cx[n] != x || w.body_grid.cy[n] != y { continue }
+                    let k = w.body_grid.item[n].to_u64()
+                    let (other_low, other_high) = bounds(w.placed[k], w.margin + std.f32.min(w.bodies[k].v.length() * w.h, 1.5))
+                    if other_low.x > high.x || low.x > other_high.x || other_low.y > high.y || low.y > other_high.y { continue }
+                    // Only the first cell that the two share reports the pair.
+                    if std.num.max(x0, w.body_grid.coord(other_low.x)) != x || std.num.max(y0, w.body_grid.coord(other_low.y)) != y { continue }
+                    w.pair(k, i)
+                }
+                w.body_grid.add(x, y, i.to_u32())
+            }
+        }
+        small.push(i.to_u32())
+    }
+    for l in 0..w.large.len() {
+        let a = w.large[l].to_u64()
+        for i in 0..small.len() { w.pair(a, small[i].to_u64()) }
+        for m in l + 1..w.large.len() { w.pair(a, w.large[m].to_u64()) }
+    }
+}
+
+/// The nearest parameter of the segment `a`-`b` to `p`.
+@inline
+fn along(p: V2, a: V2, b: V2) -> f32 {
+    let e = b.sub(a)
+    clampf(p.sub(a).dot(e) / std.f32.max(e.dot(e), 1.0e-9), 0.0, 1.0)
+}
+
+/// Contact of a point of a particle or a body vertex with one segment.
+fn World.against_segment(mut w: World, id: u32, at: V2, radius: f32, mu: f32, speed: f32, link: u64, vertex: u64) {
+    let s = w.links[link]
+    let a = w.parts[s.a.to_u64()]
+    let b = w.parts[s.b.to_u64()]
+    let t = along(at, a.p, b.p)
+    let q = a.p.lerp(b.p, t)
+    let d = at.sub(q)
+    let dist = d.length()
+    let thick = radius + s.width
+    let margin = w.margin + speed * w.h
+    if dist > thick + margin + (if s.solid { s.width * 4.0 + 0.15 } else { 0.0 }) { return }
+    let e = b.p.sub(a.p)
+    // A solid edge runs with its inside to the left; its outward side is to the right.
+    let out = v2(e.y, -e.x).normal()
+    let ident: u64 = if id >= BODY { (id - BODY).to_u64() * 16 + vertex } else { id.to_u64() * 16 + 15 }
+    let key = (1u64 << 62) | (ident << 40) | (s.a.to_u64() << 20) | s.b.to_u64()
+    let n = V2 {}
+    if s.solid {
+        let side = out.dot(at.sub(a.p))
+        if t > 0.001 && t < 0.999 {
+            // A point that just crossed the edge still belongs outside.
+            if side > thick + margin || side < -(s.width * 4.0 + 0.15) { return }
+            n = out
+        } else {
+            if dist > thick + margin || side < -0.001 || dist < 1.0e-5 { return }
+            n = d.scale(1.0 / dist)
+        }
+    } else {
+        if dist > thick + margin { return }
+        // Two-sided: the side of the last step decides, so that a sheet never swaps sides.
+        let e0 = b.p0.sub(a.p0)
+        let was = id_point0(w, id, at)
+        let side0 = v2(e0.y, -e0.x).dot(was.sub(a.p0))
+        if t > 0.001 && t < 0.999 {
+            n = if side0 >= 0.0 { out } else { out.neg() }
+            let found = w.lookup(key)
+            if found != NO {
+                let o = w.old[found.to_u64()]
+                if o.n.dot(n) < -0.5 { n = if o.n.dot(out) >= 0.0 { out } else { out.neg() } }
+            }
+        } else {
+            if dist < 1.0e-5 { return }
+            n = d.scale(1.0 / dist)
+        }
+    }
+    let c = Contact { i0: id, i1: s.a, i2: s.b, w0: 1.0, w1: -(1.0 - t), w2: -t, n, mu, key }
+    if id >= BODY { c.l0 = w.bodies[(id - BODY).to_u64()].local(at.sub(n.scale(radius))) }
+    let p0 = if id >= BODY { at.sub(n.scale(radius)) } else { at }
+    w.contact(c, p0, a.p, b.p, if id >= BODY { s.width } else { thick })
+}
+
+fn id_point0(w: World, id: u32, at: V2) -> V2 {
+    if id >= BODY { return at.sub(w.bodies[(id - BODY).to_u64()].v.scale(w.h)) }
+    w.parts[id.to_u64()].p0
+}
+
+fn World.segment_grid(mut w: World) -> bool {
+    w.seg_grid.clear()
+    let any = false
+    for i in 0..w.links.len() {
+        let s = w.links[i]
+        if !s.collide || s.broken { continue }
+        let a = w.parts[s.a.to_u64()]
+        let b = w.parts[s.b.to_u64()]
+        if !a.active || !b.active { continue }
+        let speed = std.f32.max(a.v.length(), b.v.length())
+        let grow = s.width + 0.12 + std.f32.min(speed * w.h, 0.4)
+        let low = v2(std.f32.min(a.p.x, b.p.x) - grow, std.f32.min(a.p.y, b.p.y) - grow)
+        let high = v2(std.f32.max(a.p.x, b.p.x) + grow, std.f32.max(a.p.y, b.p.y) + grow)
+        if high.x - low.x > 8.0 || high.y - low.y > 8.0 { continue }
+        w.seg_grid.insert(low, high, i.to_u32())
+        any = true
+    }
+    any
+}
+
+/// May this point touch this segment at all?
+fn World.may_touch(w: World, group: u32, selfy: bool, particle: u32, link: u64) -> bool {
+    let s = w.links[link]
+    if s.a == particle || s.b == particle { return false }
+    if s.group != group { return true }
+    if group == 0 { return false }
+    if !selfy { return false }
+    // Within one sheet, neighbours along the chain are never contacts.
+    let i = particle.to_i64()
+    std.num.max(i - s.a.to_i64(), s.a.to_i64() - i) > 3 && std.num.max(i - s.b.to_i64(), s.b.to_i64() - i) > 3
+}
+
+/// Groups at or above this collide with themselves (cloth).
+pub const SELF_GROUP: u32 = 1000
+
+fn World.particle_pairs(mut w: World) {
+    let segments = w.segment_grid()
+    for i in 0..w.parts.len() {
+        let p = w.parts[i]
+        if !p.active || !p.collide { continue }
+        let id = i.to_u32()
+        let speed = std.f32.min(p.v.length(), 30.0)
+        let movable = p.mass > 0.0
+        if segments && movable {
+            let x = w.seg_grid.coord(p.p.x)
+            let y = w.seg_grid.coord(p.p.y)
+            let node = w.seg_grid.head[bucket(x, y)]
+            while node != NO {
+                let n = node.to_u64()
+                node = w.seg_grid.next[n]
+                if w.seg_grid.cx[n] != x || w.seg_grid.cy[n] != y { continue }
+                let link = w.seg_grid.item[n].to_u64()
+                if !w.may_touch(p.group, p.group >= SELF_GROUP, id, link) { continue }
+                w.against_segment(id, p.p, p.radius, p.friction, speed, link, 0)
+            }
+        }
+        if !movable { continue }
+        let gx = w.body_grid.coord(p.p.x)
+        let gy = w.body_grid.coord(p.p.y)
+        let node = w.body_grid.head[bucket(gx, gy)]
+        while node != NO {
+            let n = node.to_u64()
+            node = w.body_grid.next[n]
+            if w.body_grid.cx[n] != gx || w.body_grid.cy[n] != gy { continue }
+            w.particle_body(i, w.body_grid.item[n].to_u64(), speed)
+        }
+        for l in 0..w.large.len() { w.particle_body(i, w.large[l].to_u64(), speed) }
+    }
+    if segments { w.corner_pairs() }
+}
+
+fn World.particle_body(mut w: World, i: u64, k: u64, speed: f32) {
+    let p = w.parts[i]
+    let b = w.bodies[k]
+    if b.ghost || (b.group != 0 && b.group == p.group) { return }
+    let margin = w.margin + std.f32.min((speed + b.v.length()) * w.h, 0.8)
+    let reach = b.radius + p.radius + margin
+    let d = p.p.sub(b.p)
+    if d.dot(d) > reach * reach { return }
+    let shape = w.placed[k]
+    let n = V2 {}
+    let dist: f32 = 0.0
+    let face: u64 = 0
+    if shape.n > 0 {
+        let (s, out, f) = nearest(shape, p.p)
+        dist = s
+        n = out
+        face = f
+    } else {
+        let l = d.length()
+        dist = l - b.radius
+        n = if l < 1.0e-6 { v2(0.0, 1.0) } else { d.scale(1.0 / l) }
+    }
+    if dist > p.radius + margin { return }
+    let on = p.p.sub(n.scale(dist))
+    let key = (2u64 << 62) | (i << 24) | (k << 4) | face
+    let c = Contact { i0: i.to_u32(), i1: BODY + k.to_u32(), n, mu: std.f32.sqrt(p.friction * b.friction), key, l1: b.local(on) }
+    w.contact(c, p.p, on, V2 {}, p.radius)
+}
+
+/// The corners of bodies against segments, so that a block does not slip between two particles.
+fn World.corner_pairs(mut w: World) {
+    for k in 0..w.bodies.len() {
+        let b = w.bodies[k]
+        if !b.active || b.ghost || b.mass <= 0.0 { continue }
+        let shape = w.placed[k]
+        let speed = std.f32.min(b.v.length(), 30.0)
+        let count = if shape.n == 0 { 1u64 } else { shape.n.to_u64() }
+        for v in 0..count {
+            let at = if shape.n == 0 { b.p } else { shape.v[v] }
+            let radius: f32 = if shape.n == 0 { b.radius } else { 0.0 }
+            let x0 = w.seg_grid.coord(at.x - radius)
+            let x1 = w.seg_grid.coord(at.x + radius)
+            let y0 = w.seg_grid.coord(at.y - radius)
+            let y1 = w.seg_grid.coord(at.y + radius)
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    let node = w.seg_grid.head[bucket(x, y)]
+                    while node != NO {
+                        let n = node.to_u64()
+                        node = w.seg_grid.next[n]
+                        if w.seg_grid.cx[n] != x || w.seg_grid.cy[n] != y { continue }
+                        let link = w.seg_grid.item[n].to_u64()
+                        if b.group != 0 && b.group == w.links[link].group { continue }
+                        if radius > 0.0 {
+                            // A circle meets a segment in several cells: take the first.
+                            let s = w.links[link]
+                            let a = w.parts[s.a.to_u64()].p
+                            let c = w.parts[s.b.to_u64()].p
+                            let grow = s.width + 0.12
+                            if std.num.max(x0, w.seg_grid.coord(std.f32.min(a.x, c.x) - grow)) != x { continue }
+                            if std.num.max(y0, w.seg_grid.coord(std.f32.min(a.y, c.y) - grow)) != y { continue }
+                        }
+                        w.against_segment(BODY + k.to_u32(), at, radius, b.friction, speed, link, v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn World.detect(mut w: World) {
+    w.stash()
+    w.body_pairs()
+    if w.parts.len() > 0 { w.particle_pairs() }
+}

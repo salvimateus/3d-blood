@@ -1,0 +1,66 @@
+/// The boundary with the browser. A game gives `Game.new(level)` and `Game.frame(input, mut frame)`.
+namespace solid
+
+struct Host {
+    game: Game
+    frame: Frame
+}
+
+@export("solid_new")
+pub fn solid_new(level: u32) -> u64 {
+    match std.hot.try_box_new(Host { game: Game.new(level), frame: Frame {} }) {
+        .Ok(handle) => handle,
+        .Err(_) => 0
+    }
+}
+
+fn copy(from: [f32], mut to: [f32]) -> u32 {
+    let n = std.num.min(from.len(), to.len())
+    for i in 0..n { to[i] = from[i] }
+    n.to_u32()
+}
+
+/// Runs one frame. `counts` receives the floats written to each stream.
+@export("solid_frame")
+pub fn solid_frame(handle: u64, input: [f32], mut back: [f32], mut back_lines: [f32], mut shapes: [f32], mut mesh: [f32], mut lines: [f32], mut front: [f32], mut fx: [f32], mut events: [f32], mut hud: [f32], mut camera: [f32], mut counts: [u32]) -> u32 {
+    let .Some(host) = std.hot.try_box_take<Host>(handle) else { return 0 }
+    if input.len() < INPUTS || counts.len() < 12 {
+        let _ = std.hot.try_box_put<Host>(handle, host)
+        return 0
+    }
+    host.frame.clear()
+    host.game.frame(read_input(input), mut host.frame)
+    counts[0] = copy(host.frame.back, mut back)
+    counts[1] = copy(host.frame.back_lines, mut back_lines)
+    counts[2] = copy(host.frame.shapes, mut shapes)
+    counts[3] = copy(host.frame.mesh, mut mesh)
+    counts[4] = copy(host.frame.lines, mut lines)
+    counts[5] = copy(host.frame.front, mut front)
+    counts[6] = copy(host.frame.fx, mut fx)
+    counts[7] = copy(host.frame.events, mut events)
+    counts[8] = copy(host.frame.hud, mut hud)
+    counts[9] = copy(host.frame.camera, mut camera)
+    let _ = std.hot.try_box_put<Host>(handle, host)
+    1
+}
+
+@export("solid_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let input: [f32; 24] = [0.0; 24]
+        let a: [f32; 64] = [0.0; 64]
+        let b: [f32; 64] = [0.0; 64]
+        let c: [f32; 64] = [0.0; 64]
+        let d: [f32; 64] = [0.0; 64]
+        let e: [f32; 64] = [0.0; 64]
+        let f: [f32; 64] = [0.0; 64]
+        let g: [f32; 64] = [0.0; 64]
+        let h: [f32; 64] = [0.0; 64]
+        let i: [f32; 64] = [0.0; 64]
+        let j: [f32; 8] = [0.0; 8]
+        let counts: [u32; 12] = [0; 12]
+        let handle = solid_new(connect)
+        return solid_frame(handle, input, mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, mut i, mut j, mut counts)
+    }
+    0
+}

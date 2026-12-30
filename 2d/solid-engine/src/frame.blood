@@ -1,0 +1,338 @@
+/// What one frame hands to the page: instance streams, the camera, events and the numbers of the HUD.
+namespace solid
+
+/// One frame of input. Positions are in normalised screen units, -1 to 1, y up.
+@derive(Copy)
+pub struct Input {
+    dt: f32 = 0.016666667
+    mx: f32 = 0.0
+    my: f32 = 0.0
+    down: bool = false
+    pressed: bool = false
+    released: bool = false
+    alt: bool = false
+    lx: f32 = 0.0
+    ly: f32 = 0.0
+    rx: f32 = 0.0
+    ry: f32 = 0.0
+    lt: f32 = 0.0
+    rt: f32 = 0.0
+    held: u32 = 0
+    hit: u32 = 0
+    wheel: f32 = 0.0
+    aspect: f32 = 1.7778
+    /// 0 mouse and keyboard, 1 gamepad, 2 touch.
+    device: u32 = 0
+    x2: f32 = 0.0
+    y2: f32 = 0.0
+    touches: u32 = 0
+    /// Drag of the pointer since the last frame, in screen units.
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+}
+
+pub const INPUTS: u64 = 24
+
+pub const BTN_A: u32 = 1
+pub const BTN_B: u32 = 2
+pub const BTN_X: u32 = 4
+pub const BTN_Y: u32 = 8
+pub const BTN_LB: u32 = 16
+pub const BTN_RB: u32 = 32
+pub const BTN_START: u32 = 64
+pub const BTN_BACK: u32 = 128
+pub const BTN_UP: u32 = 256
+pub const BTN_DOWN: u32 = 512
+pub const BTN_LEFT: u32 = 1024
+pub const BTN_RIGHT: u32 = 2048
+
+pub fn Input.has(i: Input, mask: u32) -> bool { (i.held & mask) != 0 }
+pub fn Input.tapped(i: Input, mask: u32) -> bool { (i.hit & mask) != 0 }
+
+pub fn read_input(a: [f32]) -> Input {
+    let flags = a[3].to_u64().to_u32()
+    Input {
+        dt: a[0], mx: a[1], my: a[2],
+        down: (flags & 1) != 0, pressed: (flags & 2) != 0, released: (flags & 4) != 0, alt: (flags & 8) != 0,
+        lx: a[4], ly: a[5], rx: a[6], ry: a[7], lt: a[8], rt: a[9],
+        held: a[10].to_u64().to_u32(), hit: a[11].to_u64().to_u32(),
+        wheel: a[12], aspect: a[13], device: a[14].to_u64().to_u32(),
+        x2: a[15], y2: a[16], touches: a[17].to_u64().to_u32(),
+        dx: a[18], dy: a[19]
+    }
+}
+
+pub const SHAPE_FLOATS: u64 = 32
+
+pub const HUD: u64 = 64
+
+pub struct Frame {
+    back: Vec<f32> = []
+    back_lines: Vec<f32> = []
+    shapes: Vec<f32> = []
+    mesh: Vec<f32> = []
+    lines: Vec<f32> = []
+    front: Vec<f32> = []
+    fx: Vec<f32> = []
+    events: Vec<f32> = []
+    hud: Vec<f32> = []
+    camera: Vec<f32> = []
+    /// Fraction of the next step, for interpolation.
+    alpha: f32 = 1.0
+}
+
+pub fn Frame.clear(mut f: Frame) {
+    f.back.clear()
+    f.back_lines.clear()
+    f.shapes.clear()
+    f.mesh.clear()
+    f.lines.clear()
+    f.front.clear()
+    f.fx.clear()
+    f.events.clear()
+    f.hud.clear()
+    for _ in 0..HUD { f.hud.push(0.0) }
+    f.camera.clear()
+}
+
+/// A look of a shape: material and colour, plus an optional glow, a second colour and a shadow depth.
+@derive(Copy)
+pub struct Style {
+    material: u32 = 10
+    color: f32 = 8947848.0
+    accent: f32 = 16777215.0
+    glow: f32 = 0.0
+    shadow: f32 = 0.35
+    round: f32 = 0.02
+    alpha: f32 = 1.0
+    seed: f32 = 0.0
+}
+
+fn head(mut out: Vec<f32>, p: V2, angle: f32, kind: f32, half: V2, radius: f32, s: Style, n: f32) {
+    out.push(p.x)
+    out.push(p.y)
+    out.push(angle)
+    out.push(kind)
+    out.push(half.x)
+    out.push(half.y)
+    out.push(radius)
+    out.push(s.material.to_f32())
+    out.push(s.color)
+    out.push(n)
+    out.push(s.seed)
+    out.push(s.glow)
+    out.push(s.accent)
+    out.push(s.shadow)
+    out.push(s.round)
+    out.push(s.alpha)
+}
+
+/// A rounded box.
+pub fn quad(mut out: Vec<f32>, x: f32, y: f32, hx: f32, hy: f32, angle: f32, s: Style) {
+    head(mut out, v2(x, y), angle, 0.0, v2(hx, hy), 0.0, s, 0.0)
+    for _ in 0..16 { out.push(0.0) }
+}
+
+pub fn disc(mut out: Vec<f32>, x: f32, y: f32, radius: f32, angle: f32, s: Style) {
+    head(mut out, v2(x, y), angle, 1.0, v2(radius, radius), radius, s, 0.0)
+    for _ in 0..16 { out.push(0.0) }
+}
+
+/// A convex polygon with points local to `p`, counterclockwise.
+pub fn polygon(mut out: Vec<f32>, p: V2, angle: f32, points: [V2], s: Style) {
+    let half = V2 {}
+    for i in 0..points.len() { half = v2(std.f32.max(half.x, std.f32.abs(points[i].x)), std.f32.max(half.y, std.f32.abs(points[i].y))) }
+    head(mut out, p, angle, 2.0, half, 0.0, s, std.num.min(points.len(), 8).to_u32().to_f32())
+    for i in 0..8 {
+        let v = if i < points.len() { points[i] } else { V2 {} }
+        out.push(v.x)
+        out.push(v.y)
+    }
+}
+
+/// A body as it is, between the last step and this one.
+pub fn draw_body(mut out: Vec<f32>, b: Body, alpha: f32, s: Style) {
+    let p = if b.asleep { b.p } else { b.p0.lerp(b.p, alpha) }
+    let a = if b.asleep { b.a } else { b.a0 + (b.a - b.a0) * alpha }
+    if b.n == 0 {
+        disc(mut out, p.x, p.y, b.radius, a, s)
+        return
+    }
+    let n = b.n.to_u64()
+    head(mut out, p, a, 2.0, b.half, 0.0, s, b.n.to_f32())
+    for i in 0..8 {
+        let v = if i < n { b.verts[i] } else { V2 {} }
+        out.push(v.x)
+        out.push(v.y)
+    }
+}
+
+pub fn line(mut out: Vec<f32>, a: V2, b: V2, wa: f32, wb: f32, color: f32, material: f32) {
+    out.push(a.x)
+    out.push(a.y)
+    out.push(b.x)
+    out.push(b.y)
+    out.push(wa)
+    out.push(wb)
+    out.push(color)
+    out.push(material)
+}
+
+pub fn mesh_vertex(mut out: Vec<f32>, p: V2, uv: V2, edge: f32, color: f32, material: f32) {
+    out.push(p.x)
+    out.push(p.y)
+    out.push(uv.x)
+    out.push(uv.y)
+    out.push(edge)
+    out.push(color)
+    out.push(material)
+}
+
+pub const FX_DOT: f32 = 0.0
+pub const FX_GLOW: f32 = 1.0
+pub const FX_SMOKE: f32 = 2.0
+pub const FX_SHARD: f32 = 3.0
+pub const FX_SPARK: f32 = 4.0
+pub const FX_RING: f32 = 5.0
+
+pub fn sprite(mut out: Vec<f32>, p: V2, size: f32, angle: f32, color: f32, alpha: f32, kind: f32, stretch: f32) {
+    out.push(p.x)
+    out.push(p.y)
+    out.push(size)
+    out.push(angle)
+    out.push(color)
+    out.push(alpha)
+    out.push(kind)
+    out.push(stretch)
+}
+
+/// A short-lived piece of dust, debris or light. It does not collide with anything but the floor.
+@derive(Copy)
+pub struct Spark {
+    p: V2 = V2 {}
+    v: V2 = V2 {}
+    angle: f32 = 0.0
+    spin: f32 = 0.0
+    life: f32 = 1.0
+    total: f32 = 1.0
+    size: f32 = 0.1
+    grow: f32 = 0.0
+    gravity: f32 = 1.0
+    drag: f32 = 0.5
+    color: f32 = 16777215.0
+    kind: f32 = 0.0
+}
+
+pub struct Sparks {
+    all: Vec<Spark> = []
+    rng: Rng = Rng {}
+    limit: u64 = 4000
+}
+
+pub fn Sparks.add(mut s: Sparks, move one: Spark) {
+    if s.all.len() < s.limit { s.all.push(one) }
+}
+
+/// A burst of `count` pieces around `at`.
+pub fn Sparks.burst(mut s: Sparks, at: V2, count: u32, speed: f32, size: f32, color: f32, kind: f32, life: f32) {
+    for _ in 0..count {
+        let angle = s.rng.range(0.0, 6.2831853)
+        let v = v2(std.f32.cos(angle), std.f32.sin(angle)).scale(speed * s.rng.range(0.25, 1.0))
+        let t = life * s.rng.range(0.6, 1.3)
+        let smoke = kind == FX_SMOKE
+        let spark = Spark {
+            p: at.add(v2(s.rng.range(-0.2, 0.2), s.rng.range(-0.2, 0.2))), v, angle, spin: s.rng.range(-8.0, 8.0),
+            life: t, total: t, size: size * s.rng.range(0.6, 1.4), grow: if smoke { size * 1.4 } else { 0.0 },
+            gravity: if smoke || kind == FX_GLOW { -0.04 } else { 1.0 }, drag: if smoke { 1.8 } else { 0.3 }, color, kind
+        }
+        s.add(move spark)
+    }
+}
+
+pub fn Sparks.tick(mut s: Sparks, dt: f32, gravity: f32, floor: f32) {
+    let kept: u64 = 0
+    for i in 0..s.all.len() {
+        let k = s.all[i]
+        k.life -= dt
+        if k.life <= 0.0 { continue }
+        k.v.y -= gravity * k.gravity * dt
+        k.v = k.v.scale(1.0 - std.f32.min(k.drag * dt, 0.9))
+        k.p = k.p.add(k.v.scale(dt))
+        k.angle += k.spin * dt
+        k.size += k.grow * dt
+        if k.p.y < floor && k.gravity > 0.0 {
+            k.p.y = floor
+            k.v = v2(k.v.x * 0.6, -k.v.y * 0.3)
+            k.spin *= 0.5
+        }
+        s.all[kept] = k
+        kept += 1
+    }
+    s.all.truncate(kept)
+}
+
+pub fn Sparks.draw(s: Sparks, mut out: Vec<f32>) {
+    for i in 0..s.all.len() {
+        let k = s.all[i]
+        let fade = clampf(k.life / k.total * 2.0, 0.0, 1.0)
+        let stretch: f32 = if k.kind == FX_SPARK { 1.0 + k.v.length() * 0.18 } else { 1.0 }
+        let angle = if k.kind == FX_SPARK { std.f32.atan2(k.v.y, k.v.x) } else { k.angle }
+        sprite(mut out, k.p, k.size, angle, k.color, fade, k.kind, stretch)
+    }
+}
+
+/// A view that follows a target smoothly and never shakes.
+@derive(Copy)
+pub struct Camera {
+    x: f32 = 0.0
+    y: f32 = 5.0
+    /// Half of the height of the view in metres.
+    half: f32 = 10.0
+    aspect: f32 = 1.7778
+}
+
+pub fn Camera.follow(mut c: Camera, x: f32, y: f32, half: f32, dt: f32, rate: f32) {
+    let k = 1.0 - std.f32.exp(-rate * dt)
+    c.x += (x - c.x) * k
+    c.y += (y - c.y) * k
+    c.half += (half - c.half) * k
+}
+
+/// The world point under a screen point.
+pub fn Camera.unproject(c: Camera, x: f32, y: f32) -> V2 { v2(c.x + x * c.half * c.aspect, c.y + y * c.half) }
+
+pub fn Camera.write(c: Camera, mut out: Vec<f32>, time: f32) {
+    out.push(c.x)
+    out.push(c.y)
+    out.push(c.half)
+    out.push(c.aspect)
+    out.push(time)
+}
+
+/// Fixed steps out of the time of the screen; a slow machine sees slow motion, never a long step.
+@derive(Copy)
+pub struct Clock { pending: f32 = 0.0, time: f32 = 0.0 }
+
+pub fn Clock.steps(mut c: Clock, dt: f32, step: f32, most: u32) -> u32 {
+    c.time += dt
+    c.pending += std.f32.min(dt, 0.1)
+    let n: u32 = 0
+    while c.pending >= step * 0.98 && n < most {
+        c.pending -= step
+        n += 1
+    }
+    if c.pending > step { c.pending = step }
+    if c.pending < 0.0 { c.pending = 0.0 }
+    n
+}
+
+pub fn Clock.alpha(c: Clock, step: f32) -> f32 { clampf(c.pending / step, 0.0, 1.0) }
+
+/// The sounds of a step: kind, strength, place across the screen and material.
+pub fn Frame.event(mut f: Frame, e: Event, camera: Camera) {
+    if f.events.len() >= 160 { return }
+    f.events.push(e.kind.to_f32())
+    f.events.push(e.strength)
+    f.events.push(clampf((e.p.x - camera.x) / std.f32.max(camera.half * camera.aspect, 1.0), -1.0, 1.0))
+    f.events.push(e.material.to_f32())
+}

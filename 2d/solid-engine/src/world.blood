@@ -1,0 +1,414 @@
+/// The state of one simulation: rigid bodies, particles with their elements, joints and contacts.
+namespace solid
+
+/// A participant of a contact or joint is a particle index, or a body index with this bit.
+pub const BODY: u32 = 2147483648
+
+/// A point mass of a soft body, cloth or rope. Mass 0 is pinned or moved by a script.
+@derive(Copy)
+pub struct Particle {
+    p: V2 = V2 {}
+    p0: V2 = V2 {}
+    y: V2 = V2 {}
+    v: V2 = V2 {}
+    pv: V2 = V2 {}
+    mass: f32 = 0.1
+    radius: f32 = 0.06
+    friction: f32 = 0.5
+    /// Particles and segments of one group do not collide, unless the group collides with itself.
+    group: u32 = 0
+    color: f32 = 16777215.0
+    active: bool = true
+    collide: bool = true
+    /// Share of the speed that air takes each second.
+    drag: f32 = 0.05
+    /// How much wind pushes it, for the games that have wind.
+    sail: f32 = 0.0
+}
+
+/// A distance constraint between two particles. `hard` uses the augmented multiplier; else it is a spring.
+@derive(Copy)
+pub struct Link {
+    a: u32 = 0
+    b: u32 = 0
+    rest: f32 = 0.0
+    stiffness: f32 = 1000.0
+    k: f32 = 100.0
+    lambda: f32 = 0.0
+    c0: f32 = 0.0
+    hard: bool = false
+    /// Pulls only: a rope or a thread.
+    tension: bool = false
+    /// Collides as a segment; `solid` segments have an inner side.
+    collide: bool = false
+    solid: bool = false
+    broken: bool = false
+    group: u32 = 0
+    width: f32 = 0.04
+    color: f32 = 16777215.0
+    material: u32 = 0
+    /// Strain at which it tears; 0 never.
+    tear: f32 = 0.0
+}
+
+/// A Neo-Hookean triangle: the gradients of the shape functions at rest.
+@derive(Copy)
+pub struct Tri {
+    a: u32 = 0
+    b: u32 = 0
+    c: u32 = 0
+    gb: V2 = V2 {}
+    gc: V2 = V2 {}
+    area: f32 = 0.0
+    mu: f32 = 100.0
+    lambda: f32 = 400.0
+}
+
+pub const PIN: u32 = 0
+pub const WELD: u32 = 1
+pub const ROPE: u32 = 2
+
+@derive(Copy)
+pub struct Joint {
+    a: u32 = NO
+    b: u32 = NO
+    /// Anchors: local to a body, or the world point when the participant is `NO`.
+    ra: V2 = V2 {}
+    rb: V2 = V2 {}
+    kind: u32 = 0
+    angle: f32 = 0.0
+    length: f32 = 0.0
+    k: V2 = V2 {}
+    lambda: V2 = V2 {}
+    c0: V2 = V2 {}
+    ka: f32 = 0.0
+    la: f32 = 0.0
+    ca: f32 = 0.0
+    /// Force at which it breaks; 0 never.
+    strength: f32 = 0.0
+    broken: bool = false
+    tag: u32 = 0
+}
+
+/// Up to three participants that must not approach along `n`, with Coulomb friction across it.
+@derive(Copy)
+pub struct Contact {
+    i0: u32 = NO
+    i1: u32 = NO
+    i2: u32 = NO
+    w0: f32 = 1.0
+    w1: f32 = -1.0
+    w2: f32 = 0.0
+    /// Local anchors and world arms of the two participants that may be bodies.
+    l0: V2 = V2 {}
+    l1: V2 = V2 {}
+    n: V2 = V2 {}
+    rn0: f32 = 0.0
+    rt0: f32 = 0.0
+    rn1: f32 = 0.0
+    rt1: f32 = 0.0
+    cn: f32 = 0.0
+    ct: f32 = 0.0
+    kn: f32 = 0.0
+    kt: f32 = 0.0
+    ln: f32 = 0.0
+    lt: f32 = 0.0
+    mu: f32 = 0.5
+    key: u64 = 0
+    stick: bool = false
+}
+
+/// Something that the sound and the effects react to.
+@derive(Copy)
+pub struct Event {
+    kind: u32 = 0
+    strength: f32 = 0.0
+    p: V2 = V2 {}
+    material: u32 = 0
+}
+
+pub const EVENT_HIT: u32 = 1
+pub const EVENT_BREAK: u32 = 2
+pub const EVENT_BLAST: u32 = 3
+pub const EVENT_SQUISH: u32 = 4
+pub const EVENT_SNAP: u32 = 5
+
+pub struct World {
+    bodies: Vec<Body> = []
+    parts: Vec<Particle> = []
+    links: Vec<Link> = []
+    tris: Vec<Tri> = []
+    joints: Vec<Joint> = []
+    contacts: Vec<Contact> = []
+    old: Vec<Contact> = []
+    table: Vec<u32> = []
+    body_grid: Grid
+    seg_grid: Grid
+    placed: Vec<Placed> = []
+    large: Vec<u32> = []
+    /// Adjacency of the sweep, in compressed rows: contacts and joints of each body and particle, and elements.
+    bstart: Vec<u32> = []
+    blist: Vec<u32> = []
+    pstart: Vec<u32> = []
+    plist: Vec<u32> = []
+    estart: Vec<u32> = []
+    elist: Vec<u32> = []
+    elements_dirty: bool = true
+    events: Vec<Event> = []
+    parent: Vec<u32> = []
+    h: f32 = 0.016666667
+    gravity: f32 = 10.0
+    iterations: u32 = 8
+    sleeping: bool = true
+    /// Bodies below this height leave the world.
+    floor: f32 = -30.0
+    /// Height of a solid floor that nothing may pass, and the sweep order of the step.
+    ground: f32 = -100000.0
+    order: Vec<u32> = []
+    max_speed: f32 = 60.0
+    particle_speed: f32 = 24.0
+    margin: f32 = 0.01
+    /// AVBD parameters: regularisation, warm start decay and stiffness ramp (Eq. 12, 18 and 19).
+    alpha: f32 = 0.95
+    gamma: f32 = 0.99
+    beta: f32 = 100000.0
+    k_max: f32 = 2000000.0
+}
+
+pub fn World.new() -> World {
+    World { table: Vec.filled(TABLE, NO), body_grid: Grid.new(1.6), seg_grid: Grid.new(0.6) }
+}
+
+pub fn World.add(mut w: World, move b: Body) -> u32 {
+    let id = w.bodies.len().to_u32()
+    let body = b
+    body.p0 = body.p
+    body.a0 = body.a
+    body.y = body.p
+    body.seed = ((id.to_u64() * 7919 + 13) % 1000).to_u32().to_f32() * 0.001
+    w.bodies.push(body)
+    id
+}
+
+pub fn World.particle(mut w: World, p: V2, mass: f32, radius: f32, group: u32) -> u32 {
+    let id = w.parts.len().to_u32()
+    w.parts.push(Particle { p, p0: p, y: p, mass, radius, group })
+    w.elements_dirty = true
+    id
+}
+
+pub fn World.link(mut w: World, a: u32, b: u32, stiffness: f32, hard: bool) -> u32 {
+    let id = w.links.len().to_u32()
+    let rest = w.parts[a.to_u64()].p.sub(w.parts[b.to_u64()].p).length()
+    w.links.push(Link { a, b, rest, stiffness, k: std.f32.min(stiffness, 200.0), hard, group: w.parts[a.to_u64()].group })
+    w.elements_dirty = true
+    id
+}
+
+pub fn World.triangle(mut w: World, a: u32, b: u32, c: u32, mu: f32, lambda: f32) {
+    let x0 = w.parts[a.to_u64()].p
+    let e1 = w.parts[b.to_u64()].p.sub(x0)
+    let e2 = w.parts[c.to_u64()].p.sub(x0)
+    let det = e1.cross(e2)
+    if std.f32.abs(det) < 1.0e-9 { return }
+    // Rows of the inverse of the rest edge matrix.
+    let gb = v2(e2.y, -e2.x).scale(1.0 / det)
+    let gc = v2(-e1.y, e1.x).scale(1.0 / det)
+    w.tris.push(Tri { a, b, c, gb, gc, area: std.f32.abs(det) * 0.5, mu, lambda })
+    w.elements_dirty = true
+}
+
+/// The position of an anchor of a participant.
+pub fn World.anchor(w: World, id: u32, local: V2) -> V2 {
+    if id == NO { return local }
+    if id >= BODY {
+        let b = w.bodies[(id - BODY).to_u64()]
+        return b.p.add(local.rotate(b.a))
+    }
+    w.parts[id.to_u64()].p
+}
+
+fn World.joint(mut w: World, kind: u32, a: u32, b: u32, at_a: V2, at_b: V2) -> u64 {
+    let j = Joint { a, b, kind }
+    if a != NO && a >= BODY { j.ra = w.bodies[(a - BODY).to_u64()].local(at_a) } else { j.ra = at_a }
+    if b != NO && b >= BODY { j.rb = w.bodies[(b - BODY).to_u64()].local(at_b) } else { j.rb = at_b }
+    if a != NO && a >= BODY { j.angle = w.bodies[(a - BODY).to_u64()].a }
+    if b != NO && b >= BODY { j.angle -= w.bodies[(b - BODY).to_u64()].a }
+    j.length = at_a.sub(at_b).length()
+    w.joints.push(j)
+    w.joints.len() - 1
+}
+
+/// Two participants share a point.
+pub fn World.pin(mut w: World, a: u32, b: u32, at: V2) -> u64 { w.joint(PIN, a, b, at, at) }
+/// Two participants keep their relative pose.
+pub fn World.weld(mut w: World, a: u32, b: u32, at: V2, strength: f32) -> u64 {
+    let i = w.joint(WELD, a, b, at, at)
+    w.joints[i].strength = strength
+    i
+}
+/// Two points that may not move farther apart than they are now.
+pub fn World.rope(mut w: World, a: u32, b: u32, at_a: V2, at_b: V2) -> u64 { w.joint(ROPE, a, b, at_a, at_b) }
+
+/// Wakes one body. Its sleeping neighbours hold it with the forces that they had, and wake by themselves
+/// when something fast reaches them or when they lose a contact.
+pub fn World.wake(mut w: World, i: u64) {
+    if !w.bodies[i].asleep { return }
+    w.bodies[i].asleep = false
+    w.bodies[i].still = 0
+}
+
+pub fn World.wake_near(mut w: World, at: V2, radius: f32) {
+    for k in 0..w.bodies.len() {
+        let b = w.bodies[k]
+        if b.active && b.asleep && b.p.sub(at).length() < radius + b.radius { w.wake(k) }
+    }
+}
+
+/// Lets a built stage find its resting forces, then puts every body to sleep.
+pub fn World.settle(mut w: World, steps: u32) {
+    let sleeping = w.sleeping
+    w.sleeping = false
+    // Gravity rises slowly, so that the contact forces grow before the full weight is there, and the
+    // extra iterations let the weight of a tall stack reach the ground.
+    let full = w.gravity
+    let iterations = w.iterations
+    w.iterations = std.num.max(iterations, 24)
+    for i in 0..steps {
+        w.gravity = full * std.f32.min((i + 1).to_f32() / (steps.to_f32() * 0.6), 1.0)
+        w.step()
+    }
+    w.gravity = full
+    w.iterations = iterations
+    w.sleeping = sleeping
+    w.events.clear()
+    if !sleeping { return }
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if !b.active || b.mass <= 0.0 { continue }
+        w.bodies[i].asleep = true
+        w.bodies[i].rested = b.touch
+        w.bodies[i].v = V2 {}
+        w.bodies[i].w = 0.0
+        w.bodies[i].pv = V2 {}
+    }
+}
+
+/// Takes a body out of the world and wakes what it held.
+pub fn World.remove(mut w: World, i: u64) {
+    if !w.bodies[i].active { return }
+    let at = w.bodies[i].p
+    let reach = w.bodies[i].radius + 0.2
+    w.wake(i)
+    w.bodies[i].active = false
+    w.wake_near(at, reach)
+    let id = BODY + i.to_u32()
+    for j in 0..w.joints.len() {
+        if w.joints[j].a == id || w.joints[j].b == id { w.joints[j].broken = true }
+    }
+}
+
+pub fn World.all_finite(w: World) -> bool {
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.active && !(b.p.finite() && std.f32.is_finite(b.a)) { return false }
+    }
+    for i in 0..w.parts.len() {
+        if w.parts[i].active && !w.parts[i].p.finite() { return false }
+    }
+    true
+}
+
+pub fn World.momentum(w: World) -> V2 {
+    let sum = V2 {}
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.active && b.mass > 0.0 { sum = sum.add(b.v.scale(b.mass)) }
+    }
+    for i in 0..w.parts.len() {
+        let p = w.parts[i]
+        if p.active && p.mass > 0.0 { sum = sum.add(p.v.scale(p.mass)) }
+    }
+    sum
+}
+
+/// A radial impulse with a soft edge. Speed falls with the square root of the mass, so heavy pieces move less.
+pub fn World.blast(mut w: World, at: V2, radius: f32, speed: f32) {
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if !b.active || b.mass <= 0.0 { continue }
+        let d = b.p.sub(at)
+        let l = d.length()
+        if l > radius { continue }
+        w.wake(i)
+        let fall = 1.0 - l / radius
+        let push = d.normal().scale(speed * fall / std.f32.max(std.f32.sqrt(b.mass * 2.0), 0.7))
+        w.bodies[i].v = b.v.add(push).add(v2(0.0, speed * fall * 0.15))
+        w.bodies[i].w += (b.seed - 0.5) * speed * fall
+    }
+    for i in 0..w.parts.len() {
+        let p = w.parts[i]
+        if !p.active || p.mass <= 0.0 { continue }
+        let d = p.p.sub(at)
+        let l = d.length()
+        if l > radius { continue }
+        w.parts[i].v = p.v.add(d.normal().scale(speed * (1.0 - l / radius)))
+    }
+    w.events.push(Event { kind: EVENT_BLAST, strength: speed, p: at })
+}
+
+/// Cuts a polygon by the line through `at` with normal `n`; both halves keep the motion of the whole.
+/// Returns the index of the new body, or `NO` when the line misses or a half would be a sliver.
+pub fn World.split(mut w: World, i: u64, at: V2, n: V2) -> u32 {
+    let b = w.bodies[i]
+    if b.n < 3 || !b.active { return NO }
+    let shape = place(b)
+    let left: Vec<V2> = []
+    let right: Vec<V2> = []
+    let count = b.n.to_u64()
+    for k in 0..count {
+        let p = shape.v[k]
+        let q = shape.v[(k + 1) % count]
+        let dp = n.dot(p.sub(at))
+        let dq = n.dot(q.sub(at))
+        if dp <= 0.0 { left.push(p) }
+        if dp >= 0.0 { right.push(p) }
+        if (dp < 0.0 && dq > 0.0) || (dp > 0.0 && dq < 0.0) {
+            let x = p.lerp(q, dp / (dp - dq))
+            left.push(x)
+            right.push(x)
+        }
+    }
+    if left.len() < 3 || right.len() < 3 || left.len() > VERTS || right.len() > VERTS { return NO }
+    let one = poly_body(left, b.material)
+    let two = poly_body(right, b.material)
+    let smallest = 0.06 * b.mass
+    if one.mass < smallest || two.mass < smallest { return NO }
+    let ratio = b.mass / (one.mass + two.mass)
+    one.mass *= ratio
+    two.mass *= ratio
+    one.inertia *= ratio
+    two.inertia *= ratio
+    one.v = b.velocity_at(one.p)
+    two.v = b.velocity_at(two.p)
+    one.w = b.w
+    two.w = b.w
+    one.pv = one.v
+    two.pv = two.v
+    one.color = b.color
+    two.color = b.color
+    one.kind = b.kind
+    two.kind = b.kind
+    one.tag = b.tag
+    two.tag = b.tag
+    one.health = b.health
+    two.health = b.health
+    one.seed = b.seed
+    let id = BODY + i.to_u32()
+    for j in 0..w.joints.len() {
+        if w.joints[j].a == id || w.joints[j].b == id { w.joints[j].broken = true }
+    }
+    w.wake(i)
+    w.bodies[i] = one
+    w.add(move two)
+}

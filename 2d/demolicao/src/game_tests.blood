@@ -1,0 +1,58 @@
+namespace solid
+
+fn play(mut g: Game, steps: u32, input: Input) {
+    for _ in 0..steps {
+        g.tick(input)
+        g.world.events.clear()
+    }
+}
+
+fn moved(g: Game) -> (f32, u32) {
+    let worst: f32 = 0.0
+    let count: u32 = 0
+    for i in 0..g.home.len() {
+        let b = g.world.bodies[i]
+        if !b.active || b.mass <= 0.0 || b.kind == KIND_BALL { continue }
+        let d = std.f32.abs(b.p.y - g.home[i])
+        if d > 0.3 { count += 1 }
+        worst = std.f32.max(worst, d)
+    }
+    (worst, count)
+}
+
+test "the city stands still until something hits it" {
+    let g = Game.new(0)
+    g.toggle_ball()
+    g.world.bodies[g.ball.to_u64()].active = false
+    play(mut g, 300, Input {})
+    let (worst, count) = moved(g)
+    dbg(worst)
+    dbg(count)
+    assert(worst < 0.3)
+}
+
+test "a swing demolishes and nothing explodes or passes the ground" {
+    let g = Game.new(0)
+    for i in 0..g.world.bodies.len() {
+        if g.world.bodies[i].kind == KIND_TNT { g.world.bodies[i].kind = 0 }
+    }
+    for k in 0..20u32 {
+        play(mut g, 30, Input {})
+        let (worst, count) = moved(g)
+        let fastest: f32 = 0.0
+        let low: f32 = 1.0e9
+        let awake: u32 = 0
+        for i in 0..g.world.bodies.len() {
+            let b = g.world.bodies[i]
+            if !b.active || b.mass <= 0.0 { continue }
+            if !b.asleep { awake += 1 }
+            fastest = std.f32.max(fastest, b.v.length())
+            low = std.f32.min(low, b.p.y)
+        }
+        let broken = g.broken
+        let _ = dbg("t=$k moved=$count worst=$worst fastest=$fastest low=$low awake=$awake broken=$broken")
+        assert(g.world.all_finite())
+        assert(low > -0.1)
+        assert(fastest < 45.0)
+    }
+}

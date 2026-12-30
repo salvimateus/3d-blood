@@ -1,0 +1,174 @@
+/// The three buildings: columns, beams, walls, glass and furniture, stacked from the ground.
+namespace solid
+
+pub const STOREY: f32 = 2.7
+const BEAM: f32 = 0.34
+
+pub fn pick(mut r: Rng, a: f32, b: f32, c: f32, d: f32) -> f32 {
+    let k = r.next() % 4
+    if k == 0 { a } else if k == 1 { b } else if k == 2 { c } else { d }
+}
+
+fn World.piece(mut w: World, x: f32, y: f32, hx: f32, hy: f32, material: u32, color: f32) -> u32 {
+    let b = box_body(x, y + hy, hx - 0.002, hy, material)
+    b.color = color
+    w.add(move b)
+}
+
+fn World.crate_of(mut w: World, mut r: Rng, x: f32, y: f32, s: f32) {
+    let i = w.piece(x, y, s, s, MAT_WOOD, shade(rgb(0xc98a45), r.range(0.85, 1.15)))
+    w.bodies[i.to_u64()].kind = 0
+}
+
+/// One thing to furnish a bay of width `room`, centred at `x`, standing on `y`.
+fn World.furniture(mut w: World, mut r: Rng, x: f32, y: f32, room: f32) {
+    let k = r.next() % 8
+    let paint = pick(mut r, rgb(0x2e8f8a), rgb(0xd1583c), rgb(0xe3a93b), rgb(0x6a5aa8))
+    let wood = shade(rgb(0x9b6436), r.range(0.85, 1.2))
+    if k == 0 {
+        // Table with two legs and things on it.
+        let _ = w.piece(x - 0.55, y, 0.08, 0.36, MAT_WOOD, wood)
+        let _ = w.piece(x + 0.55, y, 0.08, 0.36, MAT_WOOD, wood)
+        let _ = w.piece(x, y + 0.72, 0.75, 0.08, MAT_WOOD, wood)
+        let _ = w.piece(x - 0.3, y + 0.88, 0.2, 0.18, MAT_PAINT, paint)
+        let _ = w.piece(x + 0.3, y + 0.88, 0.08, 0.12, MAT_GLASS, rgb(0xbfe9f2))
+        let lamp = ball_body(x + 0.02, y + 1.02, 0.14, MAT_PAINT)
+        lamp.color = rgb(0xf4e3b2)
+        let _ = w.add(move lamp)
+    } else if k == 1 {
+        // Sofa.
+        let _ = w.piece(x, y, 0.9, 0.2, MAT_PAINT, paint)
+        let _ = w.piece(x - 0.72, y + 0.4, 0.17, 0.3, MAT_PAINT, shade(paint, 1.1))
+        let _ = w.piece(x + 0.72, y + 0.4, 0.17, 0.2, MAT_PAINT, shade(paint, 1.1))
+        let _ = w.piece(x - 0.2, y + 0.4, 0.33, 0.13, MAT_PAINT, rgb(0xf0e2c8))
+        let _ = w.piece(x + 0.34, y + 0.4, 0.2, 0.2, MAT_PAINT, rgb(0xe8c15a))
+    } else if k == 2 {
+        // Bookshelf.
+        let _ = w.piece(x - 0.6, y, 0.09, 0.45, MAT_WOOD, wood)
+        let _ = w.piece(x + 0.6, y, 0.09, 0.45, MAT_WOOD, wood)
+        let _ = w.piece(x, y + 0.9, 0.72, 0.07, MAT_WOOD, wood)
+        for i in 0..6u32 {
+            let c = pick(mut r, rgb(0xb5433a), rgb(0x3f6fb0), rgb(0x4f8a4a), rgb(0xd9b25a))
+            let _ = w.piece(x - 0.42 + i.to_f32() * 0.17, y + 1.04, 0.075, r.range(0.18, 0.28), MAT_PAINT, c)
+        }
+    } else if k == 3 {
+        w.crate_of(mut r, x - 0.45, y, 0.36)
+        w.crate_of(mut r, x + 0.35, y, 0.36)
+        w.crate_of(mut r, x - 0.05, y + 0.72, 0.34)
+        w.crate_of(mut r, x + 0.66, y + 0.72, 0.18)
+    } else if k == 4 {
+        // Chairs around a small table.
+        for side in [-1.0f32, 1.0] {
+            let _ = w.piece(x + side * 0.82, y, 0.2, 0.24, MAT_WOOD, wood)
+            let _ = w.piece(x + side * 0.97, y + 0.48, 0.05, 0.33, MAT_WOOD, wood)
+        }
+        let _ = w.piece(x, y, 0.1, 0.34, MAT_STEEL, rgb(0x8c97a6))
+        let _ = w.piece(x, y + 0.68, 0.45, 0.06, MAT_WOOD, wood)
+        let _ = w.piece(x, y + 0.8, 0.1, 0.1, MAT_GLASS, rgb(0xbfe9f2))
+    } else if k == 5 {
+        // Fridge and counter.
+        let _ = w.piece(x - 0.55, y, 0.36, 0.85, MAT_PAINT, rgb(0xe9eef2))
+        let _ = w.piece(x + 0.35, y, 0.5, 0.4, MAT_PAINT, paint)
+        let _ = w.piece(x + 0.35, y + 0.8, 0.52, 0.06, MAT_STONE, rgb(0xd7cfc2))
+        let _ = w.piece(x + 0.2, y + 0.92, 0.16, 0.14, MAT_STEEL, rgb(0xaab4c0))
+        let pot = ball_body(x + 0.6, y + 1.05, 0.13, MAT_STEEL)
+        pot.color = rgb(0xc77a43)
+        let _ = w.add(move pot)
+    } else if k == 6 {
+        // Bed.
+        let _ = w.piece(x, y, 0.95, 0.18, MAT_WOOD, wood)
+        let _ = w.piece(x, y + 0.36, 0.92, 0.12, MAT_PAINT, rgb(0xf3ead9))
+        let _ = w.piece(x - 0.6, y + 0.6, 0.26, 0.1, MAT_PAINT, rgb(0xffffff))
+        let _ = w.piece(x + 0.25, y + 0.6, 0.62, 0.07, MAT_PAINT, paint)
+    } else {
+        // Plant and television.
+        let _ = w.piece(x - 0.6, y, 0.18, 0.2, MAT_BRICK, rgb(0xb8673f))
+        let leaves = ball_body(x - 0.6, y + 0.72, 0.32, MAT_RUBBER)
+        leaves.color = rgb(0x4c9a48)
+        let _ = w.add(move leaves)
+        let _ = w.piece(x + 0.35, y, 0.5, 0.26, MAT_WOOD, wood)
+        let _ = w.piece(x + 0.35, y + 0.52, 0.5, 0.34, MAT_STEEL, rgb(0x2a2f3a))
+    }
+}
+
+/// A short stack of bricks, two wide where `double` is set.
+fn World.brick_wall(mut w: World, mut r: Rng, x: f32, y: f32, rows: u32, color: f32) {
+    for j in 0..rows {
+        let at = y + j.to_f32() * 0.26
+        let _ = w.piece(x, at, 0.22, 0.13, MAT_BRICK, shade(color, r.range(0.86, 1.14)))
+    }
+}
+
+/// Very light pieces caught under heavy ones leave at any speed, so none is lighter than this.
+pub fn World.floor_masses(mut w: World, least: f32) {
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.mass <= 0.0 || b.mass >= least { continue }
+        w.bodies[i].inertia *= least / b.mass
+        w.bodies[i].mass = least
+    }
+}
+
+/// A building of `floors` floors and `bays` rooms of `room` metres, its left face at `x`.
+pub fn World.building(mut w: World, mut r: Rng, x: f32, floors: u32, bays: u32, room: f32, style: u32) {
+    let y: f32 = 0.0
+    let shell = if style == 0 { rgb(0xc9bda8) } else if style == 1 { rgb(0x93a7bd) } else { rgb(0xb9654a) }
+    let brick = if style == 0 { rgb(0xb5563b) } else if style == 1 { rgb(0x7d8fa6) } else { rgb(0xc06a45) }
+    let beam_material = if style == 1 { MAT_STEEL } else if style == 2 { MAT_WOOD } else { MAT_CONCRETE }
+    let beam_color = if style == 1 { rgb(0x6d7d92) } else if style == 2 { rgb(0x8d5c36) } else { rgb(0xaaa294) }
+    for floor in 0..floors {
+        let post = (STOREY - BEAM) * 0.5
+        for c in 0..=bays {
+            let at = x + c.to_f32() * room
+            let _ = w.piece(at, y, 0.24, post * 0.5, MAT_CONCRETE, shell)
+            let _ = w.piece(at, y + post, 0.24, post * 0.5, MAT_CONCRETE, shade(shell, 0.94))
+        }
+        for c in 0..bays {
+            let left = x + c.to_f32() * room
+            let mid = left + room * 0.5
+            // The two faces carry glass on a brick sill; the rooms carry furniture and half walls.
+            let outer_left = c == 0
+            let outer_right = c == bays - 1
+            if outer_left || outer_right {
+                let at = if outer_left { left + 0.47 } else { left + room - 0.47 }
+                w.brick_wall(mut r, at, y, 3, brick)
+                let pane = w.piece(at, y + 0.78, 0.07, 0.72, MAT_GLASS, rgb(0xaee3ee))
+                w.bodies[pane.to_u64()].tag = 1
+            } else if c % 2 == 0 {
+                w.brick_wall(mut r, left + 0.47, y, 7, brick)
+            }
+            let shift: f32 = if outer_left { 0.25 } else if outer_right { -0.25 } else { 0.2 }
+            if floor % 4 == 2 && c == bays / 2 {
+                for i in 0..2u32 {
+                    let tnt = w.piece(mid + shift - 0.35 + i.to_f32() * 0.7, y, 0.28, 0.34, MAT_TNT, rgb(0xd23b32))
+                    w.bodies[tnt.to_u64()].kind = KIND_TNT
+                }
+                w.crate_of(mut r, mid + shift, y + 0.68, 0.3)
+            } else {
+                w.furniture(mut r, mid + shift, y, room)
+            }
+        }
+        for c in 0..bays {
+            let left = x + c.to_f32() * room
+            let low: f32 = if c == 0 { -0.3 } else { 0.0 }
+            let high: f32 = if c == bays - 1 { 0.3 } else { 0.0 }
+            let width = room + high - low
+            let _ = w.piece(left + low + width * 0.5, y + STOREY - BEAM, width * 0.5 - 0.006, BEAM * 0.5, beam_material, shade(beam_color, r.range(0.94, 1.06)))
+        }
+        y += STOREY
+    }
+    // Roof: parapets, tanks and an aerial.
+    let width = bays.to_f32() * room
+    let parts = bays * 2
+    let each = width / parts.to_f32()
+    for c in 0..parts {
+        let _ = w.piece(x + (c.to_f32() + 0.5) * each, y, each * 0.5 - 0.004, 0.22, MAT_STONE, shade(shell, 0.85))
+    }
+    for i in 0..3u32 {
+        let tank = x + width * (0.25 + 0.25 * i.to_f32())
+        let _ = w.piece(tank - 0.4, y + 0.44, 0.09, 0.3, MAT_STEEL, rgb(0x59606b))
+        let _ = w.piece(tank + 0.4, y + 0.44, 0.09, 0.3, MAT_STEEL, rgb(0x59606b))
+        let _ = w.piece(tank, y + 1.04, 0.62, 0.45, MAT_WOOD, rgb(0x8a5a3a))
+        let _ = w.piece(tank, y + 1.94, 0.3, 0.12, MAT_STEEL, rgb(0x6a7481))
+    }
+}

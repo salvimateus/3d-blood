@@ -1,0 +1,454 @@
+/// The crane truck with its wrecking ball: the truck, the boom, the cable, the damage and the view.
+namespace solid
+
+pub const KIND_TNT: u32 = 1
+pub const KIND_BALL: u32 = 2
+pub const KIND_TRUCK: u32 = 3
+
+const STEP: f32 = 0.016666667
+const LINKS: u64 = 14
+const RIG_GROUP: u32 = 7
+const BALL_RADIUS: f32 = 1.35
+
+pub struct Game {
+    world: World
+    camera: Camera = Camera {}
+    clock: Clock = Clock {}
+    sparks: Sparks = Sparks {}
+    rng: Rng = Rng {}
+    /// Height of each body as built, to count what came down.
+    home: Vec<f32> = []
+    built: u32 = 0
+    fallen: u32 = 0
+    broken: u32 = 0
+    truck: f32 = -6.0
+    speed: f32 = 0.0
+    legs: f32 = 1.0
+    boom: f32 = 1.02
+    reach: f32 = 17.0
+    cable: f32 = 11.0
+    chassis: u32 = 0
+    cab: u32 = 0
+    weight: u32 = 0
+    tip: u32 = 0
+    link0: u32 = 0
+    first_particle: u32 = 0
+    ball: u32 = 0
+    rope: u64 = 0
+    hook: u64 = 0
+    attached: bool = true
+    zoom: f32 = 1.0
+    used_mouse: bool = false
+}
+
+fn Game.pivot(g: Game) -> V2 { v2(g.truck - 0.6, 3.5) }
+
+fn Game.tip_at(g: Game) -> V2 {
+    g.pivot().add(v2(std.f32.cos(g.boom), std.f32.sin(g.boom)).scale(g.reach))
+}
+
+fn kinematic(x: f32, y: f32, hx: f32, hy: f32) -> Body {
+    let b = box_body(x, y, hx, hy, MAT_STEEL)
+    b.freeze()
+    b.group = RIG_GROUP
+    b.kind = KIND_TRUCK
+    b
+}
+
+fn Game.build_rig(mut g: Game) {
+    let t = g.truck
+    let chassis = kinematic(t, 1.75, 4.3, 0.55)
+    g.chassis = g.world.add(move chassis)
+    let cab = kinematic(t + 3.0, 3.15, 1.25, 0.85)
+    g.cab = g.world.add(move cab)
+    let weight = kinematic(t - 3.1, 3.05, 1.15, 0.75)
+    g.weight = g.world.add(move weight)
+    // The ball starts pulled back behind the tip, so that the first swing hits at once.
+    let tip = g.tip_at()
+    let angle: f32 = -1.25
+    let dir = v2(std.f32.sin(angle), -std.f32.cos(angle))
+    let end = tip.add(dir.scale(g.cable))
+    g.first_particle = g.world.parts.len().to_u32()
+    g.link0 = g.world.links.len().to_u32()
+    for i in 0..=LINKS {
+        let f = i.to_u32().to_f32() / LINKS.to_u32().to_f32()
+        let id = g.world.particle(tip.lerp(end, f), if i == 0 { 0.0 } else { 0.3 }, 0.09, RIG_GROUP)
+        g.world.parts[id.to_u64()].drag = 0.01
+        if i == 0 { g.tip = id }
+    }
+    for i in 0..LINKS.to_u32() {
+        let l = g.world.link(g.first_particle + i, g.first_particle + i + 1, 600000.0, true)
+        g.world.links[l.to_u64()].tension = true
+        g.world.links[l.to_u64()].collide = true
+        g.world.links[l.to_u64()].width = 0.09
+    }
+    let at = end.add(dir.scale(BALL_RADIUS))
+    let ball = ball_body(at.x, at.y, BALL_RADIUS, MAT_STEEL)
+    ball.group = RIG_GROUP
+    ball.kind = KIND_BALL
+    ball.friction = 0.5
+    g.ball = g.world.add(move ball)
+    let last = g.first_particle + LINKS.to_u32()
+    g.hook = g.world.pin(last, BODY + g.ball, end)
+    g.world.joints[g.hook].rb = g.world.bodies[g.ball.to_u64()].local(end)
+    g.rope = g.world.rope(g.tip, BODY + g.ball, tip, at)
+}
+
+pub fn Game.new(level: u32) -> Game {
+    let w = World.new()
+    w.gravity = 11.0
+    w.iterations = 12
+    w.particle_speed = 45.0
+    w.max_speed = 28.0
+    w.floor = -12.0
+    w.ground = 0.0
+    let ground = box_body(60.0, -4.0, 220.0, 4.0, MAT_GROUND)
+    ground.freeze()
+    ground.color = rgb(0x6b5443)
+    ground.friction = 0.8
+    let _ = w.add(move ground)
+    let rng = Rng { state: 88172645463325252 }
+    w.building(mut rng, 14.0, 12, 4, 3.6, 0)
+    w.building(mut rng, 34.0, 17, 3, 3.6, 1)
+    w.building(mut rng, 51.0, 10, 5, 3.6, 2)
+    w.settle(90)
+    w.floor_masses(0.25)
+    let g = Game { world: w, rng }
+    for i in 0..g.world.bodies.len() {
+        if g.world.bodies[i].mass > 0.0 { g.built += 1 }
+    }
+    g.build_rig()
+    for i in 0..g.world.bodies.len() { g.home.push(g.world.bodies[i].p.y) }
+    g.camera = Camera { x: 8.0, y: 12.0, half: 17.0 }
+    g
+}
+
+/// Moves a scripted body so that it arrives at `to` at the end of the step.
+fn World.drive(mut w: World, i: u32, to: V2) {
+    let k = i.to_u64()
+    w.bodies[k].v = to.sub(w.bodies[k].p).scale(1.0 / w.h)
+}
+
+fn Game.controls(mut g: Game, input: Input) {
+    let drive = clampf(input.lx + input.dx * 0.0, -1.0, 1.0)
+    let target = drive * 6.0
+    g.speed += clampf(target - g.speed, -9.0 * STEP, 9.0 * STEP)
+    g.truck = clampf(g.truck + g.speed * STEP, -40.0, 90.0)
+    // The outriggers go up to drive and come down when the truck stops.
+    let want: f32 = if std.f32.abs(g.speed) > 0.3 || drive != 0.0 { 0.0 } else { 1.0 }
+    g.legs += clampf(want - g.legs, -3.0 * STEP, 2.0 * STEP)
+
+    let turn: f32 = input.ly * 0.75
+    let grow: f32 = (input.rt - input.lt) * 7.0 + input.rx * 7.0
+    g.boom += turn * STEP
+    g.reach += grow * STEP
+    g.cable -= input.ry * 6.0 * STEP
+    // Holding the pointer makes the tip of the boom chase it, which is how one swings the ball.
+    if input.down {
+        let aim = g.camera.unproject(input.mx, input.my).sub(g.pivot())
+        let angle = std.f32.atan2(aim.y, aim.x)
+        g.boom += clampf(angle - g.boom, -1.5 * STEP, 1.5 * STEP)
+        g.reach += clampf(aim.length() - g.reach, -12.0 * STEP, 12.0 * STEP)
+    }
+    g.cable += input.wheel * 0.9
+    g.boom = clampf(g.boom, 0.15, 2.3)
+    g.reach = clampf(g.reach, 9.0, 34.0)
+    g.cable = clampf(g.cable, 3.0, 24.0)
+    g.zoom = clampf(g.zoom * (1.0 + (if input.has(BTN_RB) { 0.9f32 } else { 0.0 } - if input.has(BTN_LB) { 0.9f32 } else { 0.0 }) * STEP), 0.6, 2.4)
+
+    if input.tapped(BTN_X) || input.tapped(BTN_A) { g.toggle_ball() }
+}
+
+/// Lets the ball fly, or catches it again with the hook.
+fn Game.toggle_ball(mut g: Game) {
+    g.attached = !g.attached
+    if g.attached {
+        let ball = g.world.bodies[g.ball.to_u64()]
+        let tip = g.tip_at()
+        // The hook comes back with the ball under the tip.
+        g.world.bodies[g.ball.to_u64()].p = tip.sub(v2(0.0, g.cable + BALL_RADIUS))
+        g.world.bodies[g.ball.to_u64()].p0 = g.world.bodies[g.ball.to_u64()].p
+        g.world.bodies[g.ball.to_u64()].v = V2 {}
+        g.world.bodies[g.ball.to_u64()].w = 0.0
+        g.world.bodies[g.ball.to_u64()].a = ball.a * 0.0
+        for i in 0..=LINKS.to_u32() {
+            let k = (g.first_particle + i).to_u64()
+            let at = tip.sub(v2(0.0, g.cable * i.to_f32() / LINKS.to_u32().to_f32()))
+            g.world.parts[k].p = at
+            g.world.parts[k].p0 = at
+            g.world.parts[k].v = V2 {}
+        }
+        g.world.joints[g.hook].rb = v2(0.0, BALL_RADIUS)
+        g.world.joints[g.hook].lambda = V2 {}
+        g.world.joints[g.rope].lambda = V2 {}
+    }
+    g.world.joints[g.hook].broken = !g.attached
+    g.world.joints[g.rope].broken = !g.attached
+}
+
+fn Game.move_rig(mut g: Game) {
+    let t = g.truck
+    g.world.drive(g.chassis, v2(t, 1.75))
+    g.world.drive(g.cab, v2(t + 3.0, 3.15))
+    g.world.drive(g.weight, v2(t - 3.1, 3.05))
+    let tip = g.tip_at()
+    let k = g.tip.to_u64()
+    g.world.parts[k].v = tip.sub(g.world.parts[k].p).scale(1.0 / STEP)
+    let rest = g.cable / LINKS.to_u32().to_f32()
+    for i in 0..LINKS.to_u32() { g.world.links[(g.link0 + i).to_u64()].rest = rest }
+    g.world.joints[g.rope].length = g.cable + BALL_RADIUS
+}
+
+/// Glass shatters, stone and wood split, and the red crates go off.
+fn Game.damage(mut g: Game) {
+    if g.used_mouse { return }
+    let breaks: u32 = 0
+    let count = g.world.bodies.len()
+    let ball = g.world.bodies[g.ball.to_u64()]
+    let impact = ball.v.length()
+    // What the ball reaches takes its speed.
+    if impact > 3.0 {
+        for i in 0..count {
+            let b = g.world.bodies[i]
+            if !b.active || b.mass <= 0.0 || b.kind == KIND_BALL { continue }
+            let d = b.p.sub(ball.p)
+            let reach = BALL_RADIUS + std.f32.min(b.half.x, b.half.y) + 0.35
+            if d.dot(d) < reach * reach {
+                g.world.wake(i)
+                g.world.bodies[i].hit = std.f32.max(b.hit, impact * 1.1)
+            }
+        }
+    }
+    for i in 0..count {
+        if breaks >= 8 || count > 3200 { break }
+        let b = g.world.bodies[i]
+        if !b.active || b.mass <= 0.0 || b.asleep || b.kind == KIND_BALL || b.hit < 3.0 { continue }
+        if b.kind == KIND_TNT {
+            if b.hit > 7.0 {
+                g.world.remove(i)
+                g.world.blast(b.p, 4.5, 9.0)
+                g.sparks.burst(b.p, 26, 13.0, 0.9, rgb(0xffb347), FX_GLOW, 0.5)
+                g.sparks.burst(b.p, 40, 18.0, 0.13, rgb(0xffdf8a), FX_SPARK, 0.7)
+                g.sparks.burst(b.p, 22, 5.0, 0.8, rgb(0x6b5a55), FX_SMOKE, 1.8)
+                g.broken += 1
+                breaks += 3
+            }
+        } else if b.material == MAT_GLASS {
+            g.shatter(i)
+            breaks += 1
+        } else if (b.material == MAT_CONCRETE || b.material == MAT_BRICK || b.material == MAT_STONE) && b.hit > 9.5 || b.material == MAT_WOOD && b.hit > 12.0 {
+            let long = if b.half.x >= b.half.y { v2(1.0, 0.0) } else { v2(0.0, 1.0) }
+            let n = long.rotate(b.a + g.rng.range(-0.45, 0.45))
+            if b.mass > 0.5 && std.f32.max(b.half.x, b.half.y) > 0.2 {
+                let other = g.world.split(i, b.p.add(n.scale(g.rng.range(-0.1, 0.1))), n)
+                if other != NO {
+                    g.home.push(g.home[i])
+                    g.broken += 1
+                    breaks += 1
+                    g.dust(b.p, b.color, 3)
+                }
+            } else if b.hit > 14.0 {
+                g.world.remove(i)
+                g.sparks.burst(b.p, 6, 5.0, 0.16, b.color, FX_SHARD, 1.0)
+                g.dust(b.p, b.color, 2)
+                g.broken += 1
+                breaks += 1
+            }
+        }
+    }
+}
+
+fn Game.dust(mut g: Game, at: V2, color: f32, count: u32) {
+    g.sparks.burst(at, count, 2.2, 0.55, shade(color, 1.2), FX_SMOKE, 1.5)
+    g.sparks.burst(at, count, 6.0, 0.11, color, FX_SHARD, 0.9)
+}
+
+fn Game.shatter(mut g: Game, i: u64) {
+    let b = g.world.bodies[i]
+    g.sparks.burst(b.p, 14, 7.0, 0.14, rgb(0xd8f6ff), FX_SHARD, 1.1)
+    g.sparks.burst(b.p, 6, 4.0, 0.2, rgb(0xbfefff), FX_GLOW, 0.3)
+    g.world.events.push(Event { kind: EVENT_BREAK, strength: b.hit, p: b.p, material: MAT_GLASS })
+    g.broken += 1
+    // Two cuts give a few real shards; the rest is the spray of sparks.
+    let other = if b.half.y > 0.25 { g.world.split(i, b.p, v2(g.rng.range(-0.5, 0.5), 1.0).normal()) } else { NO }
+    if other != NO {
+        g.home.push(g.home[i])
+    } else {
+        g.world.remove(i)
+    }
+}
+
+fn Game.tick(mut g: Game, input: Input) {
+    g.controls(input)
+    g.move_rig()
+    g.world.step()
+    g.damage()
+    g.sparks.tick(STEP, 11.0, 0.05)
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.active && !b.asleep && b.mass > 0.0 && b.hit > 6.0 && b.p.y < 1.6 && g.rng.unit() < 0.12 { g.dust(v2(b.p.x, 0.3), rgb(0xb9a893), 2) }
+    }
+}
+
+fn Game.follow(mut g: Game, input: Input) {
+    let ball = g.world.bodies[g.ball.to_u64()]
+    let tip = g.tip_at()
+    let aspect = clampf(input.aspect, 0.45, 3.0)
+    let reach_x = if ball.active && std.f32.abs(ball.p.x - g.truck) < 45.0 { ball.p.x } else { g.truck + 18.0 }
+    let left = std.f32.min(g.truck - 7.0, reach_x - 4.0)
+    // The first building is part of the view from the start.
+    let right = std.f32.max(g.truck + 37.0, reach_x + 9.0)
+    let top = std.f32.max(std.f32.max(tip.y + 3.0, 24.0), if ball.active { std.f32.min(ball.p.y + 4.0, 60.0) } else { 0.0 })
+    let bottom: f32 = -2.6
+    let half = std.f32.max((top - bottom) * 0.5, (right - left) * 0.5 / aspect) * g.zoom
+    let x = (left + right) * 0.5
+    let y = bottom + half
+    g.camera.aspect = aspect
+    g.camera.follow(x, y, std.f32.min(half, 60.0), input.dt, 1.6)
+}
+
+pub fn Game.frame(mut g: Game, input: Input, mut f: Frame) {
+    if input.tapped(BTN_Y) {
+        let camera = g.camera
+        g = Game.new(0)
+        g.camera = camera
+    }
+    let steps = g.clock.steps(input.dt, STEP, 3)
+    let once = input
+    for n in 0..steps {
+        if n > 0 {
+            once.hit = 0
+            once.wheel = 0.0
+        }
+        g.tick(once)
+        for i in 0..g.world.events.len() {
+            let e = g.world.events[i]
+            f.event(e, g.camera)
+        }
+        g.world.events.clear()
+    }
+    g.follow(input)
+    g.render(mut f)
+}
+
+fn Game.render(mut g: Game, mut f: Frame) {
+    let alpha = g.clock.alpha(STEP)
+    g.camera.write(mut f.camera, g.clock.time)
+    let awake: u32 = 0
+    let fallen: u32 = 0
+    let pieces: u32 = 0
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.mass <= 0.0 {
+            if b.material == MAT_GROUND { draw_body(mut f.shapes, b, alpha, Style { material: 9, color: b.color, accent: rgb(0x6f9a47), shadow: 0.0 }) }
+            continue
+        }
+        if !b.active {
+            if i < g.home.len() { fallen += 1 }
+            continue
+        }
+        pieces += 1
+        if !b.asleep { awake += 1 }
+        if i < g.home.len() && g.home[i] - b.p.y > 1.4 { fallen += 1 }
+        if b.kind == KIND_BALL { continue }
+        let material = if b.kind == KIND_TNT { 8 } else if b.material == MAT_CONCRETE { 0u32 } else { b.material }
+        draw_body(mut f.shapes, b, alpha, Style { material, color: b.color, accent: if b.material == MAT_BRICK { rgb(0xd8c9b4) } else { rgb(0xf4d35e) }, seed: b.seed, round: 0.03 })
+    }
+    g.fallen = fallen
+    g.draw_rig(mut f, alpha)
+    g.sparks.draw(mut f.fx)
+    f.hud[0] = pieces.to_f32()
+    f.hud[1] = awake.to_f32()
+    f.hud[2] = clampf(fallen.to_f32() * 100.0 / std.num.max(g.built, 1).to_f32(), 0.0, 100.0)
+    f.hud[3] = if g.world.all_finite() { 1.0 } else { 0.0 }
+    f.hud[4] = g.truck
+    f.hud[5] = if g.attached { 1.0 } else { 0.0 }
+    f.hud[6] = g.speed
+    f.hud[7] = g.world.bodies[g.ball.to_u64()].v.length()
+    f.hud[8] = g.built.to_f32()
+}
+
+fn beam(mut out: Vec<f32>, a: V2, b: V2, width: f32, color: f32) {
+    let d = b.sub(a)
+    let mid = a.add(b).scale(0.5)
+    quad(mut out, mid.x, mid.y, d.length() * 0.5 + width * 0.3, width, std.f32.atan2(d.y, d.x), Style { material: 14, color, round: width * 0.5 })
+}
+
+fn Game.draw_rig(g: Game, mut f: Frame, alpha: f32) {
+    let t = g.truck
+    let yellow = rgb(0xf2b233)
+    let dark = rgb(0x2b2a33)
+    // Outriggers.
+    for x in [-4.6f32, 4.6] {
+        let top = v2(t + x * 0.86, 1.55)
+        let foot = v2(t + x * 1.18, 1.3 - 1.12 * g.legs)
+        line(mut f.back_lines, top, v2(foot.x, 1.55), 0.22, 0.22, rgb(0x55586a), 0.0)
+        line(mut f.back_lines, v2(foot.x, 1.55), foot, 0.14, 0.14, rgb(0xc9ced8), 0.0)
+        quad(mut f.back, foot.x, foot.y - 0.08, 0.55, 0.14, 0.0, Style { material: 4, color: rgb(0x454958) })
+    }
+    quad(mut f.shapes, t, 1.75, 4.35, 0.55, 0.0, Style { material: 14, color: yellow, round: 0.16 })
+    for i in 0..9u32 {
+        quad(mut f.shapes, t - 3.6 + i.to_f32() * 0.9, 1.32, 0.22, 0.12, -0.6, Style { material: 10, color: dark, shadow: 0.0 })
+    }
+    // Cab with windows.
+    let cab: [V2; 5] = [v2(-1.25, -0.85), v2(1.35, -0.85), v2(1.32, 0.15), v2(0.85, 0.85), v2(-1.25, 0.85)]
+    polygon(mut f.shapes, v2(t + 3.0, 3.15), 0.0, cab, Style { material: 14, color: yellow })
+    let glass: [V2; 4] = [v2(0.02, -0.05), v2(1.06, -0.05), v2(0.7, 0.6), v2(0.02, 0.6)]
+    polygon(mut f.shapes, v2(t + 3.0, 3.15), 0.0, glass, Style { material: 15, color: rgb(0x9fd6ee), accent: dark, shadow: 0.0 })
+    quad(mut f.shapes, t + 2.3, 3.45, 0.42, 0.3, 0.0, Style { material: 15, color: rgb(0x9fd6ee), accent: dark, shadow: 0.0 })
+    disc(mut f.shapes, t + 3.95, 2.55, 0.16, 0.0, Style { material: 13, color: rgb(0xfff2b0), glow: 1.0 })
+    // Counterweight.
+    quad(mut f.shapes, t - 3.1, 3.05, 1.15, 0.75, 0.0, Style { material: 4, color: rgb(0x4a4e5e), round: 0.2 })
+    quad(mut f.shapes, t - 3.1, 3.05, 1.0, 0.11, 0.0, Style { material: 10, color: yellow, shadow: 0.0 })
+    // Wheels.
+    for x in [-3.0f32, -0.9, 2.9] {
+        let spin = -t / 0.9
+        disc(mut f.shapes, t + x, 0.92, 0.92, spin, Style { material: 6, color: rgb(0x23222a) })
+        disc(mut f.shapes, t + x, 0.92, 0.46, spin, Style { material: 4, color: rgb(0xa9b0bd), shadow: 0.0 })
+        for k in 0..5u32 {
+            let a = spin + k.to_f32() * 1.2566
+            disc(mut f.shapes, t + x + 0.29 * std.f32.cos(a), 0.92 + 0.29 * std.f32.sin(a), 0.065, 0.0, Style { material: 10, color: dark, shadow: 0.0 })
+        }
+    }
+    // Turret and lattice boom.
+    let pivot = g.pivot()
+    let tip = g.tip_at()
+    let dir = tip.sub(pivot).normal()
+    let side = dir.perp()
+    beam(mut f.shapes, pivot.sub(v2(0.0, 1.2)), pivot.add(v2(0.0, 0.1)), 0.55, rgb(0x55586a))
+    let low_a = pivot.add(side.scale(0.55))
+    let low_b = pivot.sub(side.scale(0.55))
+    let high_a = tip.add(side.scale(0.2))
+    let high_b = tip.sub(side.scale(0.2))
+    let pieces = std.f32.floor(g.reach / 1.3).to_u64().to_u32() + 1
+    for i in 0..pieces {
+        let p = i.to_f32() / pieces.to_f32()
+        let q = (i.to_f32() + 1.0) / pieces.to_f32()
+        let even = i % 2 == 0
+        line(mut f.back_lines, if even { low_a.lerp(high_a, p) } else { low_b.lerp(high_b, p) }, if even { low_b.lerp(high_b, q) } else { low_a.lerp(high_a, q) }, 0.075, 0.075, rgb(0xc98a1e), 0.0)
+    }
+    line(mut f.back_lines, low_a, high_a, 0.17, 0.12, yellow, 0.0)
+    line(mut f.back_lines, low_b, high_b, 0.17, 0.12, yellow, 0.0)
+    // Stay cable from the mast to the tip.
+    let mast = pivot.add(v2(-2.6, 2.4))
+    line(mut f.back_lines, pivot, mast, 0.14, 0.11, yellow, 0.0)
+    line(mut f.back_lines, mast, tip, 0.045, 0.045, rgb(0x2d2b36), 3.0)
+    line(mut f.back_lines, mast, v2(t - 4.0, 3.7), 0.045, 0.045, rgb(0x2d2b36), 3.0)
+    disc(mut f.shapes, pivot.x, pivot.y, 0.34, 0.0, Style { material: 4, color: rgb(0x777d8c) })
+    disc(mut f.shapes, tip.x, tip.y, 0.4, -g.cable * 2.0, Style { material: 4, color: rgb(0x8b92a1) })
+    // The cable and the ball.
+    for i in 0..LINKS.to_u32() {
+        let a = g.world.parts[(g.first_particle + i).to_u64()]
+        let b = g.world.parts[(g.first_particle + i + 1).to_u64()]
+        line(mut f.lines, a.p0.lerp(a.p, alpha), b.p0.lerp(b.p, alpha), 0.11, 0.11, rgb(0x55545f), 3.0)
+    }
+    let ball = g.world.bodies[g.ball.to_u64()]
+    if ball.active {
+        let p = ball.p0.lerp(ball.p, alpha)
+        let a = ball.a0 + (ball.a - ball.a0) * alpha
+        disc(mut f.front, p.x, p.y, BALL_RADIUS, a, Style { material: 4, color: rgb(0x4d5162) })
+        disc(mut f.front, p.x - 0.42, p.y + 0.46, 0.22, 0.0, Style { material: 13, color: rgb(0xaab4d0), alpha: 0.55, shadow: 0.0 })
+        let eye = v2(0.0, BALL_RADIUS).rotate(a)
+        disc(mut f.front, p.x + eye.x, p.y + eye.y, 0.26, a, Style { material: 4, color: rgb(0x9aa0ae), shadow: 0.0 })
+    }
+}

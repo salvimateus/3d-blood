@@ -1,0 +1,274 @@
+/// The dig site: an excavator, a mound with buried candy, a shaking sieve, a sand hopper and
+/// three candy bins fed by a chute that the player moves.
+///
+/// Bodies: 0 cab, 1 boom, 2 forearm, 3 bucket, 4 sieve, 5 chute, 6 pail.
+/// Variables: 0 and 1 bucket target, 2 bucket tilt, 3 cab x, 4 chute bin, 5 sieve phase,
+/// 6 candy in the right bin, 7 candy in a wrong bin, 8 pour carry, 9 cab speed, 10 chute end x.
+namespace fx
+
+const GROUND: f32 = 0.5
+const GRAIN: f32 = 0.022
+const CANDY: f32 = 0.075
+const PIVOT_Y: f32 = 1.95
+const BOOM: f32 = 2.7
+const ARM: f32 = 2.3
+
+fn World.kinematic(mut w: World, kind: u32, x: f32, y: f32) {
+    let _ = w.add_body(kind, KINEMATIC, x, y, 1.0)
+}
+
+pub fn game_new(level: u32) -> World {
+    let w = World.new(16.0, 9.0, 0.05, 0, 17000, 0)
+    w.grain_size(GRAIN, CANDY)
+    w.block(0.0, 0.0, 16.0, GROUND, SOIL)
+    // The sand hopper under the sieve and the three bins.
+    w.paint(8.75, GROUND, 8.75, 1.75, 0.08, METAL, true)
+    w.paint(11.75, GROUND, 11.75, 1.95, 0.08, METAL, true)
+    w.paint(12.95, GROUND, 12.95, 1.8, 0.07, METAL, true)
+    w.paint(14.0, GROUND, 14.0, 1.8, 0.07, METAL, true)
+    w.paint(15.1, GROUND, 15.1, 1.8, 0.07, METAL, true)
+    // Posts that hold the sieve, thin and behind the hopper walls.
+    w.paint(8.75, 3.6, 8.75, 4.15, 0.07, METAL, true)
+
+    w.kinematic(0, 6.6, 1.0)
+    w.capsule(-0.85, -0.25, 0.85, -0.25, 0.24, METAL)
+    w.capsule(-0.5, 0.25, 0.55, 0.25, 0.28, METAL)
+    w.capsule(0.15, 0.6, 0.5, 0.6, 0.3, METAL)
+    w.finish()
+    w.kinematic(1, 6.5, PIVOT_Y)
+    w.capsule(0.0, 0.0, BOOM, 0.0, 0.11, METAL)
+    w.finish()
+    w.kinematic(2, 5.0, 3.0)
+    w.capsule(0.0, 0.0, ARM, 0.0, 0.085, METAL)
+    w.finish()
+    w.kinematic(3, 3.6, 3.2)
+    w.capsule(-0.42, -0.46, 0.34, -0.46, 0.055, METAL)
+    w.capsule(-0.42, -0.46, -0.52, 0.02, 0.055, METAL)
+    w.capsule(0.34, -0.46, 0.56, -0.14, 0.055, METAL)
+    w.capsule(-0.52, 0.02, 0.0, 0.0, 0.045, METAL)
+    w.finish()
+
+    // The sieve: pins that let sand through and carry candy.
+    w.kinematic(4, 10.25, 3.3)
+    for k in 0u32..21 {
+        let t = k.to_f32() / 20.0
+        let x = -1.4 + t * 2.85
+        let y = 0.36 - t * 0.74
+        w.capsule(x, y, x, y, 0.024, METAL)
+    }
+    w.capsule(-1.45, 0.42, -1.4, 0.75, 0.04, METAL)
+    w.finish()
+    w.kinematic(5, 11.8, 2.75)
+    w.capsule(0.0, 0.0, 0.7, -0.75, 0.045, METAL)
+    w.finish()
+    // A loose pail.
+    w.add_body(6, DYNAMIC, 8.25, 0.95, 1.6)
+    w.capsule(-0.24, -0.3, 0.24, -0.3, 0.05, METAL)
+    w.capsule(-0.24, -0.3, -0.34, 0.25, 0.04, METAL)
+    w.capsule(0.24, -0.3, 0.34, 0.25, 0.04, METAL)
+    w.finish()
+
+    // Candy buried in the mound, then the sand around it.
+    let candy: Vec<f32> = []
+    for k in 0u32..66 {
+        let x = 0.55 + (k % 11).to_f32() * 0.35 + w.rand() * 0.1
+        let y = 0.72 + (k / 11).to_f32() * 0.3 + w.rand() * 0.06
+        if y > mound(x) - 0.12 { continue }
+        candy.push(x)
+        candy.push(y)
+        w.add_grain(x, y, CANDY, 1 + (w.rand() * 2.999).to_u32())
+    }
+    let y = GROUND + GRAIN
+    let row = 0u32
+    while y < 4.0 {
+        let x = GRAIN * 2.0 + (if row % 2 == 0 { 0.0 } else { GRAIN })
+        while x < 6.0 {
+            if y < mound(x) {
+                let free = true
+                for c in 0..candy.len() / 2 {
+                    let dx = x - candy[c * 2]
+                    let dy = y - candy[c * 2 + 1]
+                    if dx * dx + dy * dy < (CANDY + GRAIN) * (CANDY + GRAIN) {
+                        free = false
+                        break
+                    }
+                }
+                if free { w.add_grain(x, y, GRAIN, SAND) }
+            }
+            x += GRAIN * 2.03
+        }
+        y += GRAIN * 1.8
+        row += 1
+    }
+    w.vars[0] = 3.9
+    w.vars[1] = 3.6
+    w.vars[3] = 6.6
+    w.vars[10] = 12.45
+    w
+}
+
+/// Height of the starting mound.
+fn mound(x: f32) -> f32 {
+    let top = 3.7 - std.f32.abs(x - 1.6) * 0.6
+    GROUND + std.f32.max(std.f32.min(top, 3.2), 0.0)
+}
+
+/// Velocity that brings a kinematic body to a pose in one step, within a speed limit.
+fn World.steer(mut w: World, b: u64, x: f32, y: f32, a: f32) {
+    let body = w.bodies[b]
+    w.bodies[b].vx = clampf((x - body.x) / w.dt, -3.0, 3.0)
+    w.bodies[b].vy = clampf((y - body.y) / w.dt, -3.0, 3.0)
+    let turn = a - body.a
+    if turn > 3.14159 { turn -= 6.28318 }
+    if turn < -3.14159 { turn += 6.28318 }
+    w.bodies[b].w = clampf(turn / w.dt, -2.6, 2.6)
+}
+
+/// Input: 1 and 2 pointer, 3 and 4 buttons, 5 tool (0 excavator, 1 sand, 2 candy), 6 drive,
+/// 8 and 9 bucket stick, 10 and 11 triggers, 12 held (16 and 32 tilt), 13 pressed (1 chute).
+pub fn game_step(mut w: World, input: [f32]) {
+    let tool = input[5].to_u32()
+    let held = input[12].to_u32()
+    let pressed = input[13].to_u32()
+    let device = input[15]
+
+    // Drive the cab.
+    let drive = clampf(input[6], -1.0, 1.0)
+    w.vars[9] += clampf(drive * 1.6 - w.vars[9], -4.0 * w.dt, 4.0 * w.dt)
+    w.vars[3] = clampf(w.vars[3] + w.vars[9] * w.dt, 5.9, 7.45)
+
+    // The bucket goes to the pointer, or moves with the stick.
+    if device > 1.5 {
+        w.vars[0] += input[8] * w.dt * 2.6
+        w.vars[1] += input[9] * w.dt * 2.6
+    } else if tool == 0 && (std.f32.abs(input[1] - w.vars[11]) + std.f32.abs(input[2] - w.vars[12]) > 0.001 || input[3] > 0.5 || input[4] > 0.5) {
+        w.vars[0] = input[1]
+        w.vars[1] = input[2]
+    }
+    w.vars[11] = input[1]
+    w.vars[12] = input[2]
+
+    let px = w.vars[3] - 0.15
+    let tx = clampf(w.vars[0], 0.65, 11.6)
+    let ty = clampf(w.vars[1], GROUND + 0.56, 6.6)
+    // It stays clear of the machines on the right and of its own cab.
+    if tx > 8.1 { ty = std.f32.max(ty, 4.65) }
+    if std.f32.abs(tx - w.vars[3]) < 1.7 { ty = std.f32.max(ty, 3.0) }
+    let dx = tx - px
+    let dy = ty - PIVOT_Y
+    let d = clampf(length(dx, dy), 1.1, BOOM + ARM - 0.05)
+    let reach = std.f32.atan2(dy, dx)
+    let bend = std.f32.acos(clampf((BOOM * BOOM + d * d - ARM * ARM) / (2.0 * BOOM * d), -1.0, 1.0))
+    // The elbow stays on top.
+    let a1 = if dx < 0.0 { reach - bend } else { reach + bend }
+    let ex = px + std.f32.cos(a1) * BOOM
+    let ey = PIVOT_Y + std.f32.sin(a1) * BOOM
+    let hx = px + std.f32.cos(reach) * d
+    let hy = PIVOT_Y + std.f32.sin(reach) * d
+    let a2 = std.f32.atan2(hy - ey, hx - ex)
+
+    // Tilt: a button turns the bucket, letting go levels it again.
+    let turn = 0.0f32
+    if (tool == 0 && input[3] > 0.5 && device < 1.5) || held & 16 != 0 || input[11] > 0.3 { turn += 1.0 }
+    if (tool == 0 && input[4] > 0.5 && device < 1.5) || held & 32 != 0 || input[10] > 0.3 { turn -= 1.0 }
+    if turn != 0.0 { w.vars[2] = clampf(w.vars[2] + turn * 2.3 * w.dt, -2.5, 1.35) }
+    else { w.vars[2] -= clampf(w.vars[2], -1.6 * w.dt, 1.6 * w.dt) }
+
+    w.steer(0, w.vars[3], 1.0, 0.0)
+    w.steer(1, px, PIVOT_Y, a1)
+    let elbow = w.bodies[1]
+    w.steer(2, px + std.f32.cos(elbow.a) * BOOM, PIVOT_Y + std.f32.sin(elbow.a) * BOOM, a2)
+    let fore = w.bodies[2]
+    w.steer(3, fore.x + std.f32.cos(fore.a) * ARM, fore.y + std.f32.sin(fore.a) * ARM, w.vars[2])
+
+    // The sieve shakes, and the chute turns to the chosen bin.
+    if pressed & 1 != 0 {
+        w.vars[4] = (w.vars[4] + 1.0) % 3.0
+        w.emit(4, 1.0, 12.0)
+    }
+    w.vars[5] += w.dt * 38.0
+    w.steer(4, 10.25 + std.f32.sin(w.vars[5]) * 0.016, 3.3 + std.f32.cos(w.vars[5]) * 0.006, 0.0)
+    w.vars[10] += clampf(12.5 + w.vars[4] * 1.05 - w.vars[10], -3.0 * w.dt, 3.0 * w.dt)
+    // The chute is as long as its bin is far.
+    let cx = w.vars[10] - 11.8
+    let part = w.bodies[5].first
+    w.parts[part].lbx = cx
+    w.parts[part].lby = -0.72
+    w.bodies[5].radius = length(cx, 0.72) + 0.05
+    w.steer(5, 11.8 + std.f32.sin(w.vars[5]) * 0.01, 2.75, 0.0)
+
+    // The shake walks the candy down the sieve.
+    for i in 0..w.grains.n {
+        if w.grains.kind[i] == SAND { continue }
+        let x = w.grains.x[i]
+        if x < 8.8 || x > 11.8 { continue }
+        let above = w.grains.y[i] - (3.66 - (x - 8.85) * 0.26)
+        if above < -0.06 || above > 0.2 { continue }
+        if w.grains.x[i] - w.grains.ox[i] < 0.0028 { w.grains.ox[i] = w.grains.x[i] - 0.0032 }
+    }
+
+    // Pour sand or candy at the pointer.
+    if (tool == 1 || tool == 2) && (input[3] > 0.5 || input[11] > 0.3) {
+        let x = input[1]
+        let y = input[2]
+        if tool == 1 {
+            for k in 0u32..18 {
+                let gx = x + (w.rand() - 0.5) * 0.26
+                let gy = y + (w.rand() - 0.5) * 0.2
+                if w.distance(gx, gy) > GRAIN && !w.inside_body(gx, gy, GRAIN) { w.add_grain(gx, gy, GRAIN, SAND) }
+            }
+            if w.steps % 6 == 0 { w.emit(5, 1.0, x) }
+        } else if w.steps % 8 == 0 && w.distance(x, y) > CANDY && !w.inside_body(x, y, CANDY) {
+            w.add_grain(x + (w.rand() - 0.5) * 0.05, y, CANDY, 1 + (w.rand() * 2.999).to_u32())
+            w.emit(3, 1.0, x)
+        }
+    }
+
+    // The pail comes back when it leaves the world of the excavator.
+    let pail = w.bodies[6]
+    if pail.y < 0.0 || pail.y > 9.0 || pail.x < 0.0 || pail.x > 16.0 {
+        w.bodies[6].x = 8.25
+        w.bodies[6].y = 5.5
+        w.bodies[6].vx = 0.0
+        w.bodies[6].vy = 0.0
+    }
+
+    // Count the candy in the bins, and the noise of the moving sand.
+    if w.steps % 15 == 0 {
+        let good = 0.0f32
+        let bad = 0.0f32
+        for i in 0..w.grains.n {
+            let kind = w.grains.kind[i]
+            if kind == SAND { continue }
+            let x = w.grains.x[i]
+            if x < 11.85 || x > 15.1 || w.grains.y[i] > 1.75 { continue }
+            let bin = if x < 12.95 { 1u32 } else if x < 14.0 { 2u32 } else { 3u32 }
+            if bin == kind { good += 1.0 } else { bad += 1.0 }
+        }
+        if good > w.vars[6] { w.emit(7, 1.0, 12.0) }
+        w.vars[6] = good
+        w.vars[7] = bad
+    }
+    if w.steps % 6 == 0 {
+        let moving = 0.0f32
+        for i in 0..w.grains.n {
+            let vx = w.grains.x[i] - w.grains.ox[i]
+            let vy = w.grains.y[i] - w.grains.oy[i]
+            if vx * vx + vy * vy > 0.000004 { moving += 1.0 }
+        }
+        w.vars[13] = moving
+    }
+}
+
+/// HUD: 16 right candy, 17 wrong candy, 18 chute bin, 19 moving grains, 20 bucket tilt,
+/// 21 and 22 pivot, 23 cab x.
+pub fn game_hud(w: World, mut hud: [f32]) {
+    hud[16] = w.vars[6]
+    hud[17] = w.vars[7]
+    hud[18] = w.vars[4]
+    hud[19] = w.vars[13]
+    hud[20] = w.vars[2]
+    hud[21] = w.vars[3] - 0.15
+    hud[22] = PIVOT_Y
+    hud[23] = w.vars[3]
+}

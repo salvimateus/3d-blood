@@ -1,0 +1,232 @@
+/// Broadphase on a hashed grid, and the narrowphase of polygons and circles.
+namespace solid
+
+const BUCKETS: u64 = 32768
+
+/// Cells of a grid hashed into a fixed table; an item sits in every cell that its box covers.
+pub struct Grid {
+    cell: f32 = 1.0
+    head: Vec<u32> = []
+    next: Vec<u32> = []
+    item: Vec<u32> = []
+    cx: Vec<i32> = []
+    cy: Vec<i32> = []
+}
+
+pub fn Grid.new(cell: f32) -> Grid {
+    Grid { cell, head: Vec.filled(BUCKETS, NO) }
+}
+
+pub fn Grid.clear(mut g: Grid) {
+    for i in 0..BUCKETS { g.head[i] = NO }
+    g.next.clear()
+    g.item.clear()
+    g.cx.clear()
+    g.cy.clear()
+}
+
+@inline
+pub fn Grid.coord(g: Grid, x: f32) -> i32 { std.f32.floor(clampf(x / g.cell, -30000.0, 30000.0)).to_i64().to_i32() }
+
+@inline
+@overflow(wrap)
+pub fn bucket(x: i32, y: i32) -> u64 {
+    let h = x.to_i64().to_u64() * 73856093 ^ y.to_i64().to_u64() * 19349663
+    h % BUCKETS
+}
+
+pub fn Grid.add(mut g: Grid, x: i32, y: i32, value: u32) {
+    let b = bucket(x, y)
+    let id = g.item.len().to_u32()
+    g.item.push(value)
+    g.cx.push(x)
+    g.cy.push(y)
+    g.next.push(g.head[b])
+    g.head[b] = id
+}
+
+pub fn Grid.insert(mut g: Grid, low: V2, high: V2, value: u32) {
+    let x0 = g.coord(low.x)
+    let x1 = g.coord(high.x)
+    let y0 = g.coord(low.y)
+    let y1 = g.coord(high.y)
+    for x in x0..=x1 {
+        for y in y0..=y1 { g.add(x, y, value) }
+    }
+}
+
+/// One contact point between two shapes: the point on each, and the normal from the second to the first.
+@derive(Copy)
+pub struct Hit {
+    pa: V2 = V2 {}
+    pb: V2 = V2 {}
+    n: V2 = V2 {}
+    feature: u32 = 0
+}
+
+@derive(Copy)
+pub struct Hits {
+    count: u32 = 0
+    a: Hit = Hit {}
+    b: Hit = Hit {}
+}
+
+/// A shape placed in the world.
+@derive(Copy)
+pub struct Placed {
+    n: u32 = 0
+    p: V2 = V2 {}
+    radius: f32 = 0.0
+    v: [V2; 8] = [V2 {}; 8]
+    m: [V2; 8] = [V2 {}; 8]
+}
+
+pub fn place(b: Body) -> Placed {
+    let out = Placed { n: b.n, p: b.p, radius: b.radius }
+    let c = std.f32.cos(b.a)
+    let s = std.f32.sin(b.a)
+    for i in 0..b.n.to_u64() {
+        out.v[i] = b.p.add(b.verts[i].turn(c, s))
+        out.m[i] = b.normals[i].turn(c, s)
+    }
+    out
+}
+
+/// The face of `a` that separates `b` the most, and by how much.
+fn face_gap(a: Placed, b: Placed) -> (f32, u64) {
+    let best: f32 = -1.0e9
+    let face: u64 = 0
+    for i in 0..a.n.to_u64() {
+        let n = a.m[i]
+        let at = a.v[i]
+        let low: f32 = 1.0e9
+        for k in 0..b.n.to_u64() { low = std.f32.min(low, n.dot(b.v[k].sub(at))) }
+        if low > best {
+            best = low
+            face = i
+        }
+    }
+    (best, face)
+}
+
+fn push_hit(mut out: Hits, h: Hit) {
+    if out.count == 0 { out.a = h } else if out.count == 1 { out.b = h } else { return }
+    out.count += 1
+}
+
+/// Contact points of two convex polygons closer than `margin` (separating axis and clipping).
+pub fn polygons(a: Placed, b: Placed, margin: f32) -> Hits {
+    let out = Hits {}
+    let (ga, fa) = face_gap(a, b)
+    if ga > margin { return out }
+    let (gb, fb) = face_gap(b, a)
+    if gb > margin { return out }
+    let flip = gb > ga + 0.002
+    let r = if flip { b } else { a }
+    let o = if flip { a } else { b }
+    let face = if flip { fb } else { fa }
+    let n = r.m[face]
+    let r0 = r.v[face]
+    let r1 = r.v[(face + 1) % r.n.to_u64()]
+
+    // The edge of the other shape that faces this one most directly.
+    let edge: u64 = 0
+    let least: f32 = 1.0e9
+    for i in 0..o.n.to_u64() {
+        let d = n.dot(o.m[i])
+        if d < least {
+            least = d
+            edge = i
+        }
+    }
+    let next = (edge + 1) % o.n.to_u64()
+    let p0 = o.v[edge]
+    let p1 = o.v[next]
+    let id0 = edge.to_u32()
+    let id1 = next.to_u32()
+
+    let t = r1.sub(r0).normal()
+    // Keep the part of the incident edge that lies between the ends of the reference face.
+    let d0 = t.dot(p0.sub(r0))
+    let d1 = t.dot(p1.sub(r0))
+    let length = t.dot(r1.sub(r0))
+    let s0: f32 = 0.0
+    let s1: f32 = 1.0
+    let span = d1 - d0
+    if std.f32.abs(span) < 1.0e-9 {
+        if d0 < 0.0 || d0 > length { return out }
+    } else {
+        let enter = (0.0 - d0) / span
+        let leave = (length - d0) / span
+        s0 = std.f32.max(s0, std.f32.min(enter, leave))
+        s1 = std.f32.min(s1, std.f32.max(enter, leave))
+    }
+    if s1 < s0 { return out }
+    let q: [V2; 2] = [p0.lerp(p1, s0), p0.lerp(p1, s1)]
+    let ids: [u32; 2] = [id0, id1]
+    for k in 0..2 {
+        let gap = n.dot(q[k].sub(r0))
+        if gap > margin { continue }
+        let on = q[k].sub(n.scale(gap))
+        let feature = face.to_u32() * 64 + ids[k] * 2 + if flip { 1 } else { 0 }
+        let h = if flip {
+            Hit { pa: q[k], pb: on, n, feature }
+        } else {
+            Hit { pa: on, pb: q[k], n: n.neg(), feature }
+        }
+        push_hit(mut out, h)
+    }
+    out
+}
+
+/// Nearest point of a polygon to `p`: the signed distance, the outward normal and the face.
+pub fn nearest(a: Placed, p: V2) -> (f32, V2, u64) {
+    let best: f32 = -1.0e9
+    let face: u64 = 0
+    for i in 0..a.n.to_u64() {
+        let d = a.m[i].dot(p.sub(a.v[i]))
+        if d > best {
+            best = d
+            face = i
+        }
+    }
+    let n = a.m[face]
+    if best <= 0.0 { return (best, n, face) }
+    let v0 = a.v[face]
+    let v1 = a.v[(face + 1) % a.n.to_u64()]
+    let e = v1.sub(v0)
+    let t = clampf(p.sub(v0).dot(e) / std.f32.max(e.dot(e), 1.0e-9), 0.0, 1.0)
+    let d = p.sub(v0.add(e.scale(t)))
+    let l = d.length()
+    if l < 1.0e-6 { return (best, n, face) }
+    (l, d.scale(1.0 / l), face)
+}
+
+/// Contact of a polygon `a` with a circle `b`.
+pub fn polygon_circle(a: Placed, b: Placed, margin: f32) -> Hits {
+    let out = Hits {}
+    let (d, n, face) = nearest(a, b.p)
+    if d - b.radius > margin { return out }
+    push_hit(mut out, Hit { pa: b.p.sub(n.scale(d)), pb: b.p.sub(n.scale(b.radius)), n: n.neg(), feature: face.to_u32() })
+    out
+}
+
+pub fn circles(a: Placed, b: Placed, margin: f32) -> Hits {
+    let out = Hits {}
+    let d = a.p.sub(b.p)
+    let l = d.length()
+    if l - a.radius - b.radius > margin { return out }
+    let n = if l < 1.0e-6 { v2(0.0, 1.0) } else { d.scale(1.0 / l) }
+    push_hit(mut out, Hit { pa: a.p.sub(n.scale(a.radius)), pb: b.p.add(n.scale(b.radius)), n })
+    out
+}
+
+pub fn collide(a: Placed, b: Placed, margin: f32) -> Hits {
+    if a.n > 0 && b.n > 0 { return polygons(a, b, margin) }
+    if a.n == 0 && b.n == 0 { return circles(a, b, margin) }
+    if a.n > 0 { return polygon_circle(a, b, margin) }
+    let flipped = polygon_circle(b, a, margin)
+    if flipped.count == 0 { return flipped }
+    let h = flipped.a
+    Hits { count: 1, a: Hit { pa: h.pb, pb: h.pa, n: h.n.neg(), feature: h.feature } }
+}

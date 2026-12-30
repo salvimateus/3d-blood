@@ -1,0 +1,223 @@
+/// The shared state of the 2D engine: grid, terrain, emitters and the solvers that a game turns on.
+///
+/// Units are metres, y points up. The grid has a closed border of one cell, so no loop checks bounds:
+/// cell (i, j) covers [(i-1)h, ih] x [(j-1)h, jh], node (i, j) lies at ((i-1)h, (j-1)h).
+namespace fx
+
+pub const GRAVITY: f32 = 9.8
+/// Water particles that fill one cell at rest.
+pub const PPC: f32 = 4.0
+
+pub const ROCK: u32 = 1
+pub const SOIL: u32 = 2
+pub const METAL: u32 = 3
+pub const WOOD: u32 = 4
+pub const GLASS: u32 = 5
+pub const STONE: u32 = 6
+
+pub struct Grid {
+    nx: u64
+    ny: u64
+    w: u64
+    cells: u64
+    h: f32
+    inv: f32
+    width: f32
+    height: f32
+}
+
+pub fn Grid.new(width: f32, height: f32, h: f32) -> Grid {
+    let nx = (width / h + 0.5).to_u64()
+    let ny = (height / h + 0.5).to_u64()
+    Grid { nx, ny, w: nx + 2, cells: (nx + 2) * (ny + 3), h, inv: 1.0 / h, width, height }
+}
+
+/// A region that creates water.
+@derive(Copy)
+pub struct Source {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+    half: f32 = 0.1
+    /// Particles per second.
+    rate: f32 = 0.0
+    carry: f32 = 0.0
+}
+
+/// A rectangle that removes water. Its cells are open to the air, so water flows into it.
+@derive(Copy)
+pub struct Sink {
+    x0: f32 = 0.0
+    y0: f32 = 0.0
+    x1: f32 = 0.0
+    y1: f32 = 0.0
+    on: bool = false
+    /// Water removed since the start, in particles.
+    taken: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Event {
+    kind: u32
+    strength: f32
+    x: f32
+}
+
+pub struct World {
+    grid: Grid
+    /// Signed distance of the terrain at the nodes, negative inside.
+    sdf: Vec<f32>
+    material: Vec<u32>
+    terrain_version: u32 = 1
+    bodies: Vec<Body>
+    parts: Vec<Part>
+    water: Water
+    grains: Grains
+    goo: Goo
+    sources: Vec<Source>
+    sinks: Vec<Sink>
+    events: Vec<Event>
+    /// Values that only the game reads and writes.
+    vars: Vec<f32>
+    /// Gravity; a game turns it to tilt the world.
+    gx: f32 = 0.0
+    gy: f32 = -9.8
+    time: f32 = 0.0
+    dt: f32 = 0.0166667
+    steps: u32 = 0
+    random: u32 = 2463534242
+}
+
+pub fn World.new(width: f32, height: f32, h: f32, water: u64, grains: u64, goo: u64) -> World {
+    let grid = Grid.new(width, height, h)
+    let nodes = grid.cells
+    World {
+        sdf: Vec.filled(nodes, 100.0f32),
+        material: Vec.filled(nodes, 1u32),
+        bodies: [], parts: [],
+        water: Water.new(grid, water),
+        grains: Grains.new(grains),
+        goo: Goo.new(goo),
+        sources: [], sinks: [], events: [],
+        vars: Vec.filled(128u64, 0.0f32),
+        grid,
+    }
+}
+
+/// xorshift32, a value in [0, 1).
+@overflow(wrap)
+pub fn World.rand(mut w: World) -> f32 {
+    let x = w.random
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    w.random = x
+    (x >> 8).to_f32() / 16777216.0
+}
+
+pub fn World.emit(mut w: World, kind: u32, strength: f32, x: f32) {
+    if w.events.len() < 24 { w.events.push(Event { kind, strength, x }) }
+}
+
+pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn length(x: f32, y: f32) -> f32 { std.f32.sqrt(x * x + y * y) }
+
+/// Distance from a point to the segment a b.
+pub fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let dx = bx - ax
+    let dy = by - ay
+    let l = dx * dx + dy * dy
+    let t = if l > 0.0 { clampf(((px - ax) * dx + (py - ay) * dy) / l, 0.0, 1.0) } else { 0.0 }
+    length(px - ax - dx * t, py - ay - dy * t)
+}
+
+/// Bilinear terrain distance at a point.
+pub fn World.distance(w: World, x: f32, y: f32) -> f32 {
+    let g = w.grid
+    let gx = clampf(x * g.inv + 1.0, 0.0, g.nx.to_f32() + 0.999)
+    let gy = clampf(y * g.inv + 1.0, 0.0, g.ny.to_f32() + 0.999)
+    let i = gx.to_u64()
+    let j = gy.to_u64()
+    let fx = gx - i.to_f32()
+    let fy = gy - j.to_f32()
+    let c = i + g.w * j
+    let low = w.sdf[c] * (1.0 - fx) + w.sdf[c + 1] * fx
+    let high = w.sdf[c + g.w] * (1.0 - fx) + w.sdf[c + g.w + 1] * fx
+    low * (1.0 - fy) + high * fy
+}
+
+@derive(Copy)
+pub struct Probe {
+    d: f32
+    nx: f32
+    ny: f32
+}
+
+/// Distance and outward normal of the terrain or the closed border of the domain.
+pub fn World.probe(w: World, x: f32, y: f32) -> Probe {
+    let g = w.grid
+    let e = g.h * 0.5
+    let d = w.distance(x, y)
+    let gx = w.distance(x + e, y) - w.distance(x - e, y)
+    let gy = w.distance(x, y + e) - w.distance(x, y - e)
+    let l = length(gx, gy)
+    let best = Probe { d, nx: if l > 0.000001 { gx / l } else { 0.0 }, ny: if l > 0.000001 { gy / l } else { 1.0 } }
+    if x < best.d { best = Probe { d: x, nx: 1.0, ny: 0.0 } }
+    if g.width - x < best.d { best = Probe { d: g.width - x, nx: -1.0, ny: 0.0 } }
+    if y < best.d { best = Probe { d: y, nx: 0.0, ny: 1.0 } }
+    if g.height - y < best.d { best = Probe { d: g.height - y, nx: 0.0, ny: -1.0 } }
+    best
+}
+
+/// Adds (or removes, with `add` false) a thick segment to the terrain.
+pub fn World.paint(mut w: World, ax: f32, ay: f32, bx: f32, by: f32, r: f32, material: u32, add: bool) {
+    let g = w.grid
+    let pad = r + g.h * 4.0
+    let i0 = clampf((std.f32.min(ax, bx) - pad) * g.inv + 1.0, 0.0, g.nx.to_f32() + 1.0).to_u64()
+    let i1 = clampf((std.f32.max(ax, bx) + pad) * g.inv + 2.0, 0.0, g.nx.to_f32() + 1.0).to_u64()
+    let j0 = clampf((std.f32.min(ay, by) - pad) * g.inv + 1.0, 0.0, g.ny.to_f32() + 1.0).to_u64()
+    let j1 = clampf((std.f32.max(ay, by) + pad) * g.inv + 2.0, 0.0, g.ny.to_f32() + 1.0).to_u64()
+    for j in j0..=j1 {
+        for i in i0..=i1 {
+            let c = i + g.w * j
+            let x = (i.to_f32() - 1.0) * g.h
+            let y = (j.to_f32() - 1.0) * g.h
+            let d = segment_distance(x, y, ax, ay, bx, by) - r
+            if add {
+                if d < w.sdf[c] {
+                    w.sdf[c] = d
+                    if d < g.h { w.material[c] = material }
+                }
+            } else if 0.0 - d > w.sdf[c] {
+                // Metal and glass are part of the machine: digging does not remove them.
+                if w.material[c] == METAL || w.material[c] == GLASS { continue }
+                w.sdf[c] = 0.0 - d
+            }
+        }
+    }
+    w.terrain_version += 1
+}
+
+/// Adds a solid axis-aligned box.
+pub fn World.block(mut w: World, x0: f32, y0: f32, x1: f32, y1: f32, material: u32) {
+    let g = w.grid
+    for j in 0..g.ny + 2 {
+        for i in 0..g.w {
+            let x = (i.to_f32() - 1.0) * g.h
+            let y = (j.to_f32() - 1.0) * g.h
+            let dx = std.f32.max(x0 - x, x - x1)
+            let dy = std.f32.max(y0 - y, y - y1)
+            let d = if dx > 0.0 && dy > 0.0 { length(dx, dy) } else { std.f32.max(dx, dy) }
+            let c = i + g.w * j
+            if d < w.sdf[c] {
+                w.sdf[c] = d
+                if d < g.h { w.material[c] = material }
+            }
+        }
+    }
+    w.terrain_version += 1
+}

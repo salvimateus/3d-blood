@@ -1,0 +1,365 @@
+/// Sand and candy as position based grains with Coulomb friction. A blade is a capsule that
+/// remembers on which side each grain was, so that no grain ever crosses metal.
+namespace fx
+
+pub const SAND: u32 = 0
+pub const SALT: u32 = 4
+
+pub struct Grains {
+    capacity: u64
+    n: u64 = 0
+    x: Vec<f32>
+    y: Vec<f32>
+    ox: Vec<f32>
+    oy: Vec<f32>
+    r: Vec<f32>
+    kind: Vec<u32>
+    touch: Vec<u32>
+    /// Grid of cells of one small grain diameter.
+    cell: f32 = 0.1
+    small: f32 = 0.05
+    big: f32 = 0.05
+    cw: u64 = 1
+    ch: u64 = 1
+    start: Vec<u32>
+    order: Vec<u32>
+    key: Vec<u32>
+    /// Static and kinetic friction.
+    mus: f32 = 0.75
+    muk: f32 = 0.6
+}
+
+pub fn Grains.new(capacity: u64) -> Grains {
+    Grains {
+        capacity,
+        x: zeros(capacity), y: zeros(capacity), ox: zeros(capacity), oy: zeros(capacity), r: zeros(capacity),
+        kind: flags(capacity), touch: flags(capacity), start: [], order: flags(capacity), key: flags(capacity),
+    }
+}
+
+/// Sets the radius of a small grain and builds the neighbor grid for it.
+pub fn World.grain_size(mut w: World, small: f32, big: f32) {
+    w.grains.small = small
+    w.grains.big = big
+    w.grains.cell = small * 2.2
+    w.grains.cw = (w.grid.width / w.grains.cell).to_u64() + 1
+    w.grains.ch = (w.grid.height / w.grains.cell).to_u64() + 1
+    w.grains.start = flags(w.grains.cw * w.grains.ch + 1)
+}
+
+pub fn World.add_grain(mut w: World, x: f32, y: f32, r: f32, kind: u32) {
+    if w.grains.n >= w.grains.capacity { return }
+    let n = w.grains.n
+    w.grains.x[n] = x
+    w.grains.y[n] = y
+    w.grains.ox[n] = x
+    w.grains.oy[n] = y
+    w.grains.r[n] = r
+    w.grains.kind[n] = kind
+    w.grains.n += 1
+}
+
+pub fn World.remove_grain(mut w: World, i: u64) {
+    let last = w.grains.n - 1
+    w.grains.x[i] = w.grains.x[last]
+    w.grains.y[i] = w.grains.y[last]
+    w.grains.ox[i] = w.grains.ox[last]
+    w.grains.oy[i] = w.grains.oy[last]
+    w.grains.r[i] = w.grains.r[last]
+    w.grains.kind[i] = w.grains.kind[last]
+    w.grains.n = last
+}
+
+/// Fills a rectangle with sand in a loose lattice.
+pub fn World.pour(mut w: World, x0: f32, y0: f32, x1: f32, y1: f32, kind: u32) {
+    let r = w.grains.small
+    let y = y0 + r
+    let row = 0u32
+    while y < y1 {
+        let x = x0 + r + (if row % 2 == 0 { 0.0 } else { r })
+        while x < x1 {
+            if w.distance(x, y) > r && !w.inside_body(x, y, r) { w.add_grain(x + (w.rand() - 0.5) * r * 0.2, y, r, kind) }
+            x += r * 2.02
+        }
+        y += r * 1.8
+        row += 1
+    }
+}
+
+@overflow(wrap)
+fn index_grains(mut g: Grains) {
+    for c in 0..g.start.len() { g.start[c] = 0 }
+    let inv = 1.0 / g.cell
+    for i in 0..g.n {
+        let c = clampf(g.x[i] * inv, 0.0, (g.cw - 1).to_f32()).to_u64() + g.cw * clampf(g.y[i] * inv, 0.0, (g.ch - 1).to_f32()).to_u64()
+        g.key[i] = c.to_u32()
+        g.start[c] += 1
+    }
+    let total = 0u32
+    for c in 0..g.start.len() {
+        total += g.start[c]
+        g.start[c] = total
+    }
+    for i in 0..g.n {
+        let c = g.key[i].to_u64()
+        g.start[c] -= 1
+        g.order[g.start[c].to_u64()] = i.to_u32()
+    }
+}
+
+/// Separates two grains and applies friction to their relative motion.
+@overflow(wrap)
+fn pair(mut g: Grains, i: u64, j: u64) {
+    let dx = g.x[i] - g.x[j]
+    let dy = g.y[i] - g.y[j]
+    let reach = g.r[i] + g.r[j]
+    let d2 = dx * dx + dy * dy
+    if d2 >= reach * reach || d2 <= 0.0000000001 { return }
+    let d = std.f32.sqrt(d2)
+    let nx = dx / d
+    let ny = dy / d
+    let depth = reach - d
+    let mi = g.r[i] * g.r[i]
+    let mj = g.r[j] * g.r[j]
+    let wi = mj / (mi + mj)
+    let wj = 1.0 - wi
+    let push = depth * 0.92
+    g.x[i] += nx * push * wi
+    g.y[i] += ny * push * wi
+    g.x[j] -= nx * push * wj
+    g.y[j] -= ny * push * wj
+    let tx = (g.x[i] - g.ox[i]) - (g.x[j] - g.ox[j])
+    let ty = (g.y[i] - g.oy[i]) - (g.y[j] - g.oy[j])
+    let tn = tx * nx + ty * ny
+    tx -= tn * nx
+    ty -= tn * ny
+    let slide = std.f32.sqrt(tx * tx + ty * ty)
+    if slide > 0.0000001 {
+        // Candy is smooth and rolls on; sand holds.
+        let smooth = (g.kind[i] != SAND && g.kind[i] != SALT) || (g.kind[j] != SAND && g.kind[j] != SALT)
+        let mus = if smooth { 0.1 } else { g.mus }
+        let muk = if smooth { 0.07 } else { g.muk }
+        let cut = if slide < mus * depth { 1.0 } else { std.f32.min(muk * depth / slide, 1.0) }
+        g.x[i] -= tx * cut * wi
+        g.y[i] -= ty * cut * wi
+        g.x[j] += tx * cut * wj
+        g.y[j] += ty * cut * wj
+    }
+    g.touch[i] = 1
+    g.touch[j] = 1
+}
+
+@overflow(wrap)
+fn contacts(mut g: Grains) {
+    let w = g.cw
+    let large = g.small * 1.3
+    for i in 0..g.n {
+        let ri = g.r[i]
+        let c = g.key[i].to_u64()
+        let cx = c % w
+        let cy = c / w
+        if ri <= large {
+            let x0 = if cx > 0 { cx - 1 } else { cx }
+            let x1 = if cx + 1 < w { cx + 1 } else { cx }
+            let y0 = if cy > 0 { cy - 1 } else { cy }
+            let y1 = if cy + 1 < g.ch { cy + 1 } else { cy }
+            for yy in y0..y1 + 1 {
+                let from = g.start[x0 + w * yy].to_u64()
+                let to = g.start[x1 + w * yy + 1].to_u64()
+                for k in from..to {
+                    let j = g.order[k].to_u64()
+                    if j > i && g.r[j] <= large { pair(mut g, i, j) }
+                }
+            }
+        } else {
+            // Candy is few and large: it looks further, and handles the sand around it.
+            let reach = ((ri + g.big) / g.cell).to_u64() + 1
+            let x0 = if cx > reach { cx - reach } else { 0 }
+            let x1 = if cx + reach < w { cx + reach } else { w - 1 }
+            let y0 = if cy > reach { cy - reach } else { 0 }
+            let y1 = if cy + reach < g.ch { cy + reach } else { g.ch - 1 }
+            for yy in y0..y1 + 1 {
+                let from = g.start[x0 + w * yy].to_u64()
+                let to = g.start[x1 + w * yy + 1].to_u64()
+                for k in from..to {
+                    let j = g.order[k].to_u64()
+                    if j != i && (g.r[j] <= large || j > i) { pair(mut g, i, j) }
+                }
+            }
+        }
+    }
+}
+
+fn World.grain_terrain(mut w: World) {
+    for i in 0..w.grains.n {
+        let x = w.grains.x[i]
+        let y = w.grains.y[i]
+        let r = w.grains.r[i]
+        let inside = x > r + w.grid.h && x < w.grid.width - r - w.grid.h && y > r + w.grid.h && y < w.grid.height - r - w.grid.h
+        if inside && w.distance(x, y) >= r { continue }
+        let probe = w.probe(x, y)
+        let depth = r - probe.d
+        if depth <= 0.0 { continue }
+        x += probe.nx * depth
+        y += probe.ny * depth
+        let tx = x - w.grains.ox[i]
+        let ty = y - w.grains.oy[i]
+        let tn = tx * probe.nx + ty * probe.ny
+        tx -= tn * probe.nx
+        ty -= tn * probe.ny
+        let slide = length(tx, ty)
+        if slide > 0.0000001 {
+            let grip = if w.grains.kind[i] == SAND { 0.8 } else { 0.05 }
+            let cut = if slide < depth * grip { 1.0 } else { std.f32.min(grip * depth / slide, 1.0) }
+            x -= tx * cut
+            y -= ty * cut
+        }
+        w.grains.x[i] = x
+        w.grains.y[i] = y
+        w.grains.touch[i] = 1
+    }
+}
+
+/// Grains against the capsules. `step` is the length of the substep.
+fn World.grain_bodies(mut w: World, step: f32) {
+    let inv = 1.0 / w.grains.cell
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.mode == GONE { continue }
+        let pc = std.f32.cos(body.pa)
+        let ps = std.f32.sin(body.pa)
+        for q in body.first..body.first + body.count {
+            let part = w.parts[q]
+            let pad = part.r + w.grains.big + w.grains.cell
+            let i0 = clampf((std.f32.min(part.ax, part.bx) - pad) * inv, 0.0, (w.grains.cw - 1).to_f32()).to_u64()
+            let i1 = clampf((std.f32.max(part.ax, part.bx) + pad) * inv, 0.0, (w.grains.cw - 1).to_f32()).to_u64()
+            let j0 = clampf((std.f32.min(part.ay, part.by) - pad) * inv, 0.0, (w.grains.ch - 1).to_f32()).to_u64()
+            let j1 = clampf((std.f32.max(part.ay, part.by) + pad) * inv, 0.0, (w.grains.ch - 1).to_f32()).to_u64()
+            let ex = part.lbx - part.lax
+            let ey = part.lby - part.lay
+            let ll = ex * ex + ey * ey
+            for j in j0..j1 + 1 {
+                let from = w.grains.start[i0 + w.grains.cw * j].to_u64()
+                let to = w.grains.start[i1 + w.grains.cw * j + 1].to_u64()
+                for k in from..to {
+                    let g = w.grains.order[k].to_u64()
+                    if g >= w.grains.n { continue }
+                    let reach = part.r + w.grains.r[g]
+                    // Grain now and before, both in the frame of the body at that time.
+                    let dx = w.grains.x[g] - body.x
+                    let dy = w.grains.y[g] - body.y
+                    let cx = body.cos * dx + body.sin * dy
+                    let cy = body.cos * dy - body.sin * dx
+                    let t = if ll > 0.0 { ((cx - part.lax) * ex + (cy - part.lay) * ey) / ll } else { 0.0 }
+                    let u = clampf(t, 0.0, 1.0)
+                    let nx = cx - part.lax - ex * u
+                    let ny = cy - part.lay - ey * u
+                    let d = length(nx, ny)
+                    let odx = w.grains.ox[g] - body.px
+                    let ody = w.grains.oy[g] - body.py
+                    let ox = pc * odx + ps * ody
+                    let oy = pc * ody - ps * odx
+                    let before = ex * (oy - part.lay) - ey * (ox - part.lax)
+                    let after = ex * (cy - part.lay) - ey * (cx - part.lax)
+                    let crossed = t > 0.0 && t < 1.0 && before * after < 0.0 && std.f32.abs(before) > 0.0000001
+                    if d >= reach && !crossed { continue }
+                    if crossed {
+                        let l = std.f32.sqrt(ll)
+                        let side = if before > 0.0 { 1.0 } else { -1.0 }
+                        nx = 0.0 - ey / l * side
+                        ny = ex / l * side
+                    } else if d > 0.000001 {
+                        nx /= d
+                        ny /= d
+                    } else {
+                        continue
+                    }
+                    let lx = part.lax + ex * u + nx * reach
+                    let ly = part.lay + ey * u + ny * reach
+                    let tx = body.x + body.cos * lx - body.sin * ly
+                    let ty = body.y + body.sin * lx + body.cos * ly
+                    let mx = tx - w.grains.x[g]
+                    let my = ty - w.grains.y[g]
+                    let depth = length(mx, my)
+                    if depth <= 0.0 { continue }
+                    let wx = body.cos * nx - body.sin * ny
+                    let wy = body.sin * nx + body.cos * ny
+                    let share = 1.0f32
+                    let mass = 1600.0 * 3.14159 * w.grains.r[g] * w.grains.r[g]
+                    if body.im > 0.0 || body.ii > 0.0 {
+                        share = 1.0 / (1.0 + mass * (body.im + body.ii * 0.3))
+                        let j = (1.0 - share) * mass / step
+                        w.push_body(b, tx, ty, 0.0 - mx * j, 0.0 - my * j)
+                    }
+                    let gx = w.grains.x[g] + mx * share
+                    let gy = w.grains.y[g] + my * share
+                    // Friction against the motion of the surface.
+                    let vx = (body.vx - body.w * (ty - body.y)) * step
+                    let vy = (body.vy + body.w * (tx - body.x)) * step
+                    let sx = gx - w.grains.ox[g] - vx
+                    let sy = gy - w.grains.oy[g] - vy
+                    let sn = sx * wx + sy * wy
+                    sx -= sn * wx
+                    sy -= sn * wy
+                    let slide = length(sx, sy)
+                    if slide > 0.0000001 {
+                        let grip = if w.grains.kind[g] == SAND { 0.6 } else { 0.06 }
+                        let cut = if slide < depth * grip { 1.0 } else { std.f32.min(grip * depth / slide, 1.0) }
+                        gx -= sx * cut
+                        gy -= sy * cut
+                    }
+                    w.grains.x[g] = gx
+                    w.grains.y[g] = gy
+                    w.grains.touch[g] = 1
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn predict(mut g: Grains, step: f32) {
+    let fall = GRAVITY * step * step
+    let cap = g.small * 0.9
+    for i in 0..g.n {
+        let dx = clampf(g.x[i] - g.ox[i], 0.0 - cap, cap)
+        let dy = clampf(g.y[i] - g.oy[i], 0.0 - cap, cap)
+        g.ox[i] = g.x[i]
+        g.oy[i] = g.y[i]
+        g.x[i] += dx * 0.999
+        g.y[i] += dy * 0.999 - fall
+        g.touch[i] = 0
+    }
+}
+
+/// A grain in contact that barely moves stays: piles stop creeping and keep their slope.
+@overflow(wrap)
+fn rest(mut g: Grains) {
+    let still = g.small * 0.008
+    for i in 0..g.n {
+        if g.touch[i] == 0 { continue }
+        let dx = g.x[i] - g.ox[i]
+        let dy = g.y[i] - g.oy[i]
+        if dx * dx + dy * dy < still * still {
+            g.x[i] = g.ox[i]
+            g.y[i] = g.oy[i]
+        }
+    }
+}
+
+/// One step of the grains, with the bodies moving in the same substeps.
+pub fn World.step_grains(mut w: World, dt: f32, substeps: u32) {
+    let h = dt / substeps.to_f32()
+    for s in 0..substeps {
+        w.move_bodies(h, 1)
+        if w.grains.n == 0 { continue }
+        predict(mut w.grains, h)
+        index_grains(mut w.grains)
+        for k in 0..2 {
+            contacts(mut w.grains)
+            w.grain_bodies(h)
+            w.grain_terrain()
+        }
+        rest(mut w.grains)
+    }
+}

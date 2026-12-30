@@ -1,0 +1,289 @@
+/// Rigid bodies made of capsules, with impulses against the terrain and each other.
+namespace fx
+
+pub const DYNAMIC: u32 = 0
+/// Moved by the game through its velocity; nothing pushes it.
+pub const KINEMATIC: u32 = 1
+/// Turns around its centre and does not translate: wheels and flaps.
+pub const PINNED: u32 = 2
+/// Present in no solver.
+pub const GONE: u32 = 3
+
+@derive(Copy)
+pub struct Body {
+    kind: u32 = 0
+    mode: u32 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    a: f32 = 0.0
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+    w: f32 = 0.0
+    /// Pose at the start of the substep.
+    px: f32 = 0.0
+    py: f32 = 0.0
+    pa: f32 = 0.0
+    cos: f32 = 1.0
+    sin: f32 = 0.0
+    mass: f32 = 1.0
+    im: f32 = 1.0
+    ii: f32 = 1.0
+    /// Density against water: below one floats.
+    density: f32 = 0.5
+    radius: f32 = 0.0
+    first: u64 = 0
+    count: u64 = 0
+    friction: f32 = 0.45
+    /// Share of the collision points that touch water.
+    wet: f32 = 0.0
+    /// Value of the game.
+    tag: f32 = 0.0
+}
+
+/// A capsule, in the frame of its body and in the world.
+@derive(Copy)
+pub struct Part {
+    lax: f32 = 0.0
+    lay: f32 = 0.0
+    lbx: f32 = 0.0
+    lby: f32 = 0.0
+    ax: f32 = 0.0
+    ay: f32 = 0.0
+    bx: f32 = 0.0
+    by: f32 = 0.0
+    r: f32 = 0.1
+    material: u32 = 4
+    body: u64 = 0
+}
+
+/// Starts a body at (x, y). Add its capsules with `capsule`, then call `finish`.
+pub fn World.add_body(mut w: World, kind: u32, mode: u32, x: f32, y: f32, density: f32) -> u64 {
+    w.bodies.push(Body { kind, mode, x, y, px: x, py: y, density, first: w.parts.len() })
+    w.bodies.len() - 1
+}
+
+/// A capsule with endpoints relative to the body, added to the last body only.
+pub fn World.capsule(mut w: World, ax: f32, ay: f32, bx: f32, by: f32, r: f32, material: u32) {
+    let b = w.bodies.len() - 1
+    w.parts.push(Part { lax: ax, lay: ay, lbx: bx, lby: by, r, material, body: b })
+    w.bodies[b].count += 1
+}
+
+/// Mass and inertia from the capsule areas; the origin of the body stays the centre.
+pub fn World.finish(mut w: World) {
+    let b = w.bodies.len() - 1
+    let body = w.bodies[b]
+    let area = 0.0f32
+    let inertia = 0.0f32
+    let radius = 0.0f32
+    for p in body.first..body.first + body.count {
+        let part = w.parts[p]
+        let l = length(part.lbx - part.lax, part.lby - part.lay)
+        let a = 2.0 * part.r * l + 3.14159 * part.r * part.r
+        let mx = (part.lax + part.lbx) * 0.5
+        let my = (part.lay + part.lby) * 0.5
+        area += a
+        inertia += a * (mx * mx + my * my + (l * l + 4.0 * part.r * part.r) / 12.0)
+        radius = std.f32.max(radius, length(part.lax, part.lay) + part.r)
+        radius = std.f32.max(radius, length(part.lbx, part.lby) + part.r)
+    }
+    // Water has a density of 1000 kg/m2 in this flat world.
+    let mass = std.f32.max(area * 1000.0 * body.density, 0.05)
+    w.bodies[b].mass = mass
+    w.bodies[b].radius = radius
+    w.bodies[b].im = if body.mode == DYNAMIC { 1.0 / mass } else { 0.0 }
+    w.bodies[b].ii = if body.mode == DYNAMIC || body.mode == PINNED { area / (mass * std.f32.max(inertia, 0.0001)) } else { 0.0 }
+    w.place(b)
+}
+
+/// World positions of the capsules of one body.
+pub fn World.place(mut w: World, b: u64) {
+    let c = std.f32.cos(w.bodies[b].a)
+    let s = std.f32.sin(w.bodies[b].a)
+    w.bodies[b].cos = c
+    w.bodies[b].sin = s
+    let body = w.bodies[b]
+    for p in body.first..body.first + body.count {
+        let part = w.parts[p]
+        w.parts[p].ax = body.x + c * part.lax - s * part.lay
+        w.parts[p].ay = body.y + s * part.lax + c * part.lay
+        w.parts[p].bx = body.x + c * part.lbx - s * part.lby
+        w.parts[p].by = body.y + s * part.lbx + c * part.lby
+    }
+}
+
+/// Distance from a point to one body.
+pub fn World.body_distance(w: World, b: u64, x: f32, y: f32) -> f32 {
+    let body = w.bodies[b]
+    let best = 100.0f32
+    for p in body.first..body.first + body.count {
+        let part = w.parts[p]
+        let d = segment_distance(x, y, part.ax, part.ay, part.bx, part.by) - part.r
+        if d < best { best = d }
+    }
+    best
+}
+
+/// Impulse at a point of a body.
+pub fn World.push_body(mut w: World, b: u64, x: f32, y: f32, jx: f32, jy: f32) {
+    let body = w.bodies[b]
+    w.bodies[b].vx += jx * body.im
+    w.bodies[b].vy += jy * body.im
+    w.bodies[b].w += ((x - body.x) * jy - (y - body.y) * jx) * body.ii
+}
+
+/// One contact of body a, at point (x, y) with normal n toward a, against body `other` or the terrain.
+fn resolve(mut w: World, a: u64, other: u64, against: bool, x: f32, y: f32, nx: f32, ny: f32, depth: f32) {
+    let ba = w.bodies[a]
+    let rax = x - ba.x
+    let ray = y - ba.y
+    let vx = ba.vx - ba.w * ray
+    let vy = ba.vy + ba.w * rax
+    let rbx = 0.0f32
+    let rby = 0.0f32
+    let imb = 0.0f32
+    let iib = 0.0f32
+    let friction = ba.friction
+    if against {
+        let bb = w.bodies[other]
+        rbx = x - bb.x
+        rby = y - bb.y
+        vx -= bb.vx - bb.w * rby
+        vy -= bb.vy + bb.w * rbx
+        imb = bb.im
+        iib = bb.ii
+        friction = (friction + bb.friction) * 0.5
+    }
+    let total = ba.im + imb
+    let can_turn = ba.ii + iib
+    if total + can_turn <= 0.0 { return }
+    let vn = vx * nx + vy * ny
+    let ca = rax * ny - ray * nx
+    let cb = rbx * ny - rby * nx
+    let kn = total + ca * ca * ba.ii + cb * cb * iib
+    let jn = 0.0f32
+    if vn < 0.0 && kn > 0.0 {
+        jn = 0.0 - vn * (if vn < -1.0 { 1.2 } else { 1.0 }) / kn
+        if vn < -2.0 { w.emit(2, 0.0 - vn, x) }
+        w.push_body(a, x, y, jn * nx, jn * ny)
+        if against { w.push_body(other, x, y, 0.0 - jn * nx, 0.0 - jn * ny) }
+        let tx = 0.0 - ny
+        let ty = nx
+        let vt = vx * tx + vy * ty
+        let ta = rax * ty - ray * tx
+        let tb = rbx * ty - rby * tx
+        let kt = total + ta * ta * ba.ii + tb * tb * iib
+        if kt > 0.0 {
+            let jt = clampf(0.0 - vt / kt, 0.0 - friction * jn, friction * jn)
+            w.push_body(a, x, y, jt * tx, jt * ty)
+            if against { w.push_body(other, x, y, 0.0 - jt * tx, 0.0 - jt * ty) }
+        }
+    }
+    // Overlap goes away by moving, not by velocity, so stacks come to rest.
+    let fix = std.f32.max(depth - 0.004, 0.0) * 0.35
+    if total > 0.0 && fix > 0.0 {
+        let share = fix / total
+        w.bodies[a].x += nx * share * ba.im
+        w.bodies[a].y += ny * share * ba.im
+        if against {
+            w.bodies[other].x -= nx * share * imb
+            w.bodies[other].y -= ny * share * imb
+        }
+    }
+}
+
+/// Contacts of the sample circles of body a.
+fn collide(mut w: World, a: u64) {
+    let body = w.bodies[a]
+    let reach = body.radius
+    for p in body.first..body.first + body.count {
+        let part = w.parts[p]
+        let l = length(part.bx - part.ax, part.by - part.ay)
+        let samples = (l / std.f32.max(part.r * 1.4, 0.06)).to_u64() + 1
+        for k in 0..=samples {
+            let t = k.to_f32() / samples.to_f32()
+            let x = part.ax + (part.bx - part.ax) * t
+            let y = part.ay + (part.by - part.ay) * t
+            let probe = w.probe(x, y)
+            if probe.d < part.r {
+                let cx = x - probe.nx * part.r
+                let cy = y - probe.ny * part.r
+                resolve(mut w, a, 0, false, cx, cy, probe.nx, probe.ny, part.r - probe.d)
+            }
+            for o in 0..w.bodies.len() {
+                if o == a { continue }
+                let other = w.bodies[o]
+                if other.mode == GONE { continue }
+                let dx = x - other.x
+                let dy = y - other.y
+                let far = other.radius + part.r
+                if dx * dx + dy * dy > far * far { continue }
+                for q in other.first..other.first + other.count {
+                    let against = w.parts[q]
+                    let ex = against.bx - against.ax
+                    let ey = against.by - against.ay
+                    let ll = ex * ex + ey * ey
+                    let u = if ll > 0.0 { clampf(((x - against.ax) * ex + (y - against.ay) * ey) / ll, 0.0, 1.0) } else { 0.0 }
+                    let nx = x - against.ax - ex * u
+                    let ny = y - against.ay - ey * u
+                    let d = length(nx, ny)
+                    let gap = d - part.r - against.r
+                    if gap >= 0.0 || d <= 0.00001 { continue }
+                    resolve(mut w, a, o, true, x - nx / d * part.r, y - ny / d * part.r, nx / d, ny / d, 0.0 - gap)
+                }
+            }
+        }
+    }
+}
+
+/// Gravity of the free bodies. The water solve then corrects these velocities.
+pub fn World.body_gravity(mut w: World, dt: f32) {
+    for b in 0..w.bodies.len() {
+        if w.bodies[b].mode == DYNAMIC {
+            w.bodies[b].vx += w.gx * dt
+            w.bodies[b].vy += w.gy * dt
+        }
+    }
+}
+
+pub fn World.move_bodies(mut w: World, dt: f32, substeps: u32) {
+    let h = dt / substeps.to_f32()
+    for s in 0..substeps {
+        for b in 0..w.bodies.len() {
+            let body = w.bodies[b]
+            if body.mode == GONE { continue }
+            w.bodies[b].px = body.x
+            w.bodies[b].py = body.y
+            w.bodies[b].pa = body.a
+            if body.mode != PINNED {
+                w.bodies[b].x += body.vx * h
+                w.bodies[b].y += body.vy * h
+            }
+            w.bodies[b].a += body.w * h
+            w.place(b)
+        }
+        for b in 0..w.bodies.len() {
+            // A wheel turns on its axle: only what hits it moves it.
+            if w.bodies[b].mode == DYNAMIC {
+                collide(mut w, b)
+                w.place(b)
+            }
+        }
+    }
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.mode == PINNED {
+            w.bodies[b].vx = 0.0
+            w.bodies[b].vy = 0.0
+            w.bodies[b].w = body.w * 0.996
+        }
+        if body.mode == DYNAMIC {
+            let speed = length(body.vx, body.vy)
+            if speed > 14.0 {
+                w.bodies[b].vx *= 14.0 / speed
+                w.bodies[b].vy *= 14.0 / speed
+            }
+            w.bodies[b].w = clampf(body.w * 0.999, -20.0, 20.0)
+        }
+    }
+}

@@ -1,0 +1,129 @@
+/// 2D vectors, the small symmetric systems of the block descent, and a random source.
+namespace solid
+
+@derive(Copy)
+pub struct V2 { x: f32 = 0.0, y: f32 = 0.0 }
+
+@inline(always)
+pub fn v2(x: f32, y: f32) -> V2 { V2 { x, y } }
+@inline(always)
+pub fn V2.add(a: V2, b: V2) -> V2 { v2(a.x + b.x, a.y + b.y) }
+@inline(always)
+pub fn V2.sub(a: V2, b: V2) -> V2 { v2(a.x - b.x, a.y - b.y) }
+@inline(always)
+pub fn V2.scale(a: V2, s: f32) -> V2 { v2(a.x * s, a.y * s) }
+@inline(always)
+pub fn V2.neg(a: V2) -> V2 { v2(-a.x, -a.y) }
+@inline(always)
+pub fn V2.dot(a: V2, b: V2) -> f32 { a.x * b.x + a.y * b.y }
+@inline(always)
+pub fn V2.cross(a: V2, b: V2) -> f32 { a.x * b.y - a.y * b.x }
+/// The vector turned a quarter turn counterclockwise.
+@inline(always)
+pub fn V2.perp(a: V2) -> V2 { v2(-a.y, a.x) }
+@inline(always)
+pub fn V2.length(a: V2) -> f32 { std.f32.sqrt(a.x * a.x + a.y * a.y) }
+pub fn V2.normal(a: V2) -> V2 {
+    let l = a.length()
+    if l < 1.0e-9 { return v2(0.0, 1.0) }
+    a.scale(1.0 / l)
+}
+@inline(always)
+pub fn V2.lerp(a: V2, b: V2, t: f32) -> V2 { v2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t) }
+/// Rotation by the angle whose cosine and sine are `c` and `s`.
+@inline(always)
+pub fn V2.turn(a: V2, c: f32, s: f32) -> V2 { v2(a.x * c - a.y * s, a.x * s + a.y * c) }
+pub fn V2.rotate(a: V2, angle: f32) -> V2 { a.turn(std.f32.cos(angle), std.f32.sin(angle)) }
+pub fn V2.limit(a: V2, max: f32) -> V2 {
+    let l = a.length()
+    if l > max { a.scale(max / l) } else { a }
+}
+pub fn V2.finite(a: V2) -> bool { std.f32.is_finite(a.x) && std.f32.is_finite(a.y) }
+
+@inline
+pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 { std.f32.min(std.f32.max(x, lo), hi) }
+
+/// Symmetric 2x2 system of a particle.
+@derive(Copy)
+pub struct Sym2 { xx: f32 = 0.0, xy: f32 = 0.0, yy: f32 = 0.0 }
+
+/// Adds k a a^T.
+@inline
+pub fn Sym2.stamp(mut m: Sym2, a: V2, k: f32) {
+    m.xx += k * a.x * a.x
+    m.xy += k * a.x * a.y
+    m.yy += k * a.y * a.y
+}
+
+@inline
+pub fn Sym2.solve(m: Sym2, f: V2) -> V2 {
+    let det = m.xx * m.yy - m.xy * m.xy
+    if !(det > 1.0e-18) { return V2 {} }
+    let s = 1.0 / det
+    v2((m.yy * f.x - m.xy * f.y) * s, (m.xx * f.y - m.xy * f.x) * s)
+}
+
+/// Symmetric 3x3 system of a rigid body: x, y and angle.
+@derive(Copy)
+pub struct Sym3 {
+    xx: f32 = 0.0
+    xy: f32 = 0.0
+    xz: f32 = 0.0
+    yy: f32 = 0.0
+    yz: f32 = 0.0
+    zz: f32 = 0.0
+}
+
+@inline
+pub fn Sym3.stamp(mut m: Sym3, x: f32, y: f32, z: f32, k: f32) {
+    m.xx += k * x * x
+    m.xy += k * x * y
+    m.xz += k * x * z
+    m.yy += k * y * y
+    m.yz += k * y * z
+    m.zz += k * z * z
+}
+
+/// Solves m d = f. A matrix that is not positive definite gives no motion.
+@inline
+pub fn Sym3.solve(m: Sym3, x: f32, y: f32, z: f32) -> (f32, f32, f32) {
+    let cxx = m.yy * m.zz - m.yz * m.yz
+    let cxy = m.xz * m.yz - m.xy * m.zz
+    let cxz = m.xy * m.yz - m.xz * m.yy
+    let det = m.xx * cxx + m.xy * cxy + m.xz * cxz
+    if !(det > 1.0e-18) || !std.f32.is_finite(det) { return (0.0, 0.0, 0.0) }
+    let cyy = m.xx * m.zz - m.xz * m.xz
+    let cyz = m.xy * m.xz - m.xx * m.yz
+    let czz = m.xx * m.yy - m.xy * m.xy
+    let s = 1.0 / det
+    ((cxx * x + cxy * y + cxz * z) * s, (cxy * x + cyy * y + cyz * z) * s, (cxz * x + cyz * y + czz * z) * s)
+}
+
+/// A small deterministic random source.
+@derive(Copy)
+pub struct Rng { state: u64 = 2463534242 }
+
+@overflow(wrap)
+pub fn Rng.next(mut r: Rng) -> u64 {
+    let x = r.state
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    r.state = x
+    x
+}
+
+/// Uniform in [0, 1).
+pub fn Rng.unit(mut r: Rng) -> f32 { ((r.next() >> 16) % 65536).to_u32().to_f32() / 65536.0 }
+pub fn Rng.range(mut r: Rng, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * r.unit() }
+
+/// A colour packed so that one f32 carries it exactly.
+pub fn rgb(hex: u32) -> f32 { hex.to_f32() }
+
+pub fn shade(color: f32, k: f32) -> f32 {
+    let c = color.to_u64().to_u32()
+    let r = clampf(((c >> 16) & 255).to_f32() * k, 0.0, 255.0).to_u64().to_u32()
+    let g = clampf(((c >> 8) & 255).to_f32() * k, 0.0, 255.0).to_u64().to_u32()
+    let b = clampf((c & 255).to_f32() * k, 0.0, 255.0).to_u64().to_u32()
+    (r * 65536 + g * 256 + b).to_f32()
+}

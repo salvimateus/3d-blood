@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title><!--TITLE--></title>
+<style>
+@layer base, hud;
+@layer base {
+  :where(*) { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; background: #14111f; }
+  body { font: 600 0.9rem/1.35 system-ui, sans-serif; color: #fff7ea; user-select: none; -webkit-user-select: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+}
+@layer hud {
+  #top { position: fixed; top: 0.6rem; left: 0.6rem; right: 0.6rem; display: flex; gap: 0.5rem; align-items: flex-start; pointer-events: none; }
+  .panel { padding: 0.4rem 0.75rem; border-radius: 0.7rem; background: oklch(18% 0.04 290 / 0.78); border: 1px solid oklch(80% 0.05 80 / 0.22); text-shadow: 0 1px 2px #0008; }
+  h1 { font-size: 1rem; letter-spacing: 0.02em; }
+  #stats { font: 500 0.72rem/1.4 ui-monospace, monospace; color: #d9d2ea; }
+  #spacer { flex: 1; }
+  button { font: inherit; color: inherit; cursor: pointer; pointer-events: auto; touch-action: none; border-radius: 0.7rem; border: 1px solid oklch(80% 0.05 80 / 0.3); background: oklch(22% 0.05 290 / 0.85); padding: 0.45rem 0.8rem; }
+  button:focus-visible { outline: 3px solid #ffd36b; outline-offset: 2px; }
+  button.held, button:active { background: oklch(48% 0.12 70 / 0.95); }
+  #hint { position: fixed; left: 50%; bottom: 0.55rem; translate: -50% 0; max-width: calc(100vw - 1rem); text-align: center; pointer-events: none; font-size: 0.8rem; width: max-content; }
+  #pause { position: fixed; inset: 0; display: grid; place-content: center; gap: 1rem; justify-items: center; background: #100c1ccc; font-size: 1.6rem; }
+  #pause[hidden] { display: none; }
+  .touch { position: fixed; bottom: 3.6rem; display: none; gap: 0.5rem; }
+  .touch button { min-width: 3.4rem; min-height: 3.4rem; }
+  .touch.left { left: 0.6rem; }
+  .touch.right { right: 0.6rem; flex-wrap: wrap; justify-content: flex-end; max-width: 55vw; }
+  body[data-device="touch"] .touch { display: flex; }
+  @media (max-width: 40rem) {
+    h1 { font-size: 0.82rem; }
+    #stats { font-size: 0.6rem; }
+    #top { flex-wrap: wrap; }
+    button { padding: 0.35rem 0.55rem; font-size: 0.75rem; }
+    #hint { font-size: 0.68rem; }
+  }
+  <!--CSS-->
+}
+</style>
+</head>
+<body>
+<canvas></canvas>
+<div id="top">
+  <div class="panel"><h1><!--TITLE--></h1><div id="stats">carregando</div></div>
+  <!--HUD-->
+  <div id="spacer"></div>
+  <button id="mute" type="button" aria-pressed="false">Som ligado</button>
+</div>
+<!--CONTROLS-->
+<div id="hint" class="panel"></div>
+<div id="pause" hidden><p>Jogo em pausa</p><button type="button">Continuar</button></div>
+<!--SCRIPT-->
+</body>
+</html>

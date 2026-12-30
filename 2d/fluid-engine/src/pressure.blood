@@ -1,0 +1,271 @@
+/// The pressure solve: conjugate gradients with an aggregation multigrid preconditioner, and the
+/// rigid bodies in the same matrix (Batty et al. 2007), so that floating needs no special force.
+///
+/// The unknown is q = p dt / (rho h), a velocity.
+namespace fx
+
+@derive(Copy)
+pub struct Level {
+    off: u64
+    w: u64
+    nx: u64
+    ny: u64
+    red: u64 = 0
+    black: u64 = 0
+    end: u64 = 0
+}
+
+/// The flux that one pressure cell sends into one body.
+@derive(Copy)
+pub struct Couple {
+    cell: u32
+    body: u32
+    jx: f32
+    jy: f32
+    jw: f32
+}
+
+pub struct Solver {
+    levels: Vec<Level>
+    order: Vec<u32>
+    /// Coarse cell of each entry of `order`.
+    parent: Vec<u32>
+    diag: Vec<f32>
+    ax: Vec<f32>
+    ay: Vec<f32>
+    x: Vec<f32>
+    b: Vec<f32>
+    r: Vec<f32>
+    /// Vectors of the finest level.
+    base: Vec<f32>
+    rhs: Vec<f32>
+    residual: Vec<f32>
+    search: Vec<f32>
+    applied: Vec<f32>
+    cells: Vec<u32>
+    couples: Vec<Couple>
+    starts: Vec<u64>
+    /// Water density times the cell area: from q to an impulse.
+    scale: f32
+    iterations: u32 = 0
+}
+
+pub fn Solver.new(grid: Grid) -> Solver {
+    let levels: Vec<Level> = []
+    let nx = grid.nx
+    let ny = grid.ny
+    let off = 0u64
+    let first = grid.cells
+    while true {
+        let w = nx + 2
+        let size = if levels.len() == 0 { first } else { w * (ny + 2) }
+        levels.push(Level { off, w, nx, ny })
+        off += size
+        if nx <= 12 || ny <= 8 || levels.len() >= 6 { break }
+        nx = (nx + 1) / 2
+        ny = (ny + 1) / 2
+    }
+    Solver {
+        levels, order: [], parent: [], couples: [], starts: [], cells: [],
+        diag: Vec.filled(off, 0.0f32), ax: Vec.filled(off, 0.0f32), ay: Vec.filled(off, 0.0f32),
+        x: Vec.filled(off, 0.0f32), b: Vec.filled(off, 0.0f32), r: Vec.filled(off, 0.0f32),
+        base: Vec.filled(first, 0.0f32), rhs: Vec.filled(first, 0.0f32), residual: Vec.filled(first, 0.0f32),
+        search: Vec.filled(first, 0.0f32), applied: Vec.filled(first, 0.0f32),
+        scale: 1000.0 * grid.h * grid.h,
+    }
+}
+
+/// Builds the coarse matrices and the red and black lists from the finest diag, ax and ay.
+pub fn Solver.coarsen(mut s: Solver) {
+    s.order.clear()
+    s.parent.clear()
+    for l in 0..s.levels.len() {
+        let level = s.levels[l]
+        if l + 1 < s.levels.len() {
+            let next = s.levels[l + 1]
+            for j in 0..next.ny + 2 {
+                for i in 0..next.w {
+                    let c = next.off + i + next.w * j
+                    s.diag[c] = 0.0
+                    s.ax[c] = 0.0
+                    s.ay[c] = 0.0
+                    s.x[c] = 0.0
+                }
+            }
+            for j in 1..level.ny + 1 {
+                for i in 1..level.nx + 1 {
+                    let c = level.off + i + level.w * j
+                    if s.diag[c] <= 0.0 { continue }
+                    let up = next.off + (i + 1) / 2 + next.w * ((j + 1) / 2)
+                    s.diag[up] += s.diag[c]
+                    if i % 2 == 1 { s.diag[up] += 2.0 * s.ax[c] } else { s.ax[up] += s.ax[c] }
+                    if j % 2 == 1 { s.diag[up] += 2.0 * s.ay[c] } else { s.ay[up] += s.ay[c] }
+                }
+            }
+        }
+        for colour in 0u64..2 {
+            if colour == 0 { s.levels[l].red = s.order.len() } else { s.levels[l].black = s.order.len() }
+            for j in 1..level.ny + 1 {
+                let i = 1 + (j + colour) % 2
+                while i <= level.nx {
+                    let c = level.off + i + level.w * j
+                    s.x[c] = 0.0
+                    if s.diag[c] > 0.00001 {
+                        s.order.push(c.to_u32())
+                        let up = if l + 1 < s.levels.len() { s.levels[l + 1].off + (i + 1) / 2 + s.levels[l + 1].w * ((j + 1) / 2) } else { 0u64 }
+                        s.parent.push(up.to_u32())
+                    }
+                    i += 2
+                }
+            }
+        }
+        s.levels[l].end = s.order.len()
+    }
+}
+
+@overflow(wrap)
+fn sweep(mut s: Solver, from: u64, to: u64, w: u64) {
+    for n in from..to {
+        let c = s.order[n].to_u64()
+        let sum = s.b[c] - s.ax[c] * s.x[c + 1] - s.ax[c - 1] * s.x[c - 1] - s.ay[c] * s.x[c + w] - s.ay[c - w] * s.x[c - w]
+        s.x[c] = sum / s.diag[c]
+    }
+}
+
+/// One symmetric V-cycle for A x = b, from x = 0.
+@overflow(wrap)
+fn cycle(mut s: Solver) {
+    let last = s.levels.len() - 1
+    for l in 0..last + 1 {
+        let level = s.levels[l]
+        for n in level.red..level.end { s.x[s.order[n].to_u64()] = 0.0 }
+        if l == last {
+            for k in 0..10 {
+                sweep(mut s, level.red, level.black, level.w)
+                sweep(mut s, level.black, level.end, level.w)
+            }
+            for k in 0..10 {
+                sweep(mut s, level.black, level.end, level.w)
+                sweep(mut s, level.red, level.black, level.w)
+            }
+            break
+        }
+        sweep(mut s, level.red, level.black, level.w)
+        sweep(mut s, level.black, level.end, level.w)
+        let next = s.levels[l + 1]
+        for n in next.red..next.end { s.b[s.order[n].to_u64()] = 0.0 }
+        let w = level.w
+        for n in level.red..level.end {
+            let c = s.order[n].to_u64()
+            let rest = s.b[c] - s.diag[c] * s.x[c] - s.ax[c] * s.x[c + 1] - s.ax[c - 1] * s.x[c - 1] - s.ay[c] * s.x[c + w] - s.ay[c - w] * s.x[c - w]
+            s.b[s.parent[n].to_u64()] += rest
+        }
+    }
+    for k in 0..last {
+        let l = last - 1 - k
+        let level = s.levels[l]
+        for n in level.red..level.end { s.x[s.order[n].to_u64()] += 1.7 * s.x[s.parent[n].to_u64()] }
+        sweep(mut s, level.black, level.end, level.w)
+        sweep(mut s, level.red, level.black, level.w)
+    }
+}
+
+/// out = A v on the liquid cells, with the rank three term of each body.
+@overflow(wrap)
+fn apply(s: Solver, v: Vec<f32>, mut out: Vec<f32>, bodies: Vec<Body>, rigid: bool) {
+    let w = s.levels[0].w
+    for n in 0..s.cells.len() {
+        let c = s.cells[n].to_u64()
+        out[c] = s.base[c] * v[c] + s.ax[c] * v[c + 1] + s.ax[c - 1] * v[c - 1] + s.ay[c] * v[c + w] + s.ay[c - w] * v[c - w]
+    }
+    if !rigid { return }
+    for b in 0..s.starts.len() {
+        if b + 1 >= s.starts.len() { break }
+        let from = s.starts[b]
+        let to = s.starts[b + 1]
+        if from == to { continue }
+        let gx = 0.0f32
+        let gy = 0.0f32
+        let gw = 0.0f32
+        for e in from..to {
+            let k = s.couples[e]
+            let value = v[k.cell.to_u64()]
+            gx += k.jx * value
+            gy += k.jy * value
+            gw += k.jw * value
+        }
+        let body = bodies[b]
+        gx *= s.scale * body.im
+        gy *= s.scale * body.im
+        gw *= s.scale * body.ii
+        for e in from..to {
+            let k = s.couples[e]
+            out[k.cell.to_u64()] += k.jx * gx + k.jy * gy + k.jw * gw
+        }
+    }
+}
+
+@overflow(wrap)
+fn dot(cells: Vec<u32>, a: Vec<f32>, b: Vec<f32>) -> f32 {
+    let sum: f64 = 0.0
+    for n in 0..cells.len() {
+        let c = cells[n].to_u64()
+        sum += (a[c] * b[c]).to_f64()
+    }
+    sum.to_f32()
+}
+
+fn largest(cells: Vec<u32>, a: Vec<f32>) -> f32 {
+    let best = 0.0f32
+    for n in 0..cells.len() { best = std.f32.max(best, std.f32.abs(a[cells[n].to_u64()])) }
+    best
+}
+
+/// Solves for `q`, which holds the warm start and receives the solution. `rhs` is in s.rhs.
+@overflow(wrap)
+pub fn Solver.solve(mut s: Solver, mut q: Vec<f32>, bodies: Vec<Body>, rigid: bool, tolerance: f32, limit: u32) {
+    s.iterations = 0
+    let scale = largest(s.cells, s.rhs)
+    let target = std.f32.max(scale * tolerance, 0.00005)
+    apply(s, q, mut s.applied, bodies, rigid)
+    for n in 0..s.cells.len() {
+        let c = s.cells[n].to_u64()
+        s.residual[c] = s.rhs[c] - s.applied[c]
+    }
+    if largest(s.cells, s.residual) <= target { return }
+    for n in 0..s.cells.len() {
+        let c = s.cells[n].to_u64()
+        s.b[c] = s.residual[c]
+    }
+    cycle(mut s)
+    for n in 0..s.cells.len() {
+        let c = s.cells[n].to_u64()
+        s.search[c] = s.x[c]
+    }
+    let sigma = dot(s.cells, s.x, s.residual)
+    while s.iterations < limit {
+        s.iterations += 1
+        apply(s, s.search, mut s.applied, bodies, rigid)
+        let curve = dot(s.cells, s.applied, s.search)
+        if curve <= 0.0 { break }
+        let alpha = sigma / curve
+        for n in 0..s.cells.len() {
+            let c = s.cells[n].to_u64()
+            q[c] += alpha * s.search[c]
+            s.residual[c] -= alpha * s.applied[c]
+        }
+        if largest(s.cells, s.residual) <= target { break }
+        for n in 0..s.cells.len() {
+            let c = s.cells[n].to_u64()
+            s.b[c] = s.residual[c]
+        }
+        cycle(mut s)
+        let next = dot(s.cells, s.x, s.residual)
+        let beta = next / sigma
+        for n in 0..s.cells.len() {
+            let c = s.cells[n].to_u64()
+            s.search[c] = s.x[c] + beta * s.search[c]
+        }
+        sigma = next
+    }
+}

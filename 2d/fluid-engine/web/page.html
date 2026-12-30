@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title><!--TITLE--></title>
+<link rel="icon" href="data:,">
+<style>
+@layer reset, base, ui;
+@layer reset { :where(*) { box-sizing: border-box; margin: 0; padding: 0; } }
+@layer base {
+  html, body { height: 100%; overflow: hidden; background: #07090d; color: #f4efe6; font: 600 0.875rem/1.3 ui-rounded, "Segoe UI", system-ui, sans-serif; }
+  body { display: grid; place-items: center; user-select: none; }
+}
+@layer ui {
+  #stage { position: relative; width: min(100vw, 100dvh * 16 / 9); aspect-ratio: 16 / 9; container-type: inline-size; touch-action: none; }
+  #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .chip { background: rgb(12 14 22 / 0.72); border: 1px solid rgb(255 244 220 / 0.22); border-radius: 0.7rem; box-shadow: 0 0.2rem 0.7rem rgb(0 0 0 / 0.35); }
+  #hud { position: absolute; left: 0.6rem; top: 0.6rem; padding: 0.45rem 0.7rem; pointer-events: none; min-width: 11rem; }
+  #hud h1 { font-size: 1rem; letter-spacing: 0.06em; }
+  #hud .bar { height: 0.45rem; margin-top: 0.25rem; border-radius: 1rem; background: #fff2; overflow: hidden; }
+  #hud .bar i { display: block; height: 100%; background: linear-gradient(90deg, #5fd4ff, #9dffd8); transform-origin: left; }
+  #hud small { display: block; color: #cfd6e4; font-weight: 500; margin-top: 0.2rem; }
+  #corner { position: absolute; right: 0.6rem; top: 0.6rem; display: flex; gap: 0.4rem; }
+  #tools { position: absolute; left: 50%; top: 0.6rem; translate: -50% 0; display: flex; gap: 0.35rem; }
+  button { font: inherit; color: inherit; cursor: pointer; padding: 0.4rem 0.7rem; min-height: 2.4rem; white-space: nowrap; }
+  button:active { transform: translateY(1px) scale(0.98); }
+  button:focus-visible { outline: 2px solid #ffd479; outline-offset: 2px; }
+  button[aria-pressed="true"] { background: #ffd479; color: #22160a; }
+  #hint { position: absolute; left: 50%; top: 3.6rem; translate: -50% 0; padding: 0.3rem 0.8rem; white-space: nowrap; pointer-events: none; font-weight: 500; }
+  #hint:empty { display: none; }
+  #banner { position: absolute; left: 50%; top: 22%; translate: -50% 0; padding: 0.8rem 1.4rem; font-size: 1.4rem; text-align: center; pointer-events: none; }
+  #banner:empty { display: none; }
+  @container (width < 640px) {
+    #hud { font-size: 0.625rem; min-width: 7rem; padding: 0.2rem 0.4rem; }
+    #hud h1 { font-size: 0.7rem; }
+    button { font-size: 0.6rem; padding: 0.2rem 0.35rem; min-height: 1.6rem; }
+    #hint { display: none; }
+    #tools { top: auto; bottom: 0.3rem; }
+  }
+}
+</style>
+<body>
+<main id="stage">
+  <canvas id="scene"></canvas>
+  <canvas id="over" aria-label="Área do jogo"></canvas>
+  <section id="hud" class="chip"></section>
+  <div id="corner">
+    <button class="chip" id="mute" aria-pressed="false">Som</button>
+    <button class="chip" id="pause" aria-pressed="false">Pausa</button>
+    <button class="chip" id="restart">Recomeçar</button>
+  </div>
+  <p id="hint" class="chip"></p>
+  <nav id="tools" aria-label="Ferramentas"></nav>
+  <p id="banner" class="chip" role="status"></p>
+</main>
+<!--SCRIPT-->
+</body>
+</html>

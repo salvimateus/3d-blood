@@ -1,0 +1,167 @@
+/// Soft bodies from triangles, and sheets and ropes from chains of segments.
+namespace solid
+
+/// The pieces of one soft body in the world.
+pub struct Blob {
+    group: u32 = 1
+    first: u32 = 0
+    last: u32 = 0
+    tri0: u32 = 0
+    tri1: u32 = 0
+    link0: u32 = 0
+    link1: u32 = 0
+    /// Rest position of each particle, relative to the middle, for the texture.
+    rest: Vec<V2> = []
+    outer: Vec<bool> = []
+    color: f32 = 6553500.0
+    material: u32 = 12
+    mu: f32 = 100.0
+}
+
+fn World.skin(mut w: World, a: u32, b: u32, width: f32, group: u32) {
+    let rest = w.parts[a.to_u64()].p.sub(w.parts[b.to_u64()].p).length()
+    w.links.push(Link { a, b, rest, stiffness: 0.0, collide: true, solid: true, group, width })
+    w.elements_dirty = true
+}
+
+/// A soft box of `nx` by `ny` cells. `mu` is its shear stiffness; the bulk one follows it.
+pub fn World.soft_box(mut w: World, x: f32, y: f32, hx: f32, hy: f32, nx: u64, ny: u64, mu: f32, mass: f32, group: u32) -> Blob {
+    let blob = Blob { group, first: w.parts.len().to_u32(), tri0: w.tris.len().to_u32(), link0: w.links.len().to_u32(), mu }
+    let each = mass / ((nx + 1) * (ny + 1)).to_u32().to_f32()
+    let radius = std.f32.min(std.f32.min(hx / nx.to_u32().to_f32(), hy / ny.to_u32().to_f32()) * 0.45, 0.07)
+    for j in 0..=ny {
+        for i in 0..=nx {
+            let u = -hx + 2.0 * hx * i.to_u32().to_f32() / nx.to_u32().to_f32()
+            let v = -hy + 2.0 * hy * j.to_u32().to_f32() / ny.to_u32().to_f32()
+            let id = w.particle(v2(x + u, y + v), each, radius, group)
+            let edge = i == 0 || j == 0 || i == nx || j == ny
+            w.parts[id.to_u64()].collide = edge
+            blob.rest.push(v2(u, v))
+            blob.outer.push(edge)
+        }
+    }
+    let first = blob.first
+    let row = (nx + 1).to_u32()
+    for j in 0..ny {
+        for i in 0..nx {
+            let a = first + j.to_u32() * row + i.to_u32()
+            let b = a + 1
+            let c = a + row + 1
+            let d = a + row
+            if (i + j) % 2 == 0 {
+                w.triangle(a, b, c, mu, mu * 8.0)
+                w.triangle(a, c, d, mu, mu * 8.0)
+            } else {
+                w.triangle(a, b, d, mu, mu * 8.0)
+                w.triangle(b, c, d, mu, mu * 8.0)
+            }
+        }
+    }
+    let width = radius * 0.3
+    for i in 0..nx.to_u32() { w.skin(first + i, first + i + 1, width, group) }
+    for j in 0..ny.to_u32() { w.skin(first + j * row + nx.to_u32(), first + (j + 1) * row + nx.to_u32(), width, group) }
+    for i in 0..nx.to_u32() {
+        let top = first + ny.to_u32() * row
+        w.skin(top + nx.to_u32() - i, top + nx.to_u32() - i - 1, width, group)
+    }
+    for j in 0..ny.to_u32() { w.skin(first + (ny.to_u32() - j) * row, first + (ny.to_u32() - j - 1) * row, width, group) }
+    blob.last = w.parts.len().to_u32()
+    blob.tri1 = w.tris.len().to_u32()
+    blob.link1 = w.links.len().to_u32()
+    blob
+}
+
+/// A soft ball from rings of particles.
+pub fn World.soft_disc(mut w: World, x: f32, y: f32, radius: f32, rings: u64, mu: f32, mass: f32, group: u32) -> Blob {
+    let blob = Blob { group, first: w.parts.len().to_u32(), tri0: w.tris.len().to_u32(), link0: w.links.len().to_u32(), mu }
+    let total = 1 + 3 * rings * (rings + 1)
+    let each = mass / total.to_u32().to_f32()
+    let size = std.f32.min(radius / rings.to_u32().to_f32() * 0.4, 0.07)
+    let _ = w.particle(v2(x, y), each, size, group)
+    blob.rest.push(V2 {})
+    blob.outer.push(false)
+    w.parts[blob.first.to_u64()].collide = false
+    let starts: Vec<u32> = [blob.first]
+    let counts: Vec<u32> = [1]
+    for r in 1..=rings {
+        let n = 6 * r
+        starts.push(w.parts.len().to_u32())
+        counts.push(n.to_u32())
+        for i in 0..n {
+            let a = 6.2831853 * i.to_u32().to_f32() / n.to_u32().to_f32()
+            let at = v2(std.f32.cos(a), std.f32.sin(a)).scale(radius * r.to_u32().to_f32() / rings.to_u32().to_f32())
+            let id = w.particle(v2(x + at.x, y + at.y), each, size, group)
+            w.parts[id.to_u64()].collide = r == rings
+            blob.rest.push(at)
+            blob.outer.push(r == rings)
+        }
+    }
+    // Stitch each ring to the next by walking both around.
+    for r in 0..rings {
+        let inner = counts[r]
+        let outer = counts[r + 1]
+        let i: u32 = 0
+        let o: u32 = 0
+        let steps = inner + outer - (if r == 0 { 1u32 } else { 0u32 })
+        for _ in 0..steps {
+            let take_outer = inner == 1 || (o + 1) * inner <= (i + 1) * outer
+            let a = starts[r] + i % inner
+            let b = starts[r + 1] + o % outer
+            if take_outer {
+                w.triangle(a, b, starts[r + 1] + (o + 1) % outer, mu, mu * 8.0)
+                o += 1
+            } else {
+                w.triangle(a, b, starts[r] + (i + 1) % inner, mu, mu * 8.0)
+                i += 1
+            }
+        }
+    }
+    let ring = starts[rings]
+    let n = counts[rings]
+    for i in 0..n { w.skin(ring + i, ring + (i + 1) % n, size * 0.3, group) }
+    blob.last = w.parts.len().to_u32()
+    blob.tri1 = w.tris.len().to_u32()
+    blob.link1 = w.links.len().to_u32()
+    blob
+}
+
+/// The middle of a soft body now.
+pub fn World.centre(w: World, b: Blob) -> V2 {
+    let sum = V2 {}
+    for i in b.first..b.last { sum = sum.add(w.parts[i.to_u64()].p) }
+    sum.scale(1.0 / std.num.max(b.last - b.first, 1).to_f32())
+}
+
+pub fn World.draw_blob(w: World, b: Blob, mut out: Vec<f32>, alpha: f32) {
+    for t in b.tri0..b.tri1 {
+        let tri = w.tris[t.to_u64()]
+        let ids: [u32; 3] = [tri.a, tri.b, tri.c]
+        for id in ids {
+            let p = w.parts[id.to_u64()]
+            let k = (id - b.first).to_u64()
+            mesh_vertex(mut out, p.p0.lerp(p.p, alpha), b.rest[k], if b.outer[k] { 1.0 } else { 0.0 }, b.color, b.material.to_f32())
+        }
+    }
+}
+
+/// A chain from `a` to `b` of `n` segments. Its particles are consecutive, which the self-collision relies on.
+pub fn World.chain(mut w: World, a: V2, b: V2, n: u64, mass: f32, width: f32, bend: f32, group: u32) -> u32 {
+    let first = w.parts.len().to_u32()
+    let each = mass / (n + 1).to_u32().to_f32()
+    for i in 0..=n {
+        let _ = w.particle(a.lerp(b, i.to_u32().to_f32() / n.to_u32().to_f32()), each, width, group)
+    }
+    for i in 0..n.to_u32() {
+        let l = w.link(first + i, first + i + 1, 120000.0, true)
+        let k = l.to_u64()
+        w.links[k].tension = true
+        w.links[k].collide = true
+        w.links[k].width = width
+    }
+    if bend > 0.0 {
+        for i in 0..n.to_u32() - 1 {
+            let _ = w.link(first + i, first + i + 2, bend, false)
+        }
+    }
+    first
+}
