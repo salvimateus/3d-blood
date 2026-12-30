@@ -89,7 +89,7 @@ function start() {
   const hit = lend(wasm, 3);
   const map = lend(wasm, ground * ground * 4, Uint8Array);
   const hand = lend(wasm, 3);
-  const books = lend(wasm, 8, Float64Array);
+  const books = lend(wasm, 9, Float64Array);
   let world = wasm.fire_new();
 
   const scene = { camera: new Float32Array(33), time: 0, steps: quality.steps, wind: 0 };
@@ -374,9 +374,8 @@ function start() {
     let hottest = 288;
     for (let k = 0; k < gas.coarseData.length; k += 4) if (gas.coarseData[k] > hottest) hottest = gas.coarseData[k];
     wasm.fire_ledger(world, ...books.args);
-    const burnt = info.view[6] > 0 ? clamp(1 - info.view[5] / info.view[6], 0, 1) : 0;
-    text('temp', `${fixed(hottest - 273)} °C`);
-    text('burnt', `${fixed(burnt * 100)}%`);
+        text('temp', `${fixed(hottest - 273)} °C`);
+    text('burnt', `${fixed(books.view[8], 2)} kg`);
     text('water', `${fixed(books.view[0], 1)} L`);
     text('steam', `${fixed(books.view[4], 1)} L`);
     text('fps', fixed(fps));
@@ -505,20 +504,6 @@ function start() {
         vmax = Math.max(vmax, Math.abs(d[k + 2]) || 0);
       }
       return { bad: bad.reduce((a, b) => a + b), tmax: Math.round(tmax), vmax: +vmax.toFixed(2), hot, top: +top.toFixed(1) };
-    },
-    given() {
-      const s = sources.view;
-      let fuel = 0, heat = 0;
-      for (let k = 0; k < info.view[2]; k++) { fuel += s[k * 16 + 4]; heat += s[k * 16 + 5]; }
-      const d = gas.coarseData;
-      let fast = 0, up = 0, n = 0, far = 0, hot = 0;
-      for (let k = 0; k < d.length; k += 4) {
-        const speed = Math.hypot(d[k + 1], d[k + 2], d[k + 3]);
-        fast = Math.max(fast, speed);
-        if (speed > 2) n++;
-        if (d[k] > 700) { hot++; up += d[k + 2]; far = Math.max(far, Math.floor(k / 4 / 1024) * 0.2); }
-      }
-      return [info.view[2], fuel, heat, fast, n, hot, up / Math.max(hot, 1), far];
     },
     air: gas.air,
     press,

@@ -40,8 +40,8 @@ This repository holds 3D and 2D experiments in the [Blood programming language](
 | **[Slime](slime/)**: swallow things, grow and find your way through a room. | **[Jelly](jelly/)**: grab, stretch and throw elastic jellies. |
 | [![A bust with long wavy auburn hair](docs/media/hair.webp)](https://salvi-blood.vercel.app/3d/cabelo/) | [![A test dummy that kicks above its hip in a gym](docs/media/trained-character.webp)](https://salvi-blood.vercel.app/3d/boneco/) |
 | **[Hair](paper-hair/)**: a salon with strand hair that reacts to wind and motion. | **[Trained character](paper-add/)**: a dummy that walks, runs, punches and kicks with a learned policy. |
-| [![Robots, large spiders and beetles that walk together in a canyon](docs/media/caminhada-3d.webp)](https://salvi-blood.vercel.app/3d/caminhada/) | |
-| **[Walkers](walk/)**: a robot, a goat, a spider, a beetle and a tall wanderer choose each step in a canyon, with no training. | |
+| [![Robots, large spiders and beetles that walk together in a canyon](docs/media/caminhada-3d.webp)](https://salvi-blood.vercel.app/3d/caminhada/) | [![A gas bottle bursts in a large bonfire in a forest clearing](docs/media/fogo-3d.webp)](https://salvi-blood.vercel.app/3d/fogo/) |
+| **[Walkers](walk/)**: a robot, a goat, a spider, a beetle and a tall wanderer choose each step in a canyon, with no training. | **[Fire](fire/)**: light a bonfire, throw gasoline, gas bottles and fireworks in it, and put it out with a hose. |
 
 ### 3D scenes
 
@@ -173,8 +173,8 @@ The script `paper-cubic-barrier/run.sh` builds, simulates, renders and encodes t
 | Ryoichi Ando. [A Cubic Barrier with Elasticity-Inclusive Dynamic Stiffness](https://doi.org/10.1145/3687908). ACM TOG, 2024. | Cloth, hair, warrior film |
 | Robert Bridson, Sebastian Marino, Ronald Fedkiw. [Simulation of Clothing with Folds and Wrinkles](https://www.cs.ubc.ca/~rbridson/docs/cloth2003.pdf). SCA, 2003. | Cloth, warrior film |
 | Minchen Li, Danny M. Kaufman, Chenfanfu Jiang. [Codimensional Incremental Potential Contact](https://arxiv.org/abs/2012.04457). SIGGRAPH, 2021. | Cloth, warrior film |
-| Helge Wrede, Anton R. Wagner, Sarker Miraz Mahfuz, Wojtek Pałubicki, Dominik L. Michels, Sören Pirk. [Fire-X: Extinguishing Fire with Stoichiometric Heat Release](https://helgewrede.github.io/firex). ACM TOG, 2025. | Fogo |
-| Sören Pirk, Michał Jarząbek, Torsten Hädrich, Dominik L. Michels, Wojtek Pałubicki. [Interactive Wood Combustion for Botanical Tree Models](https://history.siggraph.org/?p=210668). SIGGRAPH Asia, 2017. | Fogo |
+| Helge Wrede, Anton R. Wagner, Sarker Miraz Mahfuz, Wojtek Pałubicki, Dominik L. Michels, Sören Pirk. [Fire-X: Extinguishing Fire with Stoichiometric Heat Release](https://helgewrede.github.io/firex). ACM TOG, 2025. | Fire, Fogo |
+| Sören Pirk, Michał Jarząbek, Torsten Hädrich, Dominik L. Michels, Wojtek Pałubicki. [Interactive Wood Combustion for Botanical Tree Models](https://history.siggraph.org/?p=210668). SIGGRAPH Asia, 2017. | Fire, Fogo |
 | Ahmad Abdul Karim et al. [Procedural Locomotion of Multi-Legged Characters in Dynamic Environments](https://hal.science/hal-01352977). 2012. | Walkers, Caminhada |
 | Stelian Coros, Philippe Beaudoin, Michiel van de Panne. [Generalized Biped Walking Control](https://www.cs.ubc.ca/~van/papers/2010-TOG-gbwc). ACM TOG, 2010. | Walkers, Caminhada |
 | Stelian Coros, Andrej Karpathy, Ben Jones, Lionel Reveret, Michiel van de Panne. [Locomotion Skills for Simulated Quadrupeds](https://www.cs.ubc.ca/~van/papers/2011-TOG-quadruped/paper.pdf). ACM TOG, 2011. | Walkers, Caminhada |

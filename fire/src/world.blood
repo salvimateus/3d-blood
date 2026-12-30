@@ -70,6 +70,7 @@ pub struct World {
     melted: f64
     born: f64
     mark: V3
+    burnt: f64
     marked: bool
     steam: Vec<f32>
     heat_out: f32
@@ -100,6 +101,7 @@ pub fn World.new() -> World {
         melted: 0.0,
         born: 0.0,
         mark: v3(0.0, 0.0, 0.0),
+        burnt: 0.0,
         marked: false,
         steam: [],
         heat_out: 0.0,
@@ -442,6 +444,7 @@ pub fn smoulder(mut w: World, probe: [f32], dt: f32) {
     }
     // Radiation and contact: what burns or glows heats what is near.
     let touch = Vec.filled<f32>(n, 0.0)
+    let flash = Vec.filled<f32>(n, 0.0)
     for i in 0..lamps.len() {
         let j = lamps[i].to_u64()
         let q = w.pieces[j]
@@ -455,6 +458,8 @@ pub fn smoulder(mut w: World, probe: [f32], dt: f32) {
             if r2 > 4.0 { continue }
             shine[k] += power / (12.566 * hi(r2, 0.04))
             let reach = p.r + q.r + 0.09
+            // A deflagration runs along whatever goes off as fast as itself.
+            if material(q.mat).burn < 1.0 && material(p.mat).burn < 1.0 && q.emit > 0.0 && r2 < 0.026 { flash[k] = 1.0 }
             if r2 < reach * reach && q.temp > p.temp {
                 let conduct = std.f32.sqrt(material(p.mat).conduct * material(q.mat).conduct)
                 touch[k] += (q.temp - p.temp) * lo(p.area(), q.area()) * (14.0 + conduct * 3.0)
@@ -470,7 +475,15 @@ pub fn smoulder(mut w: World, probe: [f32], dt: f32) {
         let c = map_cell(p.middle().x, p.middle().z)
         if p.a.y < 0.25 && w.alight[c] > 0.3 { gas = hi(gas, 900.0) }
         p.cover = hi(p.cover - dt * 0.01, 0.0)
+        if flash[k] > 0.0 && p.water <= 0.0 && p.cover < 0.5 {
+            p.temp += 110.0
+            if rand(mut w) < 0.2 { spark(mut w, p.middle(), 1.6, 0) }
+        }
+        let had = p.volatile * (1.0 - material(p.mat).char) + p.coal * material(p.mat).char
         let steam = burn(mut p, gas, oxygen, lo(shine[k], 36000.0), dt) + warm(mut p, touch[k] * dt * HASTE)
+        if material(p.mat).energy > 0.0 {
+            w.burnt += (hi(had - p.volatile * (1.0 - material(p.mat).char) - p.coal * material(p.mat).char, 0.0) * p.full_mass()).to_f64()
+        }
         if steam > 0.0 {
             w.boiled += steam.to_f64()
             puff(mut w, p.middle(), steam * (if p.cover > 0.0 || p.water > p.full_mass() * 0.3 { 0.8 } else { 0.08 }))
@@ -481,13 +494,14 @@ pub fn smoulder(mut w: World, probe: [f32], dt: f32) {
             let at = p.middle().sub(v3(jitter(mut w) * p.r, p.r, jitter(mut w) * p.r))
             if p.mat == ICE {
                 w.melted += p.drip.to_f64()
-                if rand(mut w) < dt * 30.0 { emit_drop(mut w, at, v3(0.0, -0.3, 0.0), lo(p.drip * 20.0, 0.03), 1) } else { w.wet[map_cell(at.x, at.z)] += p.drip }
+                // Meltwater runs to the ground; as drops it would boil into a cloud under the torch.
+                w.wet[map_cell(at.x, at.z)] += p.drip
             } else if rand(mut w) < dt * 14.0 {
                 emit_drop(mut w, at, v3(0.0, -0.2, 0.0), 0.006, 4)
             }
         }
         // The valve of a bottle that is heated opens and vents before it bursts.
-        if p.mat == PROPANE && p.temp > 740.0 {
+        if p.mat == PROPANE && p.temp > 480.0 {
             w.bursts.push(Burst { at: p.middle(), speed: v3(0.0, 0.0, 0.0), age: 0.0, life: 0.9, kind: 0 })
             w.boom = 1.0
             for i in 0..220 {
@@ -501,17 +515,22 @@ pub fn smoulder(mut w: World, probe: [f32], dt: f32) {
             p.gone = true
         }
         // The can opens near a flame and pours.
-        if p.mat == GAS_CAN && p.temp > 325.0 && p.volatile > 0.4 {
-            let poured = dt * 0.035
+        if p.mat == GAS_CAN && p.temp > 320.0 && p.volatile > 0.05 {
+            let poured = lo(dt * 0.06, p.volatile)
             p.volatile -= poured
             let dir = v3(-p.middle().x, 0.0, -p.middle().z).unit()
-            let reach = hi((0.6 - p.volatile) * 0.0 + p.age * 0.22, 0.1)
-            let at = p.middle().add(dir.mul(lo(reach, 1.4) * rand(mut w)))
-            w.oil[map_cell(at.x + jitter(mut w) * 0.3, at.z + jitter(mut w) * 0.3)] += poured * 9.0
+            // The stream runs on as long as the can pours, up to the stones round the fire.
+            let far = hi(std.f32.sqrt(p.middle().x * p.middle().x + p.middle().z * p.middle().z) - 0.75, 0.3)
+            let reach = lo((1.0 - p.volatile) * 4.0 + 0.3, far)
+            let at = p.middle().add(dir.mul(reach * rand(mut w)))
+            w.oil[map_cell(at.x + jitter(mut w) * 0.16, at.z + jitter(mut w) * 0.16)] += poured * 30.0
         }
         if (p.glow > 0.25 || p.emit > 0.004) && rand(mut w) < (p.glow + lo(p.emit * 8.0, 1.0)) * p.area() * dt * 9.0 {
             let t = rand(mut w)
             spark(mut w, p.a.add(p.b.sub(p.a).mul(t)).add(v3(0.0, p.r, 0.0)), 1.0, m.tint)
+        }
+        if p.gone && material(p.mat).energy > 0.0 {
+            w.burnt += ((p.volatile * (1.0 - material(p.mat).char) + p.coal * material(p.mat).char) * p.full_mass()).to_f64()
         }
         w.pieces[k] = p
     }
@@ -542,7 +561,7 @@ pub fn pools(mut w: World, probe_hot: V3, dt: f32) {
                 if flame && w.cover[c] < 0.5 { w.alight[c] = 0.05 }
             } else {
                 w.alight[c] = if w.cover[c] > 0.5 { 0.0 } else { lo(lit + dt * 5.0, 1.0) }
-                w.oil[c] = hi(oil - dt * 0.02 * lit, 0.0)
+                w.oil[c] = hi(oil - dt * 0.016 * lit, 0.0)
             }
             // A deep cell spreads to its neighbours; on water it spreads fast and thin.
             let flow = (oil - 0.12) * dt * 2.0 + lo(w.wet[c], 1.0) * oil * dt * 1.5
@@ -602,8 +621,10 @@ pub fn spray(mut w: World, tool: u32, from: V3, aim: V3, dt: f32) {
     let speed = jet(from, aim)
     if tool == 5 {
         // A cold heavy cloud that carries no oxygen.
-        if rand(mut w) < dt * 30.0 {
-            w.bursts.push(Burst { at: from.add(flat.mul(0.55)), speed: flat.unit().mul(3.5), age: 0.0, life: 0.7, kind: 1 })
+        if rand(mut w) < dt * 45.0 {
+            let dir = flat.unit()
+            let side = v3(jitter(mut w) * 0.9, jitter(mut w) * 0.5, jitter(mut w) * 0.9)
+            w.bursts.push(Burst { at: aim.sub(dir.mul(1.1)).add(side), speed: dir.mul(1.8), age: 0.0, life: 0.9, kind: 1 })
         }
         return
     }
@@ -704,7 +725,15 @@ pub fn water(mut w: World, coarse: [f32], dt: f32) {
                 if distance(p, d.at) > p.r + 0.05 { continue }
                 hit = true
                 if d.kind >= 2 {
-                    p.cover = lo(p.cover + 0.06 * d.mass / DROP, 1.0)
+                    p.cover = lo(p.cover + 0.3 * d.mass / DROP, 1.0)
+                    let spot = d.at
+                    for i in 0..n {
+                        let q = w.pieces[i]
+                        if q.gone || q.emit <= 0.0 && q.temp < 480.0 || absf(q.a.x - spot.x) > 0.8 || absf(q.a.z - spot.z) > 0.8 { continue }
+                        if distance(q, spot) > q.r + 0.4 { continue }
+                        w.pieces[i].cover = lo(q.cover + 0.05, 1.0)
+                        w.pieces[i].temp = q.temp - (q.temp - AMBIENT) * 0.02
+                    }
                     if d.kind == 2 { w.boiled += warm(mut p, -d.mass * 200000.0 * smooth(330.0, 500.0, p.temp)).to_f64() }
                     d.mass = 0.0
                 } else {
@@ -751,7 +780,7 @@ pub fn water(mut w: World, coarse: [f32], dt: f32) {
                 d.mass = 0.0
             } else {
                 // Water on burning liquid throws it about: the liquid floats and spreads.
-                if w.oil[c] > 0.01 && w.alight[c] > 0.3 && rand(mut w) < 0.08 {
+                if w.oil[c] > 0.01 && w.alight[c] > 0.3 && rand(mut w) < 0.3 {
                     let to = map_cell(d.at.x + jitter(mut w) * 1.2, d.at.z + jitter(mut w) * 1.2)
                     let moved = w.oil[c] * 0.3
                     w.oil[c] -= moved
@@ -822,6 +851,7 @@ pub fn ledger(w: World, mut out: [f64]) {
     out[5] = w.lost
     out[6] = w.melted
     if out.len() > 7 { out[7] = w.born }
+    if out.len() > 8 { out[8] = w.burnt }
 }
 
 pub fn embers(mut w: World, coarse: [f32], dt: f32) {
@@ -908,6 +938,9 @@ pub fn sources(mut w: World, torch: V3, torch_on: bool, dt: f32, mut out: [f32])
         let soot = m.soot * fuel
         if fuel < 0.02 { fuel = 0.0 }
         let tint: u32 = if p.temp > 600.0 || p.emit > 0.002 { m.tint } else { 0 }
+        if m.tint != 0 && m.energy == 0.0 && p.temp > 430.0 {
+            n = source(mut out, n, p.middle().add(v3(0.0, 0.28, 0.0)), 0.26, 0.0, 0.0, 0.0, 0.0, 0.0, m.tint, v3(0.0, 0.0, 0.0), 0.0)
+        }
         let solid: f32 = if p.r > 0.075 && p.mat != GRASS && p.mat != CLOTH { 1.0 } else { 0.0 }
         if solid == 0.0 && fuel < 0.001 && heat == 0.0 && tint == 0 { continue }
         let parts = 1 + std.num.min((p.length() / hi(p.r * 2.0, 0.08)).to_u32(), 5)
@@ -919,10 +952,10 @@ pub fn sources(mut w: World, torch: V3, torch_on: bool, dt: f32, mut out: [f32])
             n = source(mut out, n, skin, hi(p.r * 0.8, 0.05), fuel, heat, 0.0, 0.0, soot, tint, v3(0.0, 0.0, 0.0), 0.0)
         }
         // A heated bottle vents a jet from its valve.
-        if p.mat == PROPANE && p.temp > 345.0 && p.volatile > 0.0 {
-            p.volatile = hi(p.volatile - dt * 0.012, 0.0)
+        if p.mat == PROPANE && p.temp > 320.0 && p.volatile > 0.0 {
+            p.volatile = hi(p.volatile - dt * 0.012, 0.01)
             w.pieces[k] = p
-            n = source(mut out, n, p.b.add(v3(0.12, 0.05, 0.0)), 0.09, 7.0, if p.temp > 480.0 { 2500.0 } else { 0.0 }, 0.0, 0.0, 0.2, 0, v3(6.0, 1.2, 0.0), 0.0)
+            n = source(mut out, n, p.b.add(v3(0.12, 0.05, 0.0)), 0.09, 7.0, if p.temp > 360.0 { 2500.0 } else { 0.0 }, 0.0, 0.0, 0.2, 0, v3(6.0, 1.2, 0.0), 0.0)
         }
     }
     for j in 0..GROUND {
@@ -931,7 +964,7 @@ pub fn sources(mut w: World, torch: V3, torch_on: bool, dt: f32, mut out: [f32])
             let lit = w.alight[c]
             if lit <= 0.0 || (i + j) % 2 != 0 { continue }
             let at = v3((i.to_f32() + 0.5) / GROUND.to_f32() * SPAN - SPAN * 0.5, 0.05, (j.to_f32() + 0.5) / GROUND.to_f32() * SPAN - SPAN * 0.5)
-            n = source(mut out, n, at, 0.11, lit * 3.2, lit * 1500.0, 0.0, 0.0, lit * 1.4, 0, v3(0.0, 0.0, 0.0), 0.0)
+            n = source(mut out, n, at, 0.1, lit * 1.1, lit * 1100.0, 0.0, 0.0, lit * 0.8, 0, v3(0.0, 0.0, 0.0), 0.0)
         }
     }
     for k in 0..w.bursts.len() {
@@ -946,7 +979,7 @@ pub fn sources(mut w: World, torch: V3, torch_on: bool, dt: f32, mut out: [f32])
                 n = source(mut out, n, b.at.add(dir.mul(0.4 + b.age * 2.0)), 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0, dir.mul(60.0 * young * young), 0.0)
             }
         } else if b.kind == 1 {
-            n = source(mut out, n, b.at, 0.25 + b.age * 0.6, 0.0, -1500.0, 0.0, 0.0, 0.0, 0, b.speed, 6.0 * (1.0 - b.age / b.life))
+            n = source(mut out, n, b.at, 0.4 + b.age * 0.6, 0.0, -4000.0, 1.2, 0.0, 0.0, 0, b.speed, 16.0 * (1.0 - b.age / b.life))
         }
     }
     let puffs = w.steam.len() / 4
@@ -972,6 +1005,7 @@ pub fn scorch(mut w: World, at: V3, dt: f32) {
         let p = w.pieces[k]
         if p.gone || distance(p, at) > p.r + 0.36 { continue }
         let steam = warm(mut p, p.area() * 2600000.0 * dt)
+        if material(p.mat).burn < 1.0 && p.cover < 0.5 { p.temp = hi(p.temp, 640.0) }
         if steam > 0.0 {
             w.boiled += steam.to_f64()
             puff(mut w, p.middle(), steam)

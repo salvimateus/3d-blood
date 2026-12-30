@@ -66,7 +66,7 @@ function glTarget(gl, textures, depth) {
 function glReader(gl, width, height) {
   const buffer = gl.createBuffer();
   gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
-  gl.bufferData(gl.PIXEL_PACK_BUFFER, width * height * 16, gl.STREAM_READ);
+  gl.bufferData(gl.PIXEL_PACK_BUFFER, width * height * 16, gl.DYNAMIC_COPY);
   gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
   let fence = null;
   const data = new Float32Array(width * height * 4);
@@ -375,9 +375,10 @@ float at_(ivec3 c, float here) {
 void main() {
   ivec3 c = cellOf(gl_FragCoord.xy);
   float here = fetch(uP, c).r;
+  // Plain Jacobi: relaxing further makes it diverge.
   float sum = at_(c + ivec3(1, 0, 0), here) + at_(c - ivec3(1, 0, 0), here) + at_(c + ivec3(0, 1, 0), here)
     + at_(c - ivec3(0, 1, 0), here) + at_(c + ivec3(0, 0, 1), here) + at_(c - ivec3(0, 0, 1), here);
-  p = vec4((sum - fetch(uD, c).r * CELL * CELL) / 6.0 + 0.0 * here);
+  p = vec4((sum - fetch(uD, c).r * CELL * CELL) / 6.0);
 }`, ['uP', 'uD', 'uE0']);
   const project = program(`${HEAD}${G}
 uniform sampler2D uV, uP, uE0;

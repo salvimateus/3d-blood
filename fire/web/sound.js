@@ -7,6 +7,7 @@ function createSound() {
 
   function start() {
     if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
+    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
     ctx = new AudioContext();
     const master = ctx.createGain();
     master.gain.value = muted ? 0 : 0.85;

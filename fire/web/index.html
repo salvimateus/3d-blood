@@ -36,9 +36,11 @@
   .clean .card { display: none; }
   @media (max-width: 40rem) {
     #panel { width: 12rem; font-size: 0.6875rem; padding: 0.35rem 0.5rem; }
-    #panel .machine, #hint { display: none; }
-    #things { flex-wrap: nowrap; overflow-x: auto; justify-content: start; max-width: calc(100vw - 1.8rem); }
-    #things button { flex: none; }
+    #panel .machine, #panel h1, #hint { display: none; }
+    #panel dl { margin-top: 0; }
+    #panel label { margin-top: 0.1rem; }
+    #bar #things { flex-wrap: nowrap; overflow-x: auto; justify-content: start; max-width: calc(100vw - 1.8rem); }
+    #bar #things button { flex: none; }
   }
   [hidden] { display: none !important; }
   [data-group][aria-expanded="true"] { border-color: var(--accent); }
@@ -50,23 +52,23 @@
   <h1>A clareira em chamas</h1>
   <dl>
     <dt>Temperatura máxima</dt><dd id="temp">–</dd>
-    <dt>Queimado</dt><dd id="burnt">0%</dd>
+    <dt>Já queimou</dt><dd id="burnt">0,00 kg</dd>
     <dt>Água usada</dt><dd id="water">0 L</dd>
-    <dt>Vapor (inclui a umidade da lenha)</dt><dd id="steam">0 L</dd>
+    <dt>Vapor, com a umidade</dt><dd id="steam">0 L</dd>
   </dl>
   <label for="wind">Força do vento</label>
   <input id="wind" type="range" min="0" max="100" value="15">
   <label for="winddir">Direção do vento</label>
   <input id="winddir" type="range" min="0" max="360" value="0">
-  <dl class="machine">
-    <dt>Quadros/s</dt><dd id="fps">–</dd>
-    <dt>Pior quadro (5 s)</dt><dd id="worst">–</dd>
-    <dt>Passo da física</dt><dd id="physics">–</dd>
-    <dt>Grade do gás</dt><dd id="cells">–</dd>
-    <dt>Cena</dt><dd id="count">–</dd>
-  </dl>
   <details id="more">
     <summary>Exigir mais</summary>
+    <dl class="machine">
+      <dt>Quadros/s</dt><dd id="fps">–</dd>
+      <dt>Pior quadro (5 s)</dt><dd id="worst">–</dd>
+      <dt>Passo da física</dt><dd id="physics">–</dd>
+      <dt>Grade do gás</dt><dd id="cells">–</dd>
+      <dt>Cena</dt><dd id="count">–</dd>
+    </dl>
     <label for="grid">Grade: <span id="grid-label"></span></label>
     <input id="grid" type="range" min="0" step="1">
     <label for="steps">Nitidez do fogo: <span id="steps-label"></span></label>
