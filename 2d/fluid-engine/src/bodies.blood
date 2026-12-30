@@ -42,6 +42,8 @@ pub struct Body {
     wet: f32 = 0.0
     /// Value of the game.
     tag: f32 = 0.0
+    /// Sides of the centre that rest on flat ground: 1 left, 2 right.
+    rest: u32 = 0
     /// Offset in a closed grab; 100 marks a free body.
     hold_x: f32 = 100.0
     hold_y: f32 = 0.0
@@ -212,6 +214,11 @@ fn collide(mut w: World, a: u64) {
             let x = part.ax + (part.bx - part.ax) * t
             let y = part.ay + (part.by - part.ay) * t
             let probe = w.probe(x, y)
+            if probe.d < part.r + 0.006 && probe.ny > 0.97 {
+                let side = x - w.bodies[a].x
+                if side < 0.02 { w.bodies[a].rest = w.bodies[a].rest | 1 }
+                if side > -0.02 { w.bodies[a].rest = w.bodies[a].rest | 2 }
+            }
             if probe.d < part.r {
                 let cx = x - probe.nx * part.r
                 let cy = y - probe.ny * part.r
@@ -253,6 +260,18 @@ pub fn World.body_gravity(mut w: World, dt: f32) {
     }
 }
 
+/// A body that lies on flat ground with almost no speed does not creep.
+fn World.stay(mut w: World, b: u64) {
+    let body = w.bodies[b]
+    if body.rest != 3 || body.vx * body.vx + body.vy * body.vy > 0.012 || body.vy > 0.02 || std.f32.abs(body.w) > 0.9 { return }
+    w.bodies[b].x = body.px
+    w.bodies[b].y = body.py
+    w.bodies[b].a = body.pa
+    w.bodies[b].vx = 0.0
+    w.bodies[b].vy = 0.0
+    w.bodies[b].w = 0.0
+}
+
 pub fn World.move_bodies(mut w: World, dt: f32, substeps: u32) {
     let h = dt / substeps.to_f32()
     for s in 0..substeps {
@@ -272,7 +291,9 @@ pub fn World.move_bodies(mut w: World, dt: f32, substeps: u32) {
         for b in 0..w.bodies.len() {
             // A wheel turns on its axle: only what hits it moves it.
             if w.bodies[b].mode == DYNAMIC {
+                w.bodies[b].rest = 0
                 collide(mut w, b)
+                w.stay(b)
                 w.place(b)
             }
         }

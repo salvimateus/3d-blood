@@ -6,6 +6,8 @@ function createSound() {
   const last = {};
 
   function start() {
+    // A controller is not a user gesture for the browser: the sound waits for a click or a key.
+    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
     if (ctx) {
       if (ctx.state === 'suspended') ctx.resume();
       return;
