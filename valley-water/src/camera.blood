@@ -94,6 +94,21 @@ pub fn steer(mut c: Camera, yaw: f32, pitch: f32, zoom: f32, right: f32, forward
     if right != 0.0 || forward != 0.0 { c.wy = ground(c.wx, c.wz) + 0.8 }
 }
 
+/// Sends the camera to a chosen place: 0 the point on the ground, 1 the angles, 2 the distance.
+pub fn look_at(mut c: Camera, what: u32, a: f32, b: f32) {
+    leave(mut c)
+    if what == 0 {
+        c.wx = clampf(a, 4.0, LX - 4.0)
+        c.wz = clampf(b, 4.0, LZ - 4.0)
+        c.wy = ground(c.wx, c.wz) + 0.8
+    } else if what == 1 {
+        c.wyaw = near_angle(c.yaw, a)
+        c.wpitch = clampf(b, 0.07, 1.45)
+    } else {
+        c.wdist = clampf(a, 4.0, 230.0)
+    }
+}
+
 fn ease(from: f32, to: f32, rate: f32, dt: f32) -> f32 {
     from + (to - from) * (1.0 - std.f32.exp(-dt * rate))
 }

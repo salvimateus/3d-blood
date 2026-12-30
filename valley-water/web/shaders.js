@@ -163,8 +163,8 @@ void main() {
     float steep = smoothstep(0.23, 0.40, slope + (mid.a - 0.5) * 0.25);
     land = mix(land, rock, steep);
     // Pebbles and sand in the bed of the stream.
-    vec4 stones = texture(uNoise, p.xz * 0.11);
-    vec3 gravel = mix(vec3(0.24, 0.19, 0.13), vec3(0.36, 0.31, 0.25), stones.a) * (1.05 - 0.55 * stones.b) * (0.7 + 0.6 * fine.a);
+    vec4 stones = texture(uNoise, p.xz * 0.37 + mid.rg * 0.2);
+    vec3 gravel = mix(vec3(0.17, 0.13, 0.085), vec3(0.34, 0.30, 0.24), smoothstep(0.35, 0.65, stones.a * 0.6 + fine.a * 0.4)) * (1.0 - 0.2 * stones.b) * (0.65 + 0.7 * fine.a);
     gravel = mix(gravel, rock, smoothstep(0.3, 0.6, slope));
     float bedness = smoothstep(0.9, -0.1, e + (mid.a - 0.5) * 1.4) * (1.0 - basin);
     land = mix(land, gravel, bedness);
@@ -185,7 +185,7 @@ void main() {
     vec4 mid = tri(p, n, 0.23);
     vec4 fine = tri(p, n, 1.1);
     // Flat facets break the round look of the mesh.
-    n = normalize(mix(n, face_, 0.55));
+    n = normalize(mix(n, face_, 0.3));
     albedo = stone(p, n, vColor.x);
     n = bump(n, p, 0.7, 2.2);
     n = bump(n, p, 0.19, 1.3);
@@ -239,7 +239,7 @@ void main() {
   float wet = 0.0, soaked = 0.0;
   if (vMaterial <= 1 || vMaterial == 4) {
     soaked = smoothstep(0.004, 0.06, nearWater);
-    wet = max(soaked, smoothstep(0.05, 0.9, ever) * (vMaterial == 4 ? 0.4 : 0.85));
+    wet = max(soaked, smoothstep(0.0, 0.03, ever) * (vMaterial == 4 ? 0.4 : 0.85));
     if (vMaterial == 1) {
       // Stone is wet up to a ragged line a little above the water beside it.
       float line = -100.0;
@@ -298,6 +298,8 @@ out vec4 vFlow; // velocity, foam, mud
 
 ivec2 keep(ivec2 c) { return clamp(c, ivec2(0), ivec2(uGrid.xy) - 1); }
 
+const ivec2 AROUND[8] = ivec2[8](ivec2(1, 0), ivec2(1, 1), ivec2(0, 1), ivec2(-1, 1), ivec2(-1, 0), ivec2(-1, -1), ivec2(0, -1), ivec2(1, -1));
+
 // Height of the surface at a cell. A dry cell takes the level of its wet neighbours, but never
 // above its own ground, so that no water ever stands in the air.
 float level(ivec2 c, out vec4 flow, out float wet) {
@@ -308,7 +310,15 @@ float level(ivec2 c, out vec4 flow, out float wet) {
   if (s.r > 0.004) {
     flow = vec4(s.gb, s.a, texelFetch(uExtra, c, 0).r);
     wet = 1.0;
-    return b + s.r;
+    // A front or a free edge is rounded down to the ground; a wall or a bank holds the water up.
+    float top = b + s.r;
+    float held = 0.0;
+    int near = max(int(0.55 / uGrid.z + 0.5), 1);
+    for (int k = 0; k < 16; k++) {
+      ivec2 q = keep(c + AROUND[k & 7] * (k < 8 ? near : near * 3));
+      held += texelFetch(uState, q, 0).r > 0.004 || texelFetch(uBed, q, 0).r > top - 0.12 ? 0.0625 : 0.0;
+    }
+    return b + s.r * mix(0.08, 1.0, smoothstep(0.3, 1.0, held));
   }
   float sum = 0.0, count = 0.0;
   vec4 mean = vec4(0.0);
@@ -378,7 +388,7 @@ void main() {
   if (vWorld.x > uLip && vWorld.x < uLip + uGrid.z) discard;
   // A wall of water between two levels is not a surface.
   vec3 flat_ = cross(dFdx(vWorld), dFdy(vWorld));
-  if (abs(flat_.y) < 0.4 * length(flat_)) discard;
+  if (abs(flat_.y) < 0.4 * length(flat_) && depth > 1.5) discard;
 
   vec2 flow = vFlow.xy;
   float speed = length(flow);
@@ -408,7 +418,7 @@ void main() {
   float shadow = sunlight(vWorld, vec3(0.0, 1.0, 0.0));
   vec3 light = SUN_COLOR * max(uSun.y, 0.0) * (0.35 + 0.65 * shadow) + vec3(0.34, 0.46, 0.68);
   vec3 absorb = mix(vec3(0.55, 0.17, 0.13), vec3(1.5, 2.0, 3.0), mud);
-  vec3 scatter = mix(vec3(0.010, 0.072, 0.078), vec3(0.20, 0.115, 0.045), mud);
+  vec3 scatter = mix(vec3(0.010, 0.072, 0.078), vec3(0.14, 0.082, 0.034), mud);
   vec3 through = exp(-absorb * thick);
   vec3 body = texture(uScene, bend).rgb * through + scatter * light * (1.0 - through);
 
@@ -443,6 +453,7 @@ void main() {
   float foam = clamp(vFlow.z, 0.0, 1.0);
   float shore = (1.0 - smoothstep(0.012, 0.07, depth)) * smoothstep(0.6, 2.2, speed);
   foam = max(foam, shore * 0.4);
+  foam *= 0.25 + 0.75 * smoothstep(0.02, 0.22, depth);
   if (foam > 0.04) {
     // Torn patches: layered noise pushed around by more noise, with a little lace at their rims.
     vec2 q = p + (riding(p, flow, 0.14, 2.3, 0.55).rg - 0.5) * 2.4;
@@ -450,9 +461,9 @@ void main() {
     float grain = riding(q, flow, 2.7, 0.9, 0.7).a;
     float lace = riding(q, flow, 0.47, 1.6, 0.85).b;
     float torn = (patches - 0.47) * 2.3 + (grain - 0.47) * 0.8 + (lace - 0.4) * 0.35 + 0.5;
-    float cover = smoothstep(1.0 - foam * 1.05, 1.28 - foam * 0.9, torn);
-    cover *= 0.5 + 0.45 * smoothstep(0.05, 0.8, foam) + 0.15 * (grain - 0.5);
-    vec3 white = mix(vec3(0.83, 0.87, 0.88), vec3(0.55, 0.42, 0.27), mud * 0.7);
+    float cover = smoothstep(1.08 - foam * 0.86, 1.48 - foam * 0.78, torn);
+    cover *= 0.42 + 0.45 * smoothstep(0.1, 0.9, foam) + 0.3 * (grain - 0.5);
+    vec3 white = mix(vec3(0.83, 0.87, 0.88), vec3(0.50, 0.37, 0.23), mud * 0.8);
     white *= (SUN_COLOR * (0.22 + 0.2 * max(dot(n, uSun), 0.0)) * (0.3 + 0.7 * shadow) + vec3(0.28, 0.34, 0.45)) * (0.82 + 0.3 * grain);
     c = mix(c, white, cover);
   }
@@ -490,11 +501,12 @@ void main() {
   float a = texture(uNoise, vec2(vWorld.z * 0.42, born * 0.55)).a;
   float b = texture(uNoise, vec2(vWorld.z * 1.37 + 0.3, born * 1.3)).b;
   float body = smoothstep(0.0, 0.12, flow);
-  float torn = a * 0.75 + b * 0.35 - 0.55 + (1.0 - t) * 0.45 + body * 0.35 - 0.25;
-  float alpha = smoothstep(0.0, 0.35, torn) * mix(0.55, 0.95, body);
-  float white = clamp(t * 1.4 + b * 0.6 - 0.25, 0.0, 1.0);
+  float strands = texture(uNoise, vec2(vWorld.z * 2.3 + a * 0.2, born * 0.22)).a;
+  float torn = a * 0.75 + b * 0.35 - 0.55 + (1.0 - t) * 0.45 + body * 0.35 - 0.25 + (strands - 0.47) * 1.3;
+  float alpha = smoothstep(-0.05, 0.45, torn) * mix(0.45, 0.88, body) * smoothstep(0.004, 0.03, flow);
+  float white = clamp(t * 1.1 + b * 0.6 - 0.35 + (strands - 0.47) * 2.0, 0.0, 1.0);
   vec3 lit = vec3(0.34, 0.46, 0.68) + SUN_COLOR * 0.33 * (0.4 + 0.6 * sunlight(vWorld, vec3(1.0, 0.0, 0.0)));
-  vec3 c = mix(vec3(0.07, 0.19, 0.21) + vec3(0.25) * pow(b, 3.0), vec3(0.82, 0.87, 0.9), white) * lit;
+  vec3 c = mix(vec3(0.07, 0.19, 0.21) + vec3(0.25) * pow(b, 3.0), vec3(0.74, 0.8, 0.84), white) * lit * (0.78 + 0.45 * strands);
   color = vec4(haze(c, vWorld), alpha);
 }`;
 
@@ -502,7 +514,7 @@ const DROP_VS = `${HEAD}${FRAME}
 layout(location = 0) in vec4 aPlace; // x, y, z, size
 layout(location = 1) in vec4 aMove;  // velocity, kind + life
 out vec2 vQuad;
-out float vKind, vLife, vDistance;
+out float vKind, vLife, vDistance, vSeed;
 out vec3 vWorld;
 void main() {
   vec2 corner = vec2(gl_VertexID == 1 || gl_VertexID == 2 ? 1.0 : -1.0, gl_VertexID >= 2 ? 1.0 : -1.0);
@@ -513,7 +525,8 @@ void main() {
   vec3 view = normalize(to);
   vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), view));
   vec3 up = cross(view, right);
-  float size = aPlace.w;
+  // Close to the eye a drop would read as a flake.
+  float size = aPlace.w * clamp(length(to) / 22.0, 0.3, 1.0);
   vec3 along = up * size, across = right * size;
   if (kind != 1.0) {
     // Fast water reads as a streak along its path.
@@ -521,19 +534,20 @@ void main() {
     float speed = length(motion);
     if (speed > 0.3) {
       vec3 dir = motion / speed;
-      along = dir * (size + speed * (kind == 2.0 ? 0.045 : 0.022));
+      along = dir * (size + speed * (kind == 2.0 ? 0.04 : 0.012) * clamp(length(to) / 22.0, 0.4, 1.0));
       across = normalize(cross(dir, view)) * size;
     }
   }
   vWorld = aPlace.xyz + across * corner.x + along * corner.y;
   vQuad = corner;
   vDistance = length(to);
+  vSeed = float(gl_InstanceID % 997) / 997.0;
   gl_Position = uViewProj * vec4(vWorld, 1.0);
 }`;
 
 const DROP_FS = `${HEAD}${FRAME}
 in vec2 vQuad;
-in float vKind, vLife, vDistance;
+in float vKind, vLife, vDistance, vSeed;
 in vec3 vWorld;
 out vec4 color;
 uniform sampler2D uDepth;
@@ -550,11 +564,13 @@ void main() {
     float puff = texture(uNoise, vQuad * 0.23 + vWorld.xz * 0.11).a;
     a = (1.0 - r) * (1.0 - r) * 0.1 * smoothstep(0.0, 0.5, vLife) * smoothstep(1.0, 0.8, vLife) * (0.35 + 1.3 * puff);
   } else if (vKind == 2.0) {
-    a = (1.0 - r) * 0.55;
+    a = (1.0 - r) * 0.26;
   } else {
-    a = (1.0 - r) * 0.55 * smoothstep(0.0, 0.25, vLife);
+    a = (1.0 - r) * 0.42 * smoothstep(0.0, 0.25, vLife);
   }
   a *= soft * clamp(vDistance * 0.35 - 0.3, 0.0, 1.0);
+  // No two drops catch the light alike.
+  c *= 0.8 + 0.35 * fract(vSeed * 7.31);
   color = vec4(c * a, a);
 }`;
 

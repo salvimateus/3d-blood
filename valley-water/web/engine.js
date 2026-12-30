@@ -18,7 +18,8 @@ function createEngine(bytes, wasm, { nx, nz, workers }, onState) {
   let owed = 0;
   let gate = 0;
   let commands = [];
-  let issued = 0;
+  let asked = 0;
+  let given = 0;
   const info = { dt: sizes.dt, stepMs: 0, copyMs: 0, speed: 1, stats: null, simulated: 0, gateFlow: 0, fallFlow: 0, rows };
 
   const list = rows.slice(0, -1).map((own0, k) => {
@@ -72,7 +73,6 @@ function createEngine(bytes, wasm, { nx, nz, workers }, onState) {
   }
 
   const post = (message) => list.forEach((w) => w.postMessage(message));
-  let lastIssue = 0;
 
   const engine = {
     state, extra, bed, info, nx, nz, sizes,
@@ -84,6 +84,12 @@ function createEngine(bytes, wasm, { nx, nz, workers }, onState) {
     // `elapsed` is scene time to add; `target` is the opening of the gate at the end of it.
     advance(elapsed, target) {
       owed += elapsed;
+      asked += elapsed;
+      if (asked > 1) {
+        info.speed = Math.min(1, given / asked);
+        asked = 0;
+        given = 0;
+      }
       if (!engine.idle) return false;
       const sent = commands.length > 0;
       for (const c of commands) {
@@ -97,13 +103,10 @@ function createEngine(bytes, wasm, { nx, nz, workers }, onState) {
       let steps = Math.floor(owed / sizes.dt);
       if (steps > most) { steps = most; owed = 0; } else owed -= steps * sizes.dt;
       if (!steps && !sent) return false;
-      const now = performance.now();
-      if (steps && lastIssue) info.speed += (Math.min(1, steps * sizes.dt / Math.max((now - lastIssue) / 1000, 1e-3)) - info.speed) * 0.05;
-      lastIssue = now;
+      given += steps * sizes.dt;
       waiting = workers;
       parts = [];
       post({ type: 'run', steps, gateFrom: gate, gateTo: target });
-      issued += steps;
       gate = target;
       return true;
     },
@@ -114,7 +117,6 @@ function createEngine(bytes, wasm, { nx, nz, workers }, onState) {
       parts = [];
       post({ type: 'run', steps: Math.max(1, Math.round(seconds / sizes.dt)), gateFrom: from, gateTo: to });
       gate = to;
-      lastIssue = 0;
       return true;
     },
   };

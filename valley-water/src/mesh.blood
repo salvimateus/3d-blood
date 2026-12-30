@@ -308,16 +308,16 @@ fn add_cliff(mut m: Mesh, detail: u32) {
         let z = 37.0 + k.to_f32() * step
         let face = cliff_at(z)
         let low = ground(face + 0.9, z) - 0.5
-        let high = hi(ground(face - 0.8, z) - 0.08, low)
         // The face behind the fall stays flat, so that the water passes in front of it.
         let rough = smooth(2.8, 5.0, absf(z - 64.0))
+        let high = hi(hi(ground(face - 0.7, z), ground(face - 1.3, z)) - 0.08 + rough * 0.1, low)
         for n in 0..=up {
             let t = n.to_f32() / up.to_f32()
             let y = mixf(low, high, t)
             let broken = noise2(z * 0.55, y * 0.9, 83) * 0.9 + noise2(z * 1.7, y * 2.4, 84) * 0.35 - 0.3
             let ledge = absf(noise2(z * 0.13, y * 1.25, 85) - 0.5) * 0.7
             let lip = smooth(0.82, 1.0, t)
-            let x = face + 0.12 + (broken + ledge) * mixf(0.12, 1.0, rough) * (1.0 - lip) - lip * 0.5
+            let x = face + 0.12 + rough * 0.3 + (broken + ledge) * mixf(0.12, 1.0, rough) * (1.0 - lip) - lip * (0.5 + rough * 0.9)
             m.vertex(v3(x, y, z), v3(1.0, 0.0, 0.0), v3(0.62, 1.0, 0.45), 1.0)
         }
     }
@@ -576,7 +576,7 @@ pub fn scatter(grass: bool, spacing: f32, mut out: Vec<f32>) {
                 if rock_top(rocks[k], x, z) > y { buried = true }
             }
             if buried { continue }
-            let size = if grass { 0.13 + hashf(i, j, seed + 4) * 0.25 } else { 2.6 + hashf(i, j, seed + 4) * 3.6 + hi(clump, 0.0) * 2.0 }
+            let size = if grass { 0.1 + hashf(i, j, seed + 4) * 0.18 } else { 2.6 + hashf(i, j, seed + 4) * 3.6 + hi(clump, 0.0) * 2.0 }
             out.push(x)
             out.push(y - (if grass { 0.03 } else { 0.15 }))
             out.push(z)

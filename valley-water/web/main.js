@@ -255,7 +255,8 @@ function start() {
     const down = pad.buttons.map((b) => b.pressed);
     const hits = (i) => down[i] && !held[i];
     if (lx || ly || rx || ry || down.some(Boolean)) device = 'pad';
-    if (down.some(Boolean)) sound.start();
+    // A browser starts sound only after a click or a key, never after a controller button alone.
+    if (down.some(Boolean) && navigator.userActivation?.hasBeenActive) sound.start();
     move.right += lx * dt * 0.8;
     move.forward -= ly * dt * 0.8;
     move.yaw -= rx * dt * 2.2;
@@ -308,7 +309,7 @@ function start() {
     text('physics', `${fixed(stepMs, 1)} ms/passo · ${Math.round(speed * (slow ? 0.3 : 1) * 100)}% do tempo real`);
     text('cells', `${quality.nx}×${quality.nz} · ${quality.workers} threads · dt ${fixed(dt * 1000, 1)} ms`);
     text('particles', dropCount.toLocaleString('pt-BR'));
-    text('hint', HINTS[device]);
+    text('hint', device === 'pad' && !sound.running ? `${HINTS.pad} · clique uma vez para ligar o som` : HINTS[device]);
     if (document.activeElement !== slider) slider.value = Math.round(target * 100);
     $('slow').setAttribute('aria-pressed', slow);
     $('rock').setAttribute('aria-pressed', rockMode);
@@ -400,12 +401,14 @@ function start() {
     get ready() { return ready; },
     get idle() { return engine.idle; },
     get fps() { return fps; },
+    get soundRunning() { return sound.running; },
     get info() { return { ...engine.info, gate, drops: dropCount, mode: cameraMode, quality: qualityName, nx: quality.nx, workers: quality.workers, renderer: gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER), error: gl.getError() }; },
     press,
     open(value) { target = value; },
     command,
     addRock: (x, z) => addRock([x, z]),
     drop: (kind, x, z) => command(3 + kind, x, z),
+    look(x, z, yaw, pitch, dist) { command(7, x, z); command(8, yaw, pitch); command(9, dist); },
   };
   size();
   requestAnimationFrame(frame);

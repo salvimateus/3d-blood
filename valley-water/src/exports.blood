@@ -162,7 +162,8 @@ pub fn valley_frame(handle: u64, input: [f32], state: [f32], bed: [f32], mut dro
 }
 
 /// 0 view preset (a), 1 add a rock at (a, b), 2 remove the rock near (a, b), 3 drop a log at (a, b),
-/// 4 drop the boat at (a, b), 5 clear, 6 remove all rocks. Returns 1 when the rocks changed.
+/// 4 drop the boat at (a, b), 5 clear, 6 remove all rocks, 7 look at (a, b), 8 turn to yaw a and
+/// pitch b, 9 distance a. Returns 1 when the rocks changed.
 @export("valley_command")
 pub fn valley_command(handle: u64, command: u32, a: f32, b: f32, state: [f32], bed: [f32]) -> u32 {
     let w = std.hot.box_take<World>(handle)
@@ -170,7 +171,7 @@ pub fn valley_command(handle: u64, command: u32, a: f32, b: f32, state: [f32], b
     if command == 0 {
         view_preset(mut w.cam, a.to_u32())
     } else if command == 1 {
-        if add_user_rock(mut w, a, b, 1.25) { changed = 1 }
+        if add_user_rock(mut w, a, b, 1.7) { changed = 1 }
     } else if command == 2 {
         if remove_user_rock(mut w, a, b) { changed = 1 }
     } else if command == 3 || command == 4 {
@@ -180,6 +181,8 @@ pub fn valley_command(handle: u64, command: u32, a: f32, b: f32, state: [f32], b
     } else if command == 6 {
         w.rocks.clear()
         changed = 1
+    } else if command >= 7 {
+        look_at(mut w.cam, command - 7, a, b)
     }
     std.hot.box_put<World>(handle, move w)
     changed

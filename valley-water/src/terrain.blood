@@ -90,7 +90,7 @@ pub struct Near {
 
 /// Where the cliff runs: straight across the stream, ragged away from it.
 pub fn cliff_at(z: f32) -> f32 {
-    FALL_X + smooth(5.0, 13.0, absf(z - 64.0)) * fbm2(z * 0.11, 3.7, 41, 3) * 9.0
+    FALL_X + smooth(5.0, 13.0, absf(z - 64.0)) * fbm2(z * 0.09, 3.7, 41, 2) * 6.0
 }
 
 /// The nearest point of the course on the side of the fall that holds x. `s` is the length along it.

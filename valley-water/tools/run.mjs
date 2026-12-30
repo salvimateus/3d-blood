@@ -1,6 +1,5 @@
 // Runs the solver in Node, in one or more strips: node tools/run.mjs [nx] [seconds] [strips].
 // Prints the volume, the flow, the front and the time per step.
-import { readFileSync, writeFileSync } from 'node:fs';
 import { loadSolver } from './load.mjs';
 
 const [nx = 512, seconds = 90, strips = 1] = process.argv.slice(2).map(Number);
@@ -24,5 +23,3 @@ for (let n = 1; n <= steps; n++) {
   }
 }
 console.log(`wall ${((performance.now() - began) / 1000).toFixed(1)}s for ${seconds}s, dt=${(dt * 1000).toFixed(2)}ms`);
-const all = solver.gather(parts, nx, nz);
-writeFileSync('/tmp/claude-1000/s/093289611505/scratchpad/valley-state.bin', Buffer.from(all.state.buffer));

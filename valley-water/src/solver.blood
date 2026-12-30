@@ -53,6 +53,9 @@ pub struct Sim {
     step: u64
     tiles_x: u64
     tiles_z: u64
+    /// Rows of the first tile that lie before the strip: tiles sit on the same rows in any split,
+    /// so that the sums run in one order and round alike.
+    shift: u64
     wet: Vec<u8>
     active: Vec<u32>
     gate_col: u64
@@ -76,7 +79,7 @@ pub fn Sim.new(nx: u64, nz: u64, own0: u64, own1: u64) -> Sim {
     let dt = step_length(nx)
     let slots = (FALL_TIME / dt).to_u64() + 1
     let tiles_x = (nx + TILE - 1) / TILE
-    let tiles_z = (nr + TILE - 1) / TILE
+    let tiles_z = (r0 % TILE + nr + TILE - 1) / TILE
     let s = Sim {
         nx, nz, dx, dt, r0, nr, own0, own1,
         base: Vec.filled<f32>(n, 0.0),
@@ -98,6 +101,7 @@ pub fn Sim.new(nx: u64, nz: u64, own0: u64, own1: u64) -> Sim {
         air_slots: slots,
         step: 0,
         tiles_x, tiles_z,
+        shift: r0 % TILE,
         wet: Vec.filled<u8>(tiles_x * tiles_z, 0),
         active: Vec.with_capacity<u32>(tiles_x * tiles_z),
         gate_col: (DAM_X / dx).to_u64(),
@@ -196,7 +200,7 @@ fn mark_rows(mut s: Sim, j0: u64, j1: u64) {
     for j in j0..j1 {
         for i in 0..s.nx {
             if s.h[j * s.nx + i] > EPS {
-                s.wet[(j / TILE) * s.tiles_x + i / TILE] = 1
+                s.wet[((j + s.shift) / TILE) * s.tiles_x + i / TILE] = 1
             }
         }
     }
@@ -237,22 +241,23 @@ fn span(s: Sim, k: u64) -> Span {
     Span {
         i0: std.num.max(tx * TILE, 1),
         i1: std.num.min((tx + 1) * TILE, s.nx - 1),
-        j0: std.num.max(tz * TILE, 1),
-        j1: std.num.min((tz + 1) * TILE, s.nr - 1),
+        j0: if tz * TILE > s.shift + 1 { tz * TILE - s.shift } else { 1 },
+        j1: std.num.min((tz + 1) * TILE - s.shift, s.nr - 1),
     }
 }
 
-/// Bilinear sample at (x, z) in units of the samples themselves.
+/// Bilinear sample less than one cell away from sample c, in cells. The weights come from the
+/// offset alone, so that a strip rounds exactly as the whole grid does.
 @inline
-fn sample(f: [f32], nx: u64, nr: u64, x: f32, z: f32) -> f32 {
-    let cx = clampf(x, 0.0, (nx - 1).to_f32() - 0.001)
-    let cz = clampf(z, 0.0, (nr - 1).to_f32() - 0.001)
-    let i = cx.to_u64()
-    let j = cz.to_u64()
-    let tx = cx - i.to_f32()
-    let tz = cz - j.to_f32()
-    let c = j * nx + i
-    mixf(mixf(f[c], f[c + 1], tx), mixf(f[c + nx], f[c + nx + 1], tx), tz)
+fn sample(f: [f32], nx: u64, c: u64, x: f32, z: f32) -> f32 {
+    let cx = clampf(x, -0.999, 0.999)
+    let cz = clampf(z, -0.999, 0.999)
+    let left = cx < 0.0
+    let below = cz < 0.0
+    let o = c - (if left { 1 } else { 0 }) - (if below { nx } else { 0 })
+    let tx = if left { cx + 1.0 } else { cx }
+    let tz = if below { cz + 1.0 } else { cz }
+    mixf(mixf(f[o], f[o + 1], tx), mixf(f[o + nx], f[o + nx + 1], tx), tz)
 }
 
 fn land(mut s: Sim) {
@@ -269,39 +274,36 @@ fn land(mut s: Sim) {
             let mixing = share / (s.h[c] + share)
             s.u[c] = mixf(s.u[c], 3.0, mixing)
             s.h[c] += share
-            s.foam[c] = lo(s.foam[c] + mixing * 3.0 + 0.25, 1.0)
+            s.foam[c] = lo(s.foam[c] + mixing * 2.0 + share * 3.0, 1.0)
             s.ever[c] = 1.0
-            s.wet[(j / TILE) * s.tiles_x + (first + k) / TILE] = 1
+            s.wet[((j + s.shift) / TILE) * s.tiles_x + (first + k) / TILE] = 1
         }
     }
 }
 
 fn advect(mut s: Sim) {
     let nx = s.nx
-    let nr = s.nr
     let r = s.dt / s.dx
     for k in 0..s.active.len() {
         let p = span(s, k)
         for j in p.j0..p.j1 {
             for i in p.i0..p.i1 {
                 let c = j * nx + i
-                let x = i.to_f32()
-                let z = j.to_f32()
                 // The u samples sit at (i + 1, j + 0.5), the v samples at (i + 0.5, j + 1).
                 let cv = (s.v[c] + s.v[c + 1] + s.v[c - nx] + s.v[c - nx + 1]) * 0.25
                 s.ua[c] = if s.u[c] != 0.0 || cv != 0.0 || s.u[c - 1] != 0.0 {
-                    sample(s.u, nx, nr, x - s.u[c] * r, z - cv * r)
+                    sample(s.u, nx, c, -s.u[c] * r, -cv * r)
                 } else { 0.0 }
                 let cu = (s.u[c] + s.u[c - 1] + s.u[c + nx] + s.u[c + nx - 1]) * 0.25
                 s.va[c] = if s.v[c] != 0.0 || cu != 0.0 || s.v[c - nx] != 0.0 {
-                    sample(s.v, nx, nr, x - cu * r, z - s.v[c] * r)
+                    sample(s.v, nx, c, -cu * r, -s.v[c] * r)
                 } else { 0.0 }
                 // Foam and mud ride at the cell centres.
                 if s.h[c] > EPS {
                     let mx = (s.u[c] + s.u[c - 1]) * 0.5
                     let mz = (s.v[c] + s.v[c - nx]) * 0.5
-                    s.sa[c] = sample(s.foam, nx, nr, x - mx * r, z - mz * r)
-                    s.sb[c] = sample(s.mud, nx, nr, x - mx * r, z - mz * r)
+                    s.sa[c] = sample(s.foam, nx, c, -mx * r, -mz * r)
+                    s.sb[c] = sample(s.mud, nx, c, -mx * r, -mz * r)
                 } else {
                     s.sa[c] = 0.0
                     s.sb[c] = 0.0
@@ -448,8 +450,18 @@ fn accelerate(mut s: Sim) {
                 let c = j * nx + i
                 let h = s.h[c]
                 let b = s.b[c]
-                s.u[c] = drive(h, b, s.h[c + 1], s.b[c + 1], s.ua[c], dt, dx)
-                s.v[c] = drive(h, b, s.h[c + nx], s.b[c + nx], s.va[c], dt, dx)
+                // A face at the front starts from the speed of the water behind it, or the dry side
+                // would hold the front back and pile it up into a wall.
+                let ahead = s.h[c + 1]
+                let cu = s.ua[c]
+                if ahead <= EPS && h > EPS { cu = hi(cu, s.ua[c - 1]) }
+                if h <= EPS && ahead > EPS { cu = lo(cu, s.ua[c + 1]) }
+                let beside = s.h[c + nx]
+                let cv = s.va[c]
+                if beside <= EPS && h > EPS { cv = hi(cv, s.va[c - nx]) }
+                if h <= EPS && beside > EPS { cv = lo(cv, s.va[c + nx]) }
+                s.u[c] = drive(h, b, ahead, s.b[c + 1], cu, dt, dx)
+                s.v[c] = drive(h, b, beside, s.b[c + nx], cv, dt, dx)
                 if i == s.lip_col {
                     s.u[c] = if h > EPS { lo(hi(s.ua[c], 0.65 * std.f32.sqrt(G * h)), UMAX) } else { 0.0 }
                 }
@@ -496,7 +508,7 @@ fn colour(mut s: Sim) {
                 let foam = s.sa[c] * fade
                 let mud = s.sb[c] * settle
                 let squeeze = -(s.u[c] - s.u[c - 1] + s.v[c] - s.v[c - nx]) / dx
-                foam += hi(squeeze - 1.7, 0.0) * 0.45 * dt * lo(h * 8.0, 1.0)
+                foam += hi(squeeze - 2.2, 0.0) * 0.4 * dt * lo(h * 8.0, 1.0)
                 if speed2 > 6.0 {
                     // Only wet neighbours tell the slope: a dry bank is not a breaking wave.
                     let level = s.b[c] + h
@@ -505,12 +517,16 @@ fn colour(mut s: Sim) {
                     let zl = if s.h[c - nx] > EPS { s.b[c - nx] + s.h[c - nx] } else { level }
                     let zr = if s.h[c + nx] > EPS { s.b[c + nx] + s.h[c + nx] } else { level }
                     let steep = lo((absf(xr - xl) + absf(zr - zl)) * 0.5 / dx, 1.2)
-                    foam += hi(steep - 0.34, 0.0) * lo(speed2 - 6.0, 25.0) * 0.17 * dt
+                    foam += hi(steep - 0.42, 0.0) * lo(speed2 - 6.0, 25.0) * 0.13 * dt
                 }
-                if s.ever[c] == 0.0 {
-                    s.ever[c] = 1.0
-                    foam = hi(foam, 0.6)
-                    mud = 1.0
+                // Ground that is new to water clouds it for a while.
+                if s.ever[c] < 1.0 {
+                    if s.ever[c] == 0.0 {
+                        s.ever[c] = 0.03
+                        foam = hi(foam, 0.55)
+                    }
+                    s.ever[c] = lo(s.ever[c] + dt / 30.0, 1.0)
+                    mud = hi(mud, 1.15 - s.ever[c])
                 }
                 s.foam[c] = lo(foam, 1.0)
                 s.mud[c] = mud

@@ -207,7 +207,7 @@ fn spawn(mut w: World, state: [f32], bed: [f32], dt: f32, rich: f32) {
             let y = bed[c] + h * (0.25 + 0.85 * rand(mut w))
             let push = speed * (0.75 + 0.5 * rand(mut w))
             let across = (rand(mut w) - 0.5) * 0.45
-            let size = (0.035 + rand(mut w) * 0.09) * fine
+            let size = (0.025 + rand(mut w) * 0.07) * fine
             emit(mut w, Drop {
                 x: FALL_X + rand(mut w) * 0.25, y, z, vx: push, vy: rand(mut w) * 0.3 - 0.1, vz: across,
                 age: 0.0, life: 1.7, size, kind: 2,
@@ -241,10 +241,10 @@ fn spawn(mut w: World, state: [f32], bed: [f32], dt: f32, rich: f32) {
         let speed = std.f32.sqrt(here.u * here.u + here.v * here.v)
         energy += speed * (0.3 + here.foam)
         if speed < 2.0 || here.foam < 0.25 { continue }
-        if rand(mut w) < (here.foam - 0.25) * 1.1 {
+        if rand(mut w) < (here.foam - 0.4) * 0.7 {
             spray(mut w, x, here.bed + here.h + 0.02, z, here.u * 0.7, 0.4 + speed * 0.3, here.v * 0.7, 0.022 + here.foam * 0.016)
         }
-        if here.foam > 0.85 && rand(mut w) < 0.008 {
+        if here.foam > 0.9 && rand(mut w) < 0.004 {
             puff(mut w, x, here.bed + here.h, z, here.u, here.v, 0.35)
         }
     }
@@ -452,8 +452,9 @@ pub const USER_SEED: u32 = 4242
 pub fn add_user_rock(mut w: World, x: f32, z: f32, size: f32) -> bool {
     if w.rocks.len() >= MAX_ROCKS { return false }
     if absf(x - FALL_X) < 1.0 || absf(x - DAM_X) < 2.0 { return false }
-    let ry = size * 0.85
-    w.rocks.push(Rock { x, y: ground(x, z) - ry * 0.2, z, rx: size, ry, rz: size, seed: USER_SEED })
+    // Tall enough to stand out of the full stream.
+    let ry = size * 1.15
+    w.rocks.push(Rock { x, y: ground(x, z) + ry * 0.4, z, rx: size, ry, rz: size, seed: USER_SEED })
     true
 }
 
