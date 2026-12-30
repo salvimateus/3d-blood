@@ -24,6 +24,11 @@ const GAME = {
       + `<small>Calha no pote <b style="color:${CANDY_COLORS[bin]}">${CANDY_NAMES[bin]}</b> · errados: ${state.hud[17]}</small>`
       + `<small>${Math.round(state.hud[1]).toLocaleString('pt-BR')} grãos</small>`;
   },
+  // The job is done at twenty right candies; a click or Enter closes the message and play goes on.
+  banner(state, game) {
+    if (state.hud[23] < 0.5 || game.memory.done) return '';
+    return '20 doces certos, serviço feito! Clique ou Enter para continuar. R recomeça.';
+  },
   sound(sound, state) {
     const moving = state.hud[19] ?? 0;
     sound.ambient(0, Math.min(0.1, moving * 0.00006), Math.min(0.14, moving * 0.00012), 2400);
@@ -117,6 +122,13 @@ function drawCandy(g, x, y, angle, color) {
   g.arc(-0.03, 0.035, 0.022, 0, 7);
   g.fill();
   g.restore();
+}
+
+for (const type of ['pointerdown', 'keydown']) {
+  addEventListener(type, (event) => {
+    const game = window.FX;
+    if (game?.now?.hud[23] > 0.5 && (event.type === 'pointerdown' || event.code === 'Enter')) game.memory.done = true;
+  });
 }
 
 function drawCab(g, x, y, time, game) {

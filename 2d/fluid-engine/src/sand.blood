@@ -21,10 +21,19 @@ pub struct Sand {
     ox: Vec<f32>
     oy: Vec<f32>
     moving: f32 = 0.0
+    /// A closed grab at (hx, hy) carries what is inside it.
+    grab: bool = false
+    hx: f32 = 0.0
+    hy: f32 = 0.0
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+    /// Offset of each carried grain; 100 marks a free one.
+    hold_x: Vec<f32>
+    hold_y: Vec<f32>
 }
 
 pub fn Sand.new() -> Sand {
-    Sand { normal: [], shear: [], head: [], next: [], ox: [], oy: [] }
+    Sand { normal: [], shear: [], head: [], next: [], ox: [], oy: [], hold_x: [], hold_y: [] }
 }
 
 /// Makes the particles of this world sand.
@@ -35,6 +44,8 @@ pub fn World.granular(mut w: World) {
     w.sand.head = Vec.filled(w.grid.cells, NIL)
     w.sand.ox = zeros(w.water.capacity)
     w.sand.oy = zeros(w.water.capacity)
+    w.sand.hold_x = Vec.filled(w.water.capacity, 100.0f32)
+    w.sand.hold_y = zeros(w.water.capacity)
 }
 
 pub fn World.add_sand(mut w: World, x: f32, y: f32) {
@@ -42,6 +53,7 @@ pub fn World.add_sand(mut w: World, x: f32, y: f32) {
     let shade = w.rand()
     w.add_water(x, y, 0.0, 0.0)
     w.water.foam[w.water.n - 1] = shade
+    w.sand.hold_x[w.water.n - 1] = 100.0
 }
 
 /// Fills a mound of random grains: its top falls by `slope` from `peak` and is cut at `cap`.
@@ -370,12 +382,63 @@ fn World.buried(mut w: World) {
     }
 }
 
+/// The inside of the closed grab, from its hinge.
+fn inside_grab(dx: f32, dy: f32) -> bool {
+    let a = std.f32.abs(dx)
+    a < 0.5 && dy < -0.02 - a * 0.36 && dy > -0.75 + a * 0.38
+}
+
+/// What a closed grab holds moves with it, so no swing can throw it out.
+fn World.carry(mut w: World) {
+    let grab = w.sand.grab
+    for p in 0..w.water.n {
+        if !grab {
+            w.sand.hold_x[p] = 100.0
+            continue
+        }
+        if w.sand.hold_x[p] > 50.0 {
+            let dx = w.water.px[p] - w.sand.hx
+            let dy = w.water.py[p] - w.sand.hy
+            if !inside_grab(dx, dy) { continue }
+            w.sand.hold_x[p] = dx
+            w.sand.hold_y[p] = dy
+        }
+        w.water.px[p] = w.sand.hx + w.sand.hold_x[p]
+        w.water.py[p] = w.sand.hy + w.sand.hold_y[p]
+        w.water.vx[p] = w.sand.vx
+        w.water.vy[p] = w.sand.vy
+    }
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.mode != DYNAMIC || body.radius > 0.2 { continue }
+        if !grab {
+            w.bodies[b].hold_x = 100.0
+            continue
+        }
+        if body.hold_x > 50.0 {
+            let dx = body.x - w.sand.hx
+            let dy = body.y - w.sand.hy
+            if !inside_grab(dx, dy) { continue }
+            w.bodies[b].hold_x = dx
+            w.bodies[b].hold_y = dy
+        }
+        w.bodies[b].x = w.sand.hx + w.bodies[b].hold_x
+        w.bodies[b].y = w.sand.hy + w.bodies[b].hold_y
+        w.bodies[b].vx = w.sand.vx
+        w.bodies[b].vy = w.sand.vy
+        w.bodies[b].w = 0.0
+        w.place(b)
+    }
+}
+
 /// One step of the sand. The bodies move here too.
 pub fn World.step_sand(mut w: World, dt: f32) {
     if w.water.seen != w.terrain_version { w.static_faces() }
     w.flows(dt)
     w.body_faces()
     sort_water(mut w.water, w.grid)
+    reorder(mut w.sand.hold_x, mut w.water.swap, w.water.key, w.water.n)
+    reorder(mut w.sand.hold_y, mut w.water.swap, w.water.key, w.water.n)
     to_grid(mut w.water, w.grid)
     for c in 0..w.grid.cells {
         w.water.u[c] += w.gx * dt
@@ -413,6 +476,7 @@ pub fn World.step_sand(mut w: World, dt: f32) {
     }
     w.move_bodies(dt, 8)
     w.sand_bodies()
+    w.carry()
     let moving = 0.0f32
     for p in 0..w.water.n {
         if w.water.vx[p] * w.water.vx[p] + w.water.vy[p] * w.water.vy[p] > 0.1 { moving += 1.0 }

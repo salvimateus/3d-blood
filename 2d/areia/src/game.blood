@@ -15,7 +15,7 @@ const PIVOT_Y: f32 = 2.2
 const BOOM: f32 = 2.75
 const ARM: f32 = 2.35
 /// Opening of each jaw, in radians.
-const GAPE: f32 = 0.28
+const GAPE: f32 = 0.14
 /// How far each jaw slides out when the grab opens: the load drops through the middle.
 const APART: f32 = 0.42
 
@@ -36,6 +36,8 @@ fn World.candy(mut w: World, x: f32, y: f32) {
 fn World.jaw(mut w: World, side: f32) {
     w.kinematic(3, 4.0, 4.0)
     w.capsule(side * 0.02, -0.03, side * 0.52, -0.22, 0.05, METAL)
+    // The cross beam that joins the jaw to the arm when the grab opens.
+    w.capsule(side * 0.02, -0.01, side * -0.44, -0.01, 0.042, METAL)
     w.capsule(side * 0.52, -0.22, side * 0.47, -0.58, 0.055, METAL)
     w.capsule(side * 0.47, -0.58, side * 0.015, -0.76, 0.055, METAL)
     w.finish()
@@ -240,8 +242,17 @@ pub fn game_step(mut w: World, input: [f32]) {
     w.vars[2] += w.vars[4] * w.dt
     w.vars[3] = w.allowed_y(w.vars[2], w.vars[3] + w.vars[5] * w.dt)
 
+    let before_x = w.sand.hx
+    let before_y = w.sand.hy
     w.steer(0, cab, 1.0, 0.0)
     w.solve_arm(false)
+    // The closed grab carries its load with the velocity of its hinge.
+    w.sand.hx = w.bodies[3].x + w.bodies[3].vx * w.dt + w.vars[8] * APART
+    w.sand.hy = w.bodies[3].y + w.bodies[3].vy * w.dt
+    w.sand.vx = (w.sand.hx - before_x) / w.dt
+    w.sand.vy = (w.sand.hy - before_y) / w.dt
+    w.sand.grab = w.vars[9] < 0.5 && w.vars[8] < 0.04
+    if w.vars[15] >= 20.0 { w.vars[21] = 1.0 }
 
     // The sieve shakes, and the chute turns to the chosen bin.
     if pressed & 4 != 0 {
@@ -319,4 +330,5 @@ pub fn game_hud(w: World, mut hud: [f32]) {
     hud[20] = w.vars[9]
     hud[21] = w.vars[2]
     hud[22] = w.vars[3]
+    hud[23] = w.vars[21]
 }

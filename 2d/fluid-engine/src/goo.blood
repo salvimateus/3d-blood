@@ -52,7 +52,7 @@ pub fn Goo.new(capacity: u64) -> Goo {
 
 /// A disc of goo with a hexagonal lattice.
 pub fn World.goo_blob(mut w: World, cx: f32, cy: f32, count: u64, spacing: f32) {
-    w.goo.h = spacing * 2.6
+    w.goo.h = spacing * 2.2
     w.goo.cw = (w.grid.width / w.goo.h).to_u64() + 2
     w.goo.ch = (w.grid.height / w.goo.h).to_u64() + 2
     w.goo.start = flags(w.goo.cw * w.goo.ch + 1)
@@ -75,11 +75,18 @@ pub fn World.goo_blob(mut w: World, cx: f32, cy: f32, count: u64, spacing: f32) 
     }
     // The rest density of a full neighborhood of this lattice.
     let rest = 0.0f32
-    for ring in 1u32..3 {
-        let q = 1.0 - ring.to_f32() * spacing / w.goo.h
-        rest += 6.0 * ring.to_f32() * q * q
+    for row_offset in 0u32..7 {
+        for column in 0u32..7 {
+            let ry = row_offset.to_f32() - 3.0
+            let rx = column.to_f32() - 3.0 + (if row_offset % 2 == 1 { 0.0 } else { 0.5 })
+            let d = length(rx, ry * 0.866) * spacing
+            if d > 0.001 && d < w.goo.h {
+                let q = 1.0 - d / w.goo.h
+                rest += q * q
+            }
+        }
     }
-    w.goo.rest = rest * 0.85
+    w.goo.rest = rest
 }
 
 pub fn World.remove_goo(mut w: World, i: u64) {
@@ -151,7 +158,7 @@ fn springs(mut g: Goo, step: f32) {
             let d = length(dx, dy)
             let rest = g.length[s]
             let give = 0.1 * rest
-            if d > rest + give { rest += step * 2.2 * (d - rest - give) }
+            if d > rest + give { rest += step * 1.3 * (d - rest - give) }
             else if d < rest - give { rest -= step * 4.0 * (rest - give - d) }
             if d > h * 1.6 || rest > h * 0.95 {
                 g.spring[s] = EMPTY
@@ -159,7 +166,7 @@ fn springs(mut g: Goo, step: f32) {
             }
             g.length[s] = rest
             if d > 0.000001 {
-                let move_by = 0.055 * (1.0 - rest / h) * (rest - d) * 0.5
+                let move_by = 0.09 * (1.0 - rest / h) * (rest - d) * 0.5
                 let mx = dx / d * move_by
                 let my = dy / d * move_by
                 g.x[i] -= mx
@@ -214,14 +221,16 @@ fn relax(mut g: Goo, mut list: Vec<u32>, mut share: Vec<f32>) {
                 let dx = g.x[j] - g.x[i]
                 let dy = g.y[j] - g.y[i]
                 let d2 = dx * dx + dy * dy
-                if d2 >= h2 || list.len() >= 24 { continue }
+                if d2 >= h2 { continue }
                 let d = std.f32.sqrt(d2)
                 let q = 1.0 - d / h
                 density += q * q
                 near += q * q * q
-                list.push(j.to_u32())
-                share.push(q)
-                if j > i && d < h * 0.62 { link(mut g, i, j, d) }
+                if list.len() < 30 {
+                    list.push(j.to_u32())
+                    share.push(q)
+                }
+                if j > i && d < h * 0.68 { link(mut g, i, j, d) }
             }
         }
         let pressure = g.stiffness * (density - g.rest)
@@ -235,7 +244,7 @@ fn relax(mut g: Goo, mut list: Vec<u32>, mut share: Vec<f32>) {
             let dy = g.y[j] - g.y[i]
             let d = length(dx, dy)
             if d <= 0.000001 { continue }
-            let amount = clampf(h * (pressure * q + close * q * q) * 0.08, -0.004, 0.012)
+            let amount = h * clampf((pressure * q + close * q * q) * 0.5, -0.02, 0.2)
             let sx = dx / d * amount
             let sy = dy / d * amount
             g.x[j] += sx
