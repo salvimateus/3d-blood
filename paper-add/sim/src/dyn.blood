@@ -1,0 +1,691 @@
+/// Articulated body in reduced coordinates: the mass matrix from composite bodies, the bias forces from
+/// Newton-Euler, soft constraints as MuJoCo defines them, and the implicit damping of its "implicitfast".
+namespace add
+
+pub const GRAVITY: f32 = 9.81
+pub const MAX_CONTACTS: u64 = 24
+pub const MAX_ROWS: u64 = 100
+pub const SOLVER_ITERATIONS: u64 = 12
+/// Warm start slots: 4 contact points for each geom, 4 friction edges each.
+pub const WARM: u64 = 18 * 4 * 4
+
+/// Scratch memory of one thread. It holds no state between steps.
+pub struct Work {
+    // Kinematics for each link.
+    rot: Vec<Quat>
+    pos: Vec<V3>
+    com: Vec<V3>
+    ang: Vec<V3>
+    lin: Vec<V3>
+    alpha: Vec<V3>
+    acc: Vec<V3>
+    // Motion of each dof: angular part and velocity of the reference point.
+    s_ang: Vec<V3>
+    s_lin: Vec<V3>
+    // Composite bodies and forces about the reference point.
+    mass: Vec<f32>
+    moment: Vec<V3>
+    inertia: Vec<f32>
+    force: Vec<V3>
+    torque: Vec<V3>
+    origin: V3
+    // Dof tree.
+    dof_parent: Vec<i32>
+    dof_link: Vec<i32>
+    h: Vec<f32>
+    l: Vec<f32>
+    bias: Vec<f32>
+    smooth: Vec<f32>
+    damping: Vec<f32>
+    free_acc: Vec<f32>
+    total: Vec<f32>
+    hat: Vec<f32>
+    jac: Vec<f32>
+    temp: Vec<f32>
+    // Constraint rows. `z` holds L^-T J^T.
+    rows: u64
+    z: Vec<f32>
+    j: Vec<f32>
+    row_idx: Vec<i32>
+    row_len: Vec<u64>
+    row_diag: Vec<f32>
+    row_reg: Vec<f32>
+    row_bias: Vec<f32>
+    row_force: Vec<f32>
+    row_warm: Vec<i64>
+    contacts: u64
+    pub ground: Vec<bool>
+    // World points of the geoms.
+    geom_a: Vec<V3>
+    geom_b: Vec<V3>
+    /// External force and torque about the world origin for each link, for the balls of the game.
+    pub push: Vec<V3>
+    pub twist: Vec<V3>
+}
+
+pub fn Work.new() -> Work {
+    let dof_parent: Vec<i32> = Vec.filled(NV, -1)
+    let dof_link: Vec<i32> = Vec.filled(NV, 0)
+    for d in 1..6u64 { dof_parent[d] = d.to_i32() - 1 }
+    let last: Vec<i32> = Vec.filled(NLINK, 5)
+    for i in 1..NLINK {
+        let start = LINK_DOF[i].to_u64()
+        let count: u64 = if LINK_JOINT[i] == 1 { 3 } else { 1 }
+        let parent = LINK_PARENT[i].to_u64()
+        for k in 0..count {
+            let d = start + k
+            dof_link[d] = i.to_i32()
+            dof_parent[d] = if k == 0 { last[parent] } else { d.to_i32() - 1 }
+        }
+        last[i] = (start + count - 1).to_i32()
+    }
+    Work {
+        rot: Vec.filled(NLINK, Quat {}), pos: Vec.filled(NLINK, V3 {}), com: Vec.filled(NLINK, V3 {}),
+        ang: Vec.filled(NLINK, V3 {}), lin: Vec.filled(NLINK, V3 {}), alpha: Vec.filled(NLINK, V3 {}),
+        acc: Vec.filled(NLINK, V3 {}), s_ang: Vec.filled(NV, V3 {}), s_lin: Vec.filled(NV, V3 {}),
+        mass: Vec.filled(NLINK, 0.0), moment: Vec.filled(NLINK, V3 {}), inertia: Vec.filled(NLINK * 6, 0.0),
+        force: Vec.filled(NLINK, V3 {}), torque: Vec.filled(NLINK, V3 {}), origin: V3 {},
+        dof_parent: move dof_parent, dof_link: move dof_link,
+        h: Vec.filled(NV * NV, 0.0), l: Vec.filled(NV * NV, 0.0), bias: Vec.filled(NV, 0.0), smooth: Vec.filled(NV, 0.0),
+        damping: Vec.filled(NV, 0.0), free_acc: Vec.filled(NV, 0.0), total: Vec.filled(NV, 0.0), hat: Vec.filled(NV, 0.0),
+        jac: Vec.filled(NV, 0.0), temp: Vec.filled(NV, 0.0),
+        rows: 0, z: Vec.filled(MAX_ROWS * NV, 0.0), j: Vec.filled(MAX_ROWS * NV, 0.0),
+        row_idx: Vec.filled(MAX_ROWS * NV, 0), row_len: Vec.filled(MAX_ROWS, 0), row_diag: Vec.filled(MAX_ROWS, 0.0),
+        row_reg: Vec.filled(MAX_ROWS, 0.0), row_bias: Vec.filled(MAX_ROWS, 0.0), row_force: Vec.filled(MAX_ROWS, 0.0),
+        row_warm: Vec.filled(MAX_ROWS, -1), contacts: 0, ground: Vec.filled(NBODY, false),
+        geom_a: Vec.filled(NGEOM, V3 {}), geom_b: Vec.filled(NGEOM, V3 {}),
+        push: Vec.filled(NLINK, V3 {}), twist: Vec.filled(NLINK, V3 {})
+    }
+}
+
+/// Positions and rotations of the links from the coordinates.
+pub fn Work.forward(mut w: Work, q: [f32]) {
+    w.pos[0] = load3(q, 0)
+    w.rot[0] = load_q(q, 3).unit()
+    for i in 1..NLINK {
+        let p = LINK_PARENT[i].to_u64()
+        let turn = w.rot[p]
+        w.pos[i] = w.pos[p].add(turn.rotate(load3(LINK_OFFSET, i * 3)))
+        let at = LINK_Q[i].to_u64()
+        let joint = if LINK_JOINT[i] == 1 {
+            load_q(q, at)
+        } else {
+            let (s, c) = sin_cos(q[at] * 0.5)
+            let axis = load3(LINK_AXIS, i * 3)
+            Quat { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: c }
+        }
+        w.rot[i] = turn.mul(joint).unit()
+    }
+}
+
+@inline fn unit_axis(k: u64) -> V3 {
+    if k == 0 { v3(1.0, 0.0, 0.0) } else if k == 1 { v3(0.0, 1.0, 0.0) } else { v3(0.0, 0.0, 1.0) }
+}
+
+/// World inertia R I R^T of a link.
+fn world_inertia(turn: Quat, i: u64) -> [f32; 6] {
+    let ex = turn.rotate(v3(1.0, 0.0, 0.0))
+    let ey = turn.rotate(v3(0.0, 1.0, 0.0))
+    let ez = turn.rotate(v3(0.0, 0.0, 1.0))
+    let o = i * 6
+    let xx = LINK_INERTIA[o]
+    let xy = LINK_INERTIA[o + 1]
+    let xz = LINK_INERTIA[o + 2]
+    let yy = LINK_INERTIA[o + 3]
+    let yz = LINK_INERTIA[o + 4]
+    let zz = LINK_INERTIA[o + 5]
+    // Columns of R I.
+    let a = ex.scale(xx).add(ey.scale(xy)).add(ez.scale(xz))
+    let b = ex.scale(xy).add(ey.scale(yy)).add(ez.scale(yz))
+    let c = ex.scale(xz).add(ey.scale(yz)).add(ez.scale(zz))
+    [
+        a.x * ex.x + b.x * ey.x + c.x * ez.x,
+        a.x * ex.y + b.x * ey.y + c.x * ez.y,
+        a.x * ex.z + b.x * ey.z + c.x * ez.z,
+        a.y * ex.y + b.y * ey.y + c.y * ez.y,
+        a.y * ex.z + b.y * ey.z + c.y * ez.z,
+        a.z * ex.z + b.z * ey.z + c.z * ez.z
+    ]
+}
+
+@inline fn sym_apply(m: [f32; 6], v: V3) -> V3 {
+    v3(m[0] * v.x + m[1] * v.y + m[2] * v.z, m[1] * v.x + m[3] * v.y + m[4] * v.z, m[2] * v.x + m[4] * v.y + m[5] * v.z)
+}
+
+/// Mass matrix (with armature) and bias forces at the current state.
+fn Work.dynamics(mut w: Work, q: [f32], v: [f32]) {
+    w.forward(q)
+    let origin = w.pos[0]
+    w.origin = origin
+    for k in 0..3u64 {
+        let e = unit_axis(k)
+        w.s_ang[k] = V3 {}
+        w.s_lin[k] = e
+        w.s_ang[3 + k] = e
+        w.s_lin[3 + k] = V3 {}
+    }
+    w.lin[0] = load3(v, 0)
+    w.ang[0] = load3(v, 3)
+    w.alpha[0] = V3 {}
+    w.acc[0] = v3(0.0, 0.0, GRAVITY)
+    for i in 1..NLINK {
+        let p = LINK_PARENT[i].to_u64()
+        let turn = w.rot[i]
+        let at = w.pos[i]
+        let d0 = LINK_DOF[i].to_u64()
+        let relative = V3 {}
+        let count: u64 = if LINK_JOINT[i] == 1 { 3 } else { 1 }
+        for k in 0..count {
+            let axis = if LINK_JOINT[i] == 1 { turn.rotate(unit_axis(k)) } else { turn.rotate(load3(LINK_AXIS, i * 3)) }
+            w.s_ang[d0 + k] = axis
+            w.s_lin[d0 + k] = axis.cross(origin.sub(at))
+            relative = relative.add(axis.scale(v[d0 + k]))
+        }
+        let r = at.sub(w.pos[p])
+        let parent_ang = w.ang[p]
+        w.lin[i] = w.lin[p].add(parent_ang.cross(r))
+        w.ang[i] = parent_ang.add(relative)
+        w.acc[i] = w.acc[p].add(w.alpha[p].cross(r)).add(parent_ang.cross(parent_ang.cross(r)))
+        w.alpha[i] = w.alpha[p].add(parent_ang.cross(relative))
+    }
+    for i in 0..NLINK {
+        let turn = w.rot[i]
+        let rc = turn.rotate(load3(LINK_COM, i * 3))
+        let c = w.pos[i].add(rc)
+        w.com[i] = c
+        let m = LINK_MASS[i]
+        let tensor = world_inertia(turn, i)
+        let ang = w.ang[i]
+        let accel = w.acc[i].add(w.alpha[i].cross(rc)).add(ang.cross(ang.cross(rc)))
+        let f = accel.scale(m)
+        let n = sym_apply(tensor, w.alpha[i]).add(ang.cross(sym_apply(tensor, ang)))
+        let arm = c.sub(origin)
+        w.force[i] = f.sub(w.push[i])
+        // `twist` is about the world origin; move it to the reference point.
+        w.torque[i] = n.add(arm.cross(f)).sub(w.twist[i].sub(origin.cross(w.push[i])))
+        w.mass[i] = m
+        w.moment[i] = arm.scale(m)
+        let o = i * 6
+        let d2 = arm.dot(arm)
+        w.inertia[o] = tensor[0] + m * (d2 - arm.x * arm.x)
+        w.inertia[o + 1] = tensor[1] - m * arm.x * arm.y
+        w.inertia[o + 2] = tensor[2] - m * arm.x * arm.z
+        w.inertia[o + 3] = tensor[3] + m * (d2 - arm.y * arm.y)
+        w.inertia[o + 4] = tensor[4] - m * arm.y * arm.z
+        w.inertia[o + 5] = tensor[5] + m * (d2 - arm.z * arm.z)
+    }
+    for back in 1..NLINK {
+        let i = NLINK - back
+        let p = LINK_PARENT[i].to_u64()
+        w.mass[p] += w.mass[i]
+        w.moment[p] = w.moment[p].add(w.moment[i])
+        w.force[p] = w.force[p].add(w.force[i])
+        w.torque[p] = w.torque[p].add(w.torque[i])
+        for k in 0..6u64 { w.inertia[p * 6 + k] += w.inertia[i * 6 + k] }
+    }
+    for b in 0..NV {
+        let link = w.dof_link[b].to_u64()
+        let ang = w.s_ang[b]
+        let lin = w.s_lin[b]
+        let h = w.moment[link]
+        let o = link * 6
+        let tensor: [f32; 6] = [w.inertia[o], w.inertia[o + 1], w.inertia[o + 2], w.inertia[o + 3], w.inertia[o + 4], w.inertia[o + 5]]
+        let momentum = lin.scale(w.mass[link]).add(ang.cross(h))
+        let spin = h.cross(lin).add(sym_apply(tensor, ang))
+        w.bias[b] = ang.dot(w.torque[link]) + lin.dot(w.force[link])
+        let a = b.to_i32()
+        while a >= 0 {
+            let au = a.to_u64()
+            w.h[b * NV + au] = w.s_ang[au].dot(spin) + w.s_lin[au].dot(momentum)
+            a = w.dof_parent[au]
+        }
+        w.h[b * NV + b] += DOF_ARMATURE[b]
+    }
+}
+
+/// Factors `l` (a copy of the mass matrix) as L^T L. The tree of the dofs keeps L sparse.
+fn Work.factor(mut w: Work) {
+    for back in 1..NV + 1 {
+        let k = NV - back
+        let pivot = std.f32.sqrt(std.f32.max(w.l[k * NV + k], 0.000001))
+        w.l[k * NV + k] = pivot
+        let inv = 1.0 / pivot
+        let i = w.dof_parent[k]
+        while i >= 0 {
+            w.l[k * NV + i.to_u64()] *= inv
+            i = w.dof_parent[i.to_u64()]
+        }
+        let i2 = w.dof_parent[k]
+        while i2 >= 0 {
+            let iu = i2.to_u64()
+            let lki = w.l[k * NV + iu]
+            let j = i2
+            while j >= 0 {
+                let ju = j.to_u64()
+                w.l[iu * NV + ju] -= lki * w.l[k * NV + ju]
+                j = w.dof_parent[ju]
+            }
+            i2 = w.dof_parent[iu]
+        }
+    }
+}
+
+fn Work.copy_mass(mut w: Work) {
+    for i in 0..NV {
+        let j = i.to_i32()
+        while j >= 0 {
+            let ju = j.to_u64()
+            w.l[i * NV + ju] = w.h[i * NV + ju]
+            j = w.dof_parent[ju]
+        }
+    }
+}
+
+/// Solves L^T y = temp in place.
+fn Work.solve_transposed(mut w: Work) {
+    for back in 1..NV + 1 {
+        let i = NV - back
+        let y = w.temp[i] / w.l[i * NV + i]
+        w.temp[i] = y
+        let j = w.dof_parent[i]
+        while j >= 0 {
+            let ju = j.to_u64()
+            w.temp[ju] -= w.l[i * NV + ju] * y
+            j = w.dof_parent[ju]
+        }
+    }
+}
+
+/// Solves L x = temp in place.
+fn Work.solve_lower(mut w: Work) {
+    for i in 0..NV {
+        let x = w.temp[i]
+        let j = w.dof_parent[i]
+        while j >= 0 {
+            let ju = j.to_u64()
+            x -= w.l[i * NV + ju] * w.temp[ju]
+            j = w.dof_parent[ju]
+        }
+        w.temp[i] = x / w.l[i * NV + i]
+    }
+}
+
+/// MuJoCo impedance: from d0 to d1 over `width` of violation, with a smooth power curve.
+fn impedance(r: f32, d0: f32, d1: f32, width: f32) -> f32 {
+    let x = std.f32.min(std.f32.abs(r) / width, 1.0)
+    let y = if x < 0.5 { 2.0 * x * x } else { 1.0 - 2.0 * (1.0 - x) * (1.0 - x) }
+    clampf(d0 + y * (d1 - d0), 0.0001, 0.9999)
+}
+
+/// Adds J += sign * (Jacobian of a point of a link along `dir`).
+fn Work.add_point(mut w: Work, link: u64, point: V3, dir: V3, sign: f32) {
+    let wrench = point.sub(w.origin).cross(dir)
+    let start: i32 = if link == 0 {
+        5
+    } else {
+        LINK_DOF[link] + if LINK_JOINT[link] == 1 { 2 } else { 0 }
+    }
+    let d = start
+    while d >= 0 {
+        let du = d.to_u64()
+        w.jac[du] += sign * (w.s_ang[du].dot(wrench) + w.s_lin[du].dot(dir))
+        d = w.dof_parent[du]
+    }
+}
+
+/// Turns `jac` into a constraint row and clears it. `reg` is MuJoCo's R, `aref` its reference acceleration
+/// without the velocity term, which `damp` adds.
+fn Work.push_row(mut w: Work, v: [f32], reg: f32, damp: f32, aref: f32, warm: i64, start: f32) {
+    if w.rows >= MAX_ROWS { return }
+    let row = w.rows
+    let base = row * NV
+    let speed: f32 = 0.0
+    for d in 0..NV {
+        let x = w.jac[d]
+        w.j[base + d] = x
+        w.temp[d] = x
+        speed += x * v[d]
+    }
+    w.solve_transposed()
+    let count: u64 = 0
+    let diag: f32 = 0.0
+    let free: f32 = 0.0
+    for d in 0..NV {
+        let z = w.temp[d]
+        if z != 0.0 {
+            w.z[base + count] = z
+            w.row_idx[base + count] = d.to_i32()
+            count += 1
+            diag += z * z
+        }
+        free += w.jac[d] * w.free_acc[d]
+        w.jac[d] = 0.0
+    }
+    w.row_len[row] = count
+    w.row_diag[row] = diag + reg
+    w.row_reg[row] = reg
+    // What the constraint force must add to the free acceleration.
+    w.row_bias[row] = aref - damp * speed - free
+    w.row_warm[row] = warm
+    w.row_force[row] = start
+    w.rows += 1
+}
+
+/// One contact as a friction pyramid of four edges. `b` is -1 for the ground.
+fn Work.contact(mut w: Work, v: [f32], a: u64, b: i64, point: V3, n: V3, r: f32, inv: f32, slot: i64, warm: [f32]) {
+    if w.contacts >= MAX_CONTACTS { return }
+    w.contacts += 1
+    let self_hit = b >= 0
+    let timeconst = std.f32.max(if self_hit { SELF_TIMECONST } else { CONTACT_TIMECONST }, 2.0 * TIMESTEP)
+    let d1 = if self_hit { SELF_D1 } else { CONTACT_D1 }
+    let width = if self_hit { SELF_WIDTH } else { CONTACT_WIDTH }
+    let d = impedance(r, CONTACT_D0, d1, width)
+    let mu = FRICTION
+    let reg = 2.0 * mu * mu / IMPRATIO * (1.0 - d) / d * inv * (1.0 + mu * mu)
+    let damp = 2.0 / (d1 * timeconst)
+    let stiff = 1.0 / (d1 * d1 * timeconst * timeconst)
+    let aref = 0.0 - stiff * d * r
+    let other = if std.f32.abs(n.x) < 0.7 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }
+    let t1 = other.sub(n.scale(n.dot(other)))
+    let t1u = t1.scale(1.0 / t1.length())
+    let t2 = n.cross(t1u)
+    for edge in 0..4u64 {
+        let tangent = if edge < 2 { t1u } else { t2 }
+        let sign: f32 = if edge % 2 == 0 { mu } else { 0.0 - mu }
+        let dir = n.add(tangent.scale(sign))
+        w.add_point(a, point, dir, 1.0)
+        if self_hit { w.add_point(b.to_u64(), point, dir, -1.0) }
+        let at: i64 = if slot >= 0 { slot * 4 + edge.to_i64() } else { -1 }
+        let start: f32 = if at >= 0 { warm[at.to_u64()] } else { 0.0 }
+        w.push_row(v, reg, damp, aref, at, start)
+    }
+}
+
+/// World points of every geom at the current pose.
+fn Work.place_geoms(mut w: Work) {
+    for g in 0..NGEOM {
+        let link = GEOM_LINK[g].to_u64()
+        let turn = w.rot[link]
+        let at = w.pos[link]
+        if GEOM_KIND[g] == 2 {
+            // A box counts as a short capsule against the other parts of the body.
+            let c = load3(GEOM_A, g * 3)
+            let half = load3(GEOM_B, g * 3)
+            let reach = v3(half.x - half.y, 0.0, 0.0)
+            w.geom_a[g] = at.add(turn.rotate(c.sub(reach)))
+            w.geom_b[g] = at.add(turn.rotate(c.add(reach)))
+        } else {
+            w.geom_a[g] = at.add(turn.rotate(load3(GEOM_A, g * 3)))
+            w.geom_b[g] = at.add(turn.rotate(load3(GEOM_B, g * 3)))
+        }
+    }
+}
+
+fn Work.ground_contacts(mut w: Work, v: [f32], warm: [f32]) {
+    let up = v3(0.0, 0.0, 1.0)
+    for i in 0..NBODY { w.ground[i] = false }
+    for g in 0..NGEOM {
+        let link = GEOM_LINK[g].to_u64()
+        let body = GEOM_BODY[g].to_u64()
+        let slot = (g * 4).to_i64()
+        let inv = GEOM_INVWEIGHT[g]
+        if GEOM_KIND[g] == 2 {
+            let turn = w.rot[link]
+            let at = w.pos[link]
+            let c = load3(GEOM_A, g * 3)
+            let half = load3(GEOM_B, g * 3)
+            let found: i64 = 0
+            // The lower face first: it is the one that stands.
+            for corner in 0..8u64 {
+                let sx: f32 = if corner % 2 == 0 { 1.0 } else { -1.0 }
+                let sy: f32 = if (corner / 2) % 2 == 0 { 1.0 } else { -1.0 }
+                let sz: f32 = if corner < 4 { -1.0 } else { 1.0 }
+                let p = at.add(turn.rotate(c.add(v3(sx * half.x, sy * half.y, sz * half.z))))
+                if p.z < 0.0 && found < 4 {
+                    w.ground[body] = true
+                    w.contact(v, link, -1, v3(p.x, p.y, p.z * 0.5), up, p.z, inv, slot + found, warm)
+                    found += 1
+                }
+            }
+        } else {
+            let radius = GEOM_RADIUS[g]
+            let ends: u64 = if GEOM_KIND[g] == 0 { 1 } else { 2 }
+            for e in 0..ends {
+                let p = if e == 0 { w.geom_a[g] } else { w.geom_b[g] }
+                let r = p.z - radius
+                if r < 0.0 {
+                    w.ground[body] = true
+                    w.contact(v, link, -1, v3(p.x, p.y, r * 0.5), up, r, inv, slot + e.to_i64(), warm)
+                }
+            }
+        }
+    }
+}
+
+/// Closest points of two segments.
+fn closest(p1: V3, q1: V3, p2: V3, q2: V3) -> (V3, V3) {
+    let d1 = q1.sub(p1)
+    let d2 = q2.sub(p2)
+    let r = p1.sub(p2)
+    let a = d1.dot(d1)
+    let e = d2.dot(d2)
+    let f = d2.dot(r)
+    let s: f32 = 0.0
+    let t: f32 = 0.0
+    if a <= 0.0000001 {
+        t = if e <= 0.0000001 { 0.0 } else { clampf(f / e, 0.0, 1.0) }
+    } else {
+        let c = d1.dot(r)
+        if e <= 0.0000001 {
+            s = clampf(0.0 - c / a, 0.0, 1.0)
+        } else {
+            let b = d1.dot(d2)
+            let denom = a * e - b * b
+            s = if denom > 0.0000001 { clampf((b * f - c * e) / denom, 0.0, 1.0) } else { 0.0 }
+            t = (b * s + f) / e
+            if t < 0.0 {
+                t = 0.0
+                s = clampf(0.0 - c / a, 0.0, 1.0)
+            } else if t > 1.0 {
+                t = 1.0
+                s = clampf((b - c) / a, 0.0, 1.0)
+            }
+        }
+    }
+    (p1.add(d1.scale(s)), p2.add(d2.scale(t)))
+}
+
+fn geom_radius(g: u64) -> f32 { if GEOM_KIND[g] == 2 { 0.035 } else { GEOM_RADIUS[g] } }
+
+fn Work.self_contacts(mut w: Work, v: [f32], warm: [f32]) {
+    for k in 0..NPAIR {
+        let a = PAIRS[k * 2].to_u64()
+        let b = PAIRS[k * 2 + 1].to_u64()
+        let reach = geom_radius(a) + geom_radius(b)
+        // Cheap test on the bounding spheres of the two segments.
+        let ca = w.geom_a[a].add(w.geom_b[a]).scale(0.5)
+        let cb = w.geom_a[b].add(w.geom_b[b]).scale(0.5)
+        let span = reach + 0.5 * (w.geom_b[a].sub(w.geom_a[a]).length() + w.geom_b[b].sub(w.geom_a[b]).length())
+        let gap = ca.sub(cb)
+        if gap.dot(gap) >= span * span { continue }
+        let (pa, pb) = closest(w.geom_a[a], w.geom_b[a], w.geom_a[b], w.geom_b[b])
+        let delta = pa.sub(pb)
+        let dist = delta.length()
+        let r = dist - reach
+        if r >= 0.0 || dist < 0.000001 { continue }
+        let n = delta.scale(1.0 / dist)
+        let point = pb.add(n.scale(geom_radius(b) + r * 0.5))
+        w.contact(v, GEOM_LINK[a].to_u64(), GEOM_LINK[b].to_i64(), point, n, r, GEOM_INVWEIGHT[a] + GEOM_INVWEIGHT[b], -1, warm)
+    }
+}
+
+fn Work.limits(mut w: Work, q: [f32], v: [f32]) {
+    let timeconst = std.f32.max(LIMIT_TIMECONST, 2.0 * TIMESTEP)
+    for i in 0..NLIMIT {
+        let angle = q[LIMIT_Q[i].to_u64()]
+        let low = angle - LIMIT_LO[i]
+        let high = LIMIT_HI[i] - angle
+        if low >= 0.0 && high >= 0.0 { continue }
+        let r = if low < 0.0 { low } else { high }
+        w.jac[LIMIT_DOF[i].to_u64()] = if low < 0.0 { 1.0 } else { -1.0 }
+        let d = impedance(r, LIMIT_D0, LIMIT_D1, LIMIT_WIDTH)
+        let reg = (1.0 - d) / d * LIMIT_INVWEIGHT[i]
+        let damp = 2.0 / (LIMIT_D1 * timeconst)
+        let stiff = 1.0 / (LIMIT_D1 * LIMIT_D1 * timeconst * timeconst)
+        w.push_row(v, reg, damp, 0.0 - stiff * d * r, -1, 0.0)
+    }
+}
+
+/// Projected Gauss-Seidel on the dual problem: f >= 0 and J a + R f = aref.
+fn Work.solve_constraints(mut w: Work) {
+    for d in 0..NV { w.hat[d] = 0.0 }
+    for row in 0..w.rows {
+        let f = w.row_force[row]
+        if f != 0.0 {
+            let base = row * NV
+            for k in 0..w.row_len[row] { w.hat[w.row_idx[base + k].to_u64()] += w.z[base + k] * f }
+        }
+    }
+    for _sweep in 0..SOLVER_ITERATIONS {
+        for row in 0..w.rows {
+            let base = row * NV
+            let count = w.row_len[row]
+            let now: f32 = 0.0
+            for k in 0..count { now += w.z[base + k] * w.hat[w.row_idx[base + k].to_u64()] }
+            let old = w.row_force[row]
+            let next = std.f32.max(0.0, old + (w.row_bias[row] - now - w.row_reg[row] * old) / w.row_diag[row])
+            let change = next - old
+            if change != 0.0 {
+                w.row_force[row] = next
+                for k in 0..count { w.hat[w.row_idx[base + k].to_u64()] += w.z[base + k] * change }
+            }
+        }
+    }
+}
+
+/// Position-controlled motors. `target` holds one rotation vector or angle for each actuated dof.
+fn Work.actuate(mut w: Work, q: [f32], v: [f32], target: [f32], strength: f32) {
+    for d in 0..6u64 {
+        w.smooth[d] = 0.0 - w.bias[d]
+        w.damping[d] = 0.0
+    }
+    for i in 1..NLINK {
+        let at = LINK_Q[i].to_u64()
+        let d0 = LINK_DOF[i].to_u64()
+        let ball = LINK_JOINT[i] == 1
+        let angle = if ball { quat_log(load_q(q, at)) } else { v3(q[at], 0.0, 0.0) }
+        let count: u64 = if ball { 3 } else { 1 }
+        for k in 0..count {
+            let d = d0 + k
+            let current = if k == 0 { angle.x } else if k == 1 { angle.y } else { angle.z }
+            let wanted = DOF_KP[d] * (target[d - 6] - current) - DOF_KD[d] * v[d]
+            // A limp body keeps only a weak damping.
+            // A negative strength gives a passive joint, for the tests.
+            let drive = std.f32.max(strength, 0.0)
+            let keep: f32 = if strength < 0.0 { 0.0 } else { (1.0 - drive) * 0.05 }
+            let f = wanted * drive - keep * DOF_KD[d] * v[d]
+            let limit = DOF_LIMIT[d]
+            // MuJoCo keeps the implicit damping of a hinge at its limit, because the limit is on the joint.
+            // On a ball joint the limit is on the motor, and a saturated motor has no damping.
+            let inside = !ball || (f > 0.0 - limit && f < limit)
+            w.smooth[d] = clampf(f, 0.0 - limit, limit) - w.bias[d]
+            w.damping[d] = if inside { DOF_KD[d] * (drive + keep) } else { 0.0 }
+        }
+    }
+}
+
+/// One simulation step of TIMESTEP seconds. `warm` keeps the contact forces for the next step.
+pub fn Work.substep(mut w: Work, mut q: [f32], mut v: [f32], target: [f32], strength: f32, mut warm: [f32]) {
+    w.dynamics(q, v)
+    w.actuate(q, v, target, strength)
+    w.copy_mass()
+    w.factor()
+    for d in 0..NV { w.temp[d] = w.smooth[d] }
+    w.solve_transposed()
+    w.solve_lower()
+    for d in 0..NV { w.free_acc[d] = w.temp[d] }
+
+    w.rows = 0
+    w.contacts = 0
+    w.place_geoms()
+    w.limits(q, v)
+    w.ground_contacts(v, warm)
+    w.self_contacts(v, warm)
+    w.solve_constraints()
+
+    for d in 0..NV { w.total[d] = w.smooth[d] }
+    for i in 0..warm.len() { warm[i] = 0.0 }
+    for row in 0..w.rows {
+        let f = w.row_force[row]
+        let base = row * NV
+        if f != 0.0 {
+            for d in 0..NV { w.total[d] += w.j[base + d] * f }
+        }
+        let slot = w.row_warm[row]
+        if slot >= 0 { warm[slot.to_u64()] = f }
+    }
+    // (M + h D) a = M^-1-consistent forces: the damping of the motors is implicit.
+    w.copy_mass()
+    for d in 0..NV { w.l[d * NV + d] += TIMESTEP * w.damping[d] }
+    w.factor()
+    for d in 0..NV { w.temp[d] = w.total[d] }
+    w.solve_transposed()
+    w.solve_lower()
+    for d in 0..NV { v[d] += TIMESTEP * w.temp[d] }
+
+    store3(mut q, 0, load3(q, 0).add(load3(v, 0).scale(TIMESTEP)))
+    let turn = quat_exp(load3(v, 3).scale(TIMESTEP)).mul(load_q(q, 3)).unit()
+    store_q(mut q, 3, turn)
+    for i in 1..NLINK {
+        let at = LINK_Q[i].to_u64()
+        let d0 = LINK_DOF[i].to_u64()
+        if LINK_JOINT[i] == 1 {
+            let spin = v3(v[d0] * TIMESTEP, v[d0 + 1] * TIMESTEP, v[d0 + 2] * TIMESTEP)
+            store_q(mut q, at, load_q(q, at).mul(quat_exp(spin)).unit())
+        } else {
+            q[at] += v[d0] * TIMESTEP
+        }
+    }
+}
+
+/// Mass matrix (lower part) and bias forces of a state, for the tests.
+pub fn Work.inspect(mut w: Work, q: [f32], v: [f32], mut mass: [f32], mut bias: [f32]) {
+    w.dynamics(q, v)
+    for i in 0..NV {
+        bias[i] = w.bias[i]
+        let j = i.to_i32()
+        while j >= 0 {
+            let ju = j.to_u64()
+            mass[i * NV + ju] = w.h[i * NV + ju]
+            mass[ju * NV + i] = w.h[i * NV + ju]
+            j = w.dof_parent[ju]
+        }
+    }
+}
+
+/// Kinetic plus potential energy, and the linear momentum, for the tests.
+pub fn Work.energy(mut w: Work, q: [f32], v: [f32], mut out: [f32]) {
+    w.dynamics(q, v)
+    let kinetic: f32 = 0.0
+    let potential: f32 = 0.0
+    let momentum = V3 {}
+    for i in 0..NV {
+        let j = i.to_i32()
+        while j >= 0 {
+            let ju = j.to_u64()
+            let term = v[i] * w.h[i * NV + ju] * v[ju]
+            kinetic += if ju == i { 0.5 * term } else { term }
+            j = w.dof_parent[ju]
+        }
+    }
+    for i in 0..NLINK {
+        let rc = w.com[i].sub(w.pos[i])
+        potential += LINK_MASS[i] * GRAVITY * w.com[i].z
+        momentum = momentum.add(w.lin[i].add(w.ang[i].cross(rc)).scale(LINK_MASS[i]))
+    }
+    out[0] = kinetic
+    out[1] = potential
+    out[2] = momentum.x
+    out[3] = momentum.y
+    out[4] = momentum.z
+}

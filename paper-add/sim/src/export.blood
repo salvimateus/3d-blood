@@ -1,0 +1,57 @@
+/// The motion as a BVH skeleton. BVH and Blender's importer use Y up: a point (x, y, z) of the simulator
+/// is written (x, z, -y), and the importer turns it back.
+namespace add
+
+/// One recorded substep: position and rotation of each body, the balls (position and alive), the foot contacts.
+pub const TRACK: u64 = NBODY * 7 + BALLS * 4 + 2
+/// Root position, then Z, X and Y angles in degrees for each body.
+pub const BVH_CHANNELS: u64 = 3 + NBODY * 3
+pub const BODY_PARENT: [i32; 15] = [-1, 0, 1, 1, 3, 4, 1, 6, 7, 0, 9, 10, 0, 12, 13]
+
+@inline fn upward(v: V3) -> V3 { v3(v.x, v.z, 0.0 - v.y) }
+
+/// Offsets of the joints from their parents (15 x 3), then the end of the head, hands and feet.
+@export("add_bvh_skeleton")
+pub fn add_bvh_skeleton(mut out: [f32]) {
+    if out.len() < (NBODY + 5) * 3 { return }
+    for b in 0..NBODY {
+        let own = load3(BODY_OFFSET, b * 3)
+        let p = BODY_PARENT[b]
+        let joint = if p < 0 {
+            V3 {}
+        } else {
+            let link = BODY_LINK[b].to_u64()
+            // A hand is welded to the lower arm: its offset is that of the body in the link.
+            if BODY_LINK[p.to_u64()].to_u64() == link { own } else { load3(LINK_OFFSET, link * 3) }
+        }
+        store3(mut out, b * 3, upward(joint))
+    }
+    let ends: [V3; 5] = [v3(0.0, 0.0, 0.29), v3(0.0, -0.09, 0.0), v3(0.0, 0.09, 0.0), v3(0.133, 0.0, -0.045), v3(0.133, 0.0, -0.045)]
+    for k in 0..5u64 { store3(mut out, (NBODY + k) * 3, upward(ends[k])) }
+}
+
+/// Channels of one BVH frame from one recorded substep.
+@export("add_bvh_frame")
+pub fn add_bvh_frame(track: [f32], mut out: [f32]) {
+    if track.len() < TRACK || out.len() < BVH_CHANNELS { return }
+    store3(mut out, 0, upward(load3(track, 0)))
+    for b in 0..NBODY {
+        let world = load_q(track, b * 7 + 3)
+        let p = BODY_PARENT[b]
+        let local = if p < 0 { world } else { load_q(track, p.to_u64() * 7 + 3).conj().mul(world).unit() }
+        let turned = Quat { x: local.x, y: local.z, z: 0.0 - local.y, w: local.w }
+        // R = Rz Rx Ry, the order of the channels.
+        let x = turned.rotate(v3(1.0, 0.0, 0.0))
+        let y = turned.rotate(v3(0.0, 1.0, 0.0))
+        let z = turned.rotate(v3(0.0, 0.0, 1.0))
+        let sine = clampf(y.z, -1.0, 1.0)
+        let rx = atan2(sine, std.f32.sqrt(y.x * y.x + y.y * y.y))
+        let flat = std.f32.sqrt(y.x * y.x + y.y * y.y) > 0.0001
+        let rz = if flat { atan2(0.0 - y.x, y.y) } else { atan2(x.y, x.x) }
+        let ry = if flat { atan2(0.0 - x.z, z.z) } else { 0.0 }
+        let degrees: f32 = 180.0 / PI
+        out[3 + b * 3] = rz * degrees
+        out[3 + b * 3 + 1] = rx * degrees
+        out[3 + b * 3 + 2] = ry * degrees
+    }
+}

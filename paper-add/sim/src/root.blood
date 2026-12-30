@@ -1,0 +1,48 @@
+/// The entry calls every export behind a condition that is never true, so that the compiler keeps them.
+namespace add
+
+fn zeros() -> Vec<f32> { Vec.filled(4, 0.0) }
+fn counts() -> Vec<u32> { Vec.filled(8, 0) }
+
+@export("add_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let a = zeros()
+        let b = zeros()
+        let c = zeros()
+        let d = zeros()
+        let e = zeros()
+        let f = zeros()
+        let g = zeros()
+        let h = zeros()
+        let u = counts()
+        let m = counts()
+        add_sizes(mut u)
+        add_bounds(mut a, mut b)
+        add_layout(mut u)
+        add_inspect(a, b, mut c, mut d)
+        add_motion_build(a, mut b, mut c)
+        add_reset(a, b, mut c, mut u, m, 0, mut d, mut e, mut f)
+        add_step(a, b, mut c, mut u, g, 0.0, 0, mut d, mut e, mut f, mut m, mut h)
+        add_error(a, b, c, mut d)
+        add_press(a, b, mut c, m, 0, mut d, mut e, mut f)
+        add_physics(mut a, mut b, c, 1.0, 1, mut d, mut h)
+        add_policy(a, b, mut c)
+        add_game_sizes(mut u)
+        add_game_mesh(mut a, mut u)
+        let game = add_game_new(a, b, c, m, 1)
+        add_game_runner(game, a)
+        add_game_skill(game, 0, a)
+        add_game_step(game, a, mut d, mut e, mut f)
+        add_game_timeline(game, a)
+        add_game_play(game, mut d, mut e, mut f)
+        add_game_track(game, mut d)
+        add_game_view(game, 0.0, 0.0, a, mut f)
+        add_game_restart(game, 1, 0.0)
+        add_film_sizes(mut u)
+        add_bvh_skeleton(mut a)
+        add_bvh_frame(a, mut b)
+        return u[0]
+    }
+    0
+}

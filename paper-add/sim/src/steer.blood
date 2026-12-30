@@ -1,0 +1,300 @@
+/// Commands in world terms, and how they choose the reference. The stick, a recorded session and a written
+/// timeline all become the same commands, so that a replay repeats a motion exactly.
+namespace add
+
+/// Movement kind, its two values, run, jump, crouch (held), punch, limp, ball, the ray of an aimed ball, and kick.
+pub const CMD: u64 = 16
+pub const C_KIND: u64 = 0
+pub const C_A: u64 = 1
+pub const C_B: u64 = 2
+pub const C_RUN: u64 = 3
+pub const C_JUMP: u64 = 4
+pub const C_CROUCH: u64 = 5
+pub const C_PUNCH: u64 = 6
+pub const C_LIMP: u64 = 7
+pub const C_BALL: u64 = 8
+pub const C_RAY: u64 = 9
+pub const C_KICK: u64 = 15
+
+pub const MOVE_KEEP: f32 = -1.0
+pub const MOVE_STOP: f32 = 0.0
+/// `a` is a heading in radians; 0 looks along +x.
+pub const MOVE_HEADING: f32 = 1.0
+/// `a` and `b` are a point on the floor.
+pub const MOVE_POINT: f32 = 2.0
+/// Turn in place to the heading `a`.
+pub const MOVE_TURN: f32 = 3.0
+
+pub fn angle_between(to: f32, from: f32) -> f32 {
+    let d = to - from
+    d - 2.0 * PI * std.f32.floor(d / (2.0 * PI) + 0.5)
+}
+
+/// The command of a controller: the stick is read relative to the camera.
+pub fn Game.command_of(g: Game, input: [f32], mut cmd: [f32]) {
+    for i in 0..CMD { cmd[i] = 0.0 }
+    let x = input[0]
+    let y = input[1]
+    if x * x + y * y > 0.04 {
+        cmd[C_KIND] = MOVE_HEADING
+        cmd[C_A] = g.camera_yaw + atan2(0.0 - x, y)
+        cmd[C_RUN] = input[2]
+    }
+    cmd[C_JUMP] = input[3]
+    cmd[C_CROUCH] = input[4]
+    cmd[C_PUNCH] = input[5]
+    cmd[C_KICK] = input[14]
+    cmd[C_LIMP] = input[6]
+    cmd[C_BALL] = input[7]
+}
+
+/// The clips that the commands use, or `NONE`.
+@derive(Copy)
+pub struct Roles {
+    idle: u32 = 255
+    walk: u32 = 255
+    run: u32 = 255
+    jump: u32 = 255
+    crouch: u32 = 255
+    punch: u32 = 255
+    kick: u32 = 255
+}
+
+/// The clip for standing, walking or running, or the best substitute that the policy knows.
+pub fn Roles.locomotion(roles: Roles, moving: bool, run: bool) -> u64 {
+    if moving && run && roles.run != NONE { return roles.run.to_u64() }
+    if moving && roles.walk != NONE { return roles.walk.to_u64() }
+    if roles.idle != NONE { return roles.idle.to_u64() }
+    roles.walk.to_u64()
+}
+
+/// The time of a loop whose pose is closest to the body, so that the feet do not jump.
+pub fn matching_time(mut r: Reference, table: [f32], clips: [f32], state: [f32], clip: u64) -> f32 {
+    let length = clip_length(clips, clip)
+    let best: f32 = 0.0
+    let score: f32 = 1000000.0
+    for k in 0..16u64 {
+        let time = length * k.to_f32() / 16.0
+        motion_sample(table, clips, clip, time, mut r.q, mut r.v)
+        let sum: f32 = 0.0
+        // Hips and knees decide which foot leads.
+        for i in 7..NLINK {
+            let at = LINK_Q[i].to_u64()
+            sum += if LINK_JOINT[i] == 1 {
+                quat_angle(load_q(state, S_Q + at), load_q(r.q, at))
+            } else {
+                std.f32.abs(state[S_Q + at] - r.q[at])
+            }
+        }
+        if sum < score {
+            score = sum
+            best = time
+        }
+    }
+    best
+}
+
+/// Whether walking along `heading` from a point would leave the arena.
+pub fn leads_out(x: f32, y: f32, heading: f32) -> bool {
+    let (s, c) = sin_cos(heading)
+    (x > ARENA && c > 0.05) || (x < 0.0 - ARENA && c < -0.05) || (y > ARENA && s > 0.05) || (y < 0.0 - ARENA && s < -0.05)
+}
+
+/// Keeps the time of the crouch clip inside its flat part, where the reference does not move.
+pub fn hold_crouch(mut state: [f32]) {
+    let time = state[S_START] + state[S_STEPS] * CONTROL_DT
+    if time >= CROUCH_HOLD_AT && time < CROUCH_HOLD_AT + 0.2 { state[S_START] -= CONTROL_DT }
+}
+
+/// Chooses the clip and the path of the reference from a command. The training and the game both call it.
+pub fn steer(mut r: Reference, table: [f32], clips: [f32], mut state: [f32], roles: Roles, cmd: [f32]) {
+    let c = state[S_CLIP].to_u64()
+    let time = state[S_START] + state[S_STEPS] * CONTROL_DT
+    let length = clip_length(clips, c)
+    let loops = clips[c * CLIP + 3] > 0.5
+    if clip_flags(clips, c) & F_ANYTIME == 0 {
+        // A skill or a get-up plays to its end. The crouch waits at its deepest pose while the button is down.
+        if roles.crouch != NONE && c == roles.crouch.to_u64() && cmd[C_CROUCH] > 0.5 { hold_crouch(mut state) }
+        let done = if loops { time - state[S_FROM] >= length - CONTROL_DT } else { time >= length }
+        if done { switch_clip(mut r, table, clips, mut state, roles.locomotion(false, false), 0.0, 0.0) }
+        return
+    }
+    let presses: [(u64, u32); 4] = [(C_JUMP, roles.jump), (C_CROUCH, roles.crouch), (C_PUNCH, roles.punch), (C_KICK, roles.kick)]
+    for k in 0..4u64 {
+        let (button, clip) = presses[k]
+        if cmd[button] > 0.5 && clip != NONE {
+            switch_clip(mut r, table, clips, mut state, clip.to_u64(), 0.0, 0.0)
+            state[S_BRAKE] = 0.0
+            state[S_SHIFT] = 0.0
+            return
+        }
+    }
+    let kind = cmd[C_KIND]
+    reference_at(state, table, clips, time, mut r.q, mut r.v)
+    let heading = heading_of(load_q(r.q, 3))
+    let rx = r.q[0]
+    let ry = r.q[1]
+    let moving = kind == MOVE_HEADING || kind == MOVE_POINT
+    let wanted = if kind == MOVE_POINT { atan2(cmd[C_B] - state[S_Q + 1], cmd[C_A] - state[S_Q]) } else { cmd[C_A] }
+    // The edge of the arena is a wall: a command that leads further out makes the character stand.
+    if moving && leads_out(state[S_Q], state[S_Q + 1], wanted) { moving = false }
+    let run = cmd[C_RUN] > 0.5
+    let want = roles.locomotion(moving, run)
+    // A body does not stop from a run at once, nor start to run from a stand: both pass through a walk.
+    if roles.walk != NONE && roles.run != NONE && roles.idle != NONE {
+        let walking = roles.walk.to_u64()
+        let ends = (c == roles.run.to_u64() && want != c) || (c == roles.idle.to_u64() && want == roles.run.to_u64())
+        if ends { state[S_BRAKE] = GAIT_SECONDS }
+        if state[S_BRAKE] > 0.0 {
+            state[S_BRAKE] -= CONTROL_DT
+            let fast = state[S_V] * state[S_V] + state[S_V + 1] * state[S_V + 1] > BRAKE_SPEED * BRAKE_SPEED
+            if fast && want != roles.run.to_u64() && state[S_BRAKE] <= 0.0 { state[S_BRAKE] = 0.5 * CONTROL_DT }
+            if want != walking { want = walking }
+        }
+    }
+    let turn: f32 = 0.0
+    let running = roles.run != NONE && (c == roles.run.to_u64() || want == roles.run.to_u64())
+    if running && want != c { state[S_SHIFT] = SHIFT_SECONDS }
+    let shifting = state[S_SHIFT] > 0.0 || state[S_BRAKE] > 0.0
+    if state[S_SHIFT] > 0.0 { state[S_SHIFT] -= CONTROL_DT }
+    if moving {
+        // A policy that never trained a turn takes only a gentle one.
+        let limit = if clip_flags(clips, want) & F_TURNS == 0 { GENTLE_TURN } else if run { RUN_TURN_RATE } else { TURN_RATE }
+        // A fast body turns in a wider arc, and so does one that changes its gait. A plain walk keeps its turn.
+        if running || shifting {
+            let speed = std.f32.sqrt(state[S_V] * state[S_V] + state[S_V + 1] * state[S_V + 1])
+            limit = std.f32.min(limit, TURN_ACCEL / std.f32.max(speed, 0.5))
+        }
+        if shifting { limit = std.f32.min(limit, SHIFT_TURN_RATE) }
+        turn = clampf(angle_between(wanted, heading) * TURN_GAIN, 0.0 - limit, limit)
+    }
+    if want != c {
+        let from = matching_time(mut r, table, clips, state, want)
+        switch_clip(mut r, table, clips, mut state, want, from, turn)
+    } else if kind == MOVE_TURN {
+        // The standing reference rotates about its own feet, and the body steps after it.
+        let step = clampf(angle_between(cmd[C_A], heading), 0.0 - PIVOT_RATE * CONTROL_DT, PIVOT_RATE * CONTROL_DT)
+        motion_sample(table, clips, c, time, mut r.q, mut r.v)
+        let turned = place_onto(r.q, rx, ry, heading + step)
+        state[S_PX] = turned.x
+        state[S_PY] = turned.y
+        state[S_PYAW] = turned.yaw
+    } else if turn != state[S_TURN] || turn != 0.0 {
+        switch_clip(mut r, table, clips, mut state, c, time, turn)
+    }
+}
+
+/// The reference waits for a body that was held back or shoved away.
+pub fn leash(mut r: Reference, table: [f32], clips: [f32], mut state: [f32]) {
+    reference_at(state, table, clips, state[S_START] + state[S_STEPS] * CONTROL_DT, mut r.q, mut r.v)
+    let dx = state[S_Q] - r.q[0]
+    let dy = state[S_Q + 1] - r.q[1]
+    let far = std.f32.sqrt(dx * dx + dy * dy)
+    if far > LEASH {
+        let k = (far - LEASH) / far
+        state[S_PX] += dx * k
+        state[S_PY] += dy * k
+    }
+}
+
+/// Forward speed of a looping clip.
+pub fn clip_speed(clips: [f32], c: u64) -> f32 {
+    let dx = clips[c * CLIP + 6]
+    let dy = clips[c * CLIP + 7]
+    std.f32.sqrt(dx * dx + dy * dy) / clip_length(clips, c)
+}
+
+/// The locomotion clips, by their flags: idle is left at any time and never turns; walk and run turn.
+pub fn roles_of(clips: [f32]) -> Roles {
+    let roles = Roles {}
+    let slow: f32 = 1000.0
+    let fast: f32 = -1.0
+    for c in 0..clips.len() / CLIP {
+        let flags = clip_flags(clips, c)
+        if flags & F_ANYTIME == 0 { continue }
+        if flags & F_TURNS == 0 {
+            roles.idle = c.to_u32()
+            continue
+        }
+        let speed = clip_speed(clips, c)
+        if speed < slow {
+            slow = speed
+            roles.walk = c.to_u32()
+        }
+        if speed > fast {
+            fast = speed
+            roles.run = c.to_u32()
+        }
+    }
+    if roles.run == roles.walk { roles.run = NONE }
+    roles
+}
+
+/// A new random command, as a player would give it: stand, turn in place, walk or run, with small and sharp turns.
+pub fn random_command(mut state: [f32], mut rng: [u32], heading: f32, stands: bool, runner: bool) {
+    // A policy with no standing clip walks and runs only, mostly runs. The run policy also stops now and then.
+    let draw = next_random(mut rng, 0)
+    let choice = if runner && stands {
+        if draw < 0.15 { 0.1 } else if draw < 0.45 { 0.5 } else { 0.9 }
+    } else if stands {
+        draw
+    } else if draw < 0.3 {
+        0.5
+    } else {
+        0.9
+    }
+    let kind = if choice < 0.3 { MOVE_STOP } else if choice < 0.4 { MOVE_TURN } else { MOVE_HEADING }
+    let size = next_random(mut rng, 0)
+    let spread = if size < 0.3 { 0.5 } else if size < 0.65 { 1.6 } else { PI }
+    state[S_KIND] = kind
+    state[S_HEADING] = heading + (next_random(mut rng, 0) * 2.0 - 1.0) * spread
+    state[S_RUNNING] = if choice >= 0.75 { 1.0 } else { 0.0 }
+    state[S_LEFT] = 1.0 + 3.0 * next_random(mut rng, 0)
+    state[S_SINCE] = 0.0
+}
+
+/// One control step of the random commands of the training.
+pub fn command_step(mut r: Reference, table: [f32], clips: [f32], mut state: [f32], mut rng: [u32], runner: bool) {
+    state[S_LEFT] -= CONTROL_DT
+    state[S_SINCE] += CONTROL_DT
+    let cmd: [f32; 16] = [0.0; 16]
+    if state[S_LEFT] <= 0.0 {
+        reference_at(state, table, clips, state[S_START] + state[S_STEPS] * CONTROL_DT, mut r.q, mut r.v)
+        random_command(mut state, mut rng, heading_of(load_q(r.q, 3)), roles_of(clips).idle != NONE, runner)
+        let press = next_random(mut rng, 0)
+        if press < 0.07 { cmd[C_JUMP] = 1.0 } else if press < 0.11 { cmd[C_PUNCH] = 1.0 } else if press < 0.15 { cmd[C_KICK] = 1.0 }
+    }
+    cmd[C_KIND] = state[S_KIND]
+    cmd[C_A] = state[S_HEADING]
+    cmd[C_RUN] = state[S_RUNNING]
+    steer(mut r, table, clips, mut state, roles_of(clips), cmd)
+    leash(mut r, table, clips, mut state)
+}
+
+/// How well the body does what the command asks, from 0 to 1.
+pub fn command_reward(clips: [f32], state: [f32]) -> f32 {
+    let c = state[S_CLIP].to_u64()
+    // During a jump, a stunt or a get-up the command waits.
+    if clip_flags(clips, c) & F_ANYTIME == 0 { return 0.5 }
+    let kind = state[S_KIND]
+    let roles = roles_of(clips)
+    // The velocity averaged over about a fifth of a second: a gait speeds up and slows down at each step.
+    let vx = state[S_SMOOTH]
+    let vy = state[S_SMOOTH + 1]
+    let still = exp_neg(-3.0 * (vx * vx + vy * vy))
+    if kind == MOVE_STOP || (kind == MOVE_HEADING && leads_out(state[S_Q], state[S_Q + 1], state[S_HEADING])) { return still }
+    let error = angle_between(state[S_HEADING], heading_of(load_q(state, S_Q + 3)))
+    // The linear part gives a slope also to a body that faces away.
+    let (_, facing_cos) = sin_cos(error)
+    let facing = 0.5 * exp_neg(-3.0 * error * error) + 0.25 * (1.0 + facing_cos)
+    if kind == MOVE_TURN { return still * (0.2 + 0.8 * facing) }
+    let speed = clip_speed(clips, roles.locomotion(true, state[S_RUNNING] > 0.5))
+    let (s, co) = sin_cos(state[S_HEADING])
+    let dx = vx - co * speed
+    let dy = vy - s * speed
+    // Relative to the asked speed, so that a slow body earns little and a still one almost nothing. The linear
+    // part gives the same slope from a stand to the full speed, also for a run.
+    let progress = clampf((vx * co + vy * s) / speed, 0.0, 1.0)
+    let close = exp_neg(-4.0 * (dx * dx + dy * dy) / (speed * speed))
+    (0.5 * progress + 0.5 * close) * (0.6 + 0.4 * facing)
+}

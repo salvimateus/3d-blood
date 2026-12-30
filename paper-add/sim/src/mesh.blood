@@ -1,0 +1,327 @@
+/// The crash-test mannequin and the gym. A vertex: position, normal, color, material, part.
+namespace add
+
+pub const VERTEX: u64 = 11
+/// Parts 0..14 are the bodies, 15..22 the balls, 23 the world.
+pub const PART_BALL: u32 = 15
+pub const PART_WORLD: u32 = 23
+pub const PARTS: u64 = 24
+
+pub const M_SHELL: u32 = 0
+pub const M_JOINT: u32 = 1
+pub const M_PAINT: u32 = 2
+pub const M_FLOOR: u32 = 3
+pub const M_MAT: u32 = 4
+pub const M_WALL: u32 = 5
+pub const M_WOOD: u32 = 6
+pub const M_WINDOW: u32 = 7
+pub const M_BALL: u32 = 8
+
+pub struct Mesh {
+    pub verts: Vec<f32>
+    pub indices: Vec<u32>
+}
+
+@derive(Copy)
+struct Paint {
+    color: V3
+    mat: u32
+    part: u32
+}
+
+fn paint(color: V3, mat: u32, part: u32) -> Paint { Paint { color, mat, part } }
+
+fn Mesh.vertex(mut m: Mesh, p: V3, n: V3, s: Paint) -> u32 {
+    let at = (m.verts.len() / VERTEX).to_u32()
+    let values: [f32; 11] = [p.x, p.y, p.z, n.x, n.y, n.z, s.color.x, s.color.y, s.color.z, s.mat.to_f32(), s.part.to_f32()]
+    for k in 0..11u64 { m.verts.push(values[k]) }
+    at
+}
+
+fn Mesh.triangle(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.indices.push(a)
+    m.indices.push(b)
+    m.indices.push(c)
+}
+
+/// Indices of a grid of (cols + 1) by (rows + 1) vertices that starts at `base`.
+fn Mesh.grid(mut m: Mesh, base: u32, cols: u32, rows: u32) {
+    for j in 0..rows {
+        for i in 0..cols {
+            let a = base + j * (cols + 1) + i
+            let b = a + 1
+            let c = a + cols + 1
+            m.triangle(a, b, c)
+            m.triangle(b, c + 1, c)
+        }
+    }
+}
+
+fn unit(v: V3) -> V3 {
+    let l = v.length()
+    if l < 0.000001 { v3(0.0, 0.0, 1.0) } else { v.scale(1.0 / l) }
+}
+
+fn side_of(axis: V3) -> V3 {
+    let other = if std.f32.abs(axis.z) < 0.9 { v3(0.0, 0.0, 1.0) } else { v3(1.0, 0.0, 0.0) }
+    unit(other.cross(axis))
+}
+
+fn ellipsoid(mut m: Mesh, c: V3, r: V3, s: Paint, cols: u32) {
+    let rows = cols / 2
+    let base = (m.verts.len() / VERTEX).to_u32()
+    for j in 0..rows + 1 {
+        let (sv, cv) = sin_cos(PI * j.to_f32() / rows.to_f32() - HALF_PI)
+        for i in 0..cols + 1 {
+            let (su, cu) = sin_cos(2.0 * PI * i.to_f32() / cols.to_f32())
+            let d = v3(cv * cu, cv * su, sv)
+            let p = c.add(v3(d.x * r.x, d.y * r.y, d.z * r.z))
+            m.vertex(p, unit(v3(d.x / r.x, d.y / r.y, d.z / r.z)), s)
+        }
+    }
+    m.grid(base, cols, rows)
+}
+
+/// A limb: a cone from `a` (radius ra) to `b` (radius rb) closed by two round ends.
+fn limb(mut m: Mesh, a: V3, b: V3, ra: f32, rb: f32, s: Paint) {
+    let cols: u32 = 24
+    let cap: u32 = 6
+    let along = b.sub(a)
+    let length = along.length()
+    let axis = along.scale(1.0 / length)
+    let e1 = side_of(axis)
+    let e2 = axis.cross(e1)
+    let slope = (ra - rb) / length
+    let base = (m.verts.len() / VERTEX).to_u32()
+    // Rows: bottom cap, side, top cap.
+    let rows = 2 * cap + 1
+    for j in 0..rows + 1 {
+        let low = j <= cap
+        let t = if low { j.to_f32() / cap.to_f32() - 1.0 } else { (j - cap - 1).to_f32() / cap.to_f32() }
+        let (sv, cv) = sin_cos(t * HALF_PI)
+        let center = if low { a } else { b }
+        let radius = if low { ra } else { rb }
+        for i in 0..cols + 1 {
+            let (su, cu) = sin_cos(2.0 * PI * i.to_f32() / cols.to_f32())
+            let radial = e1.scale(cu).add(e2.scale(su))
+            let p = center.add(radial.scale(cv * radius)).add(axis.scale(sv * radius))
+            let n = radial.scale(cv).add(axis.scale(sv + slope * cv))
+            m.vertex(p, unit(n), s)
+        }
+    }
+    m.grid(base, cols, rows)
+}
+
+/// A box with rounded edges.
+fn block(mut m: Mesh, c: V3, half: V3, round: f32, s: Paint) {
+    let n: u32 = 10
+    for face in 0..6u64 {
+        let axis = face / 2
+        let sign: f32 = if face % 2 == 0 { 1.0 } else { -1.0 }
+        let base = (m.verts.len() / VERTEX).to_u32()
+        for j in 0..n + 1 {
+            for i in 0..n + 1 {
+                let u = i.to_f32() / n.to_f32() * 2.0 - 1.0
+                let v = j.to_f32() / n.to_f32() * 2.0 - 1.0
+                let w = if face % 2 == 0 { u } else { 0.0 - u }
+                let d = if axis == 0 { v3(sign, w, v) } else if axis == 1 { v3(0.0 - w, sign, v) } else { v3(w, v, sign) }
+                let p = v3(d.x * half.x, d.y * half.y, d.z * half.z)
+                let inner = v3(clampf(p.x, round - half.x, half.x - round), clampf(p.y, round - half.y, half.y - round), clampf(p.z, round - half.z, half.z - round))
+                let normal = unit(p.sub(inner))
+                m.vertex(c.add(inner).add(normal.scale(round)), normal, s)
+            }
+        }
+        m.grid(base, n, n)
+    }
+}
+
+/// The quartered disc of a crash test, wrapped on the ellipsoid (c, r) around the direction `toward`.
+fn marker(mut m: Mesh, c: V3, r: V3, toward: V3, angle: f32, part: u32) {
+    let axis = unit(toward)
+    let e1 = side_of(axis)
+    let e2 = axis.cross(e1)
+    let steps: u32 = 8
+    let rings: u32 = 5
+    for quarter in 0..4u32 {
+        let color = if quarter % 2 == 0 { v3(1.0, 0.80, 0.04) } else { v3(0.09, 0.095, 0.105) }
+        let s = paint(color, M_PAINT, part)
+        let base = (m.verts.len() / VERTEX).to_u32()
+        for j in 0..rings + 1 {
+            let (sa, ca) = sin_cos(angle * j.to_f32() / rings.to_f32())
+            for i in 0..steps + 1 {
+                let (su, cu) = sin_cos(HALF_PI * (quarter.to_f32() + i.to_f32() / steps.to_f32()))
+                let d = axis.scale(ca).add(e1.scale(cu * sa)).add(e2.scale(su * sa))
+                let reach = 1.0 / v3(d.x / r.x, d.y / r.y, d.z / r.z).length()
+                let n = unit(v3(d.x / (r.x * r.x), d.y / (r.y * r.y), d.z / (r.z * r.z)))
+                m.vertex(c.add(d.scale(reach)).add(n.scale(0.0025)), n, s)
+            }
+        }
+        m.grid(base, steps, rings)
+    }
+}
+
+/// A point of a body shell: a rounded section of half sizes (rx, ry) at height z.
+fn section(rows: [f32], j: u64, i: u32, cols: u32) -> V3 {
+    let (su, cu) = sin_cos(2.0 * PI * i.to_f32() / cols.to_f32())
+    let square = 1.0 + 0.4 * cu * cu * su * su
+    v3(rows[j * 3 + 1] * cu * square, rows[j * 3 + 2] * su * square, rows[j * 3])
+}
+
+/// A smooth shell through sections given as (z, rx, ry), from the bottom to the top.
+fn loft(mut m: Mesh, rows: [f32], s: Paint) {
+    let cols: u32 = 40
+    let count = rows.len() / 3
+    let base = (m.verts.len() / VERTEX).to_u32()
+    for j in 0..count {
+        for i in 0..cols + 1 {
+            let below = if j > 0 { j - 1 } else { j }
+            let above = if j + 1 < count { j + 1 } else { j }
+            let up = section(rows, above, i, cols).sub(section(rows, below, i, cols))
+            let around = section(rows, j, (i + 1) % cols, cols).sub(section(rows, j, (i + cols - 1) % cols, cols))
+            let n = if j == 0 { v3(0.0, 0.0, -1.0) } else if j + 1 == count { v3(0.0, 0.0, 1.0) } else { unit(around.cross(up)) }
+            m.vertex(section(rows, j, i, cols), n, s)
+        }
+    }
+    m.grid(base, cols, (count - 1).to_u32())
+}
+
+fn mannequin(mut m: Mesh) {
+    let shell = v3(0.90, 0.88, 0.84)
+    let accent = v3(0.97, 0.66, 0.07)
+    let joint = v3(0.17, 0.185, 0.21)
+    // Pelvis and waist.
+    let hips: [f32; 24] = [-0.045, 0.0, 0.0, -0.035, 0.05, 0.065, -0.008, 0.082, 0.108, 0.035, 0.098, 0.128, 0.085, 0.094, 0.122, 0.118, 0.076, 0.098, 0.135, 0.045, 0.06, 0.14, 0.0, 0.0]
+    loft(mut m, hips, paint(accent, M_SHELL, 0))
+    ellipsoid(mut m, v3(0.0, 0.0, 0.19), v3(0.062, 0.078, 0.082), paint(joint, M_JOINT, 0), 28)
+    // Chest and shoulders.
+    let chest: [f32; 30] = [0.012, 0.0, 0.0, 0.02, 0.048, 0.062, 0.045, 0.078, 0.098, 0.085, 0.088, 0.112, 0.125, 0.104, 0.135, 0.17, 0.114, 0.155, 0.215, 0.108, 0.162, 0.255, 0.084, 0.14, 0.278, 0.048, 0.085, 0.285, 0.0, 0.0]
+    loft(mut m, chest, paint(shell, M_SHELL, 1))
+    limb(mut m, v3(-0.006, -0.04, 0.229), v3(-0.017, -0.13, 0.238), 0.052, 0.048, paint(shell, M_SHELL, 1))
+    limb(mut m, v3(-0.006, 0.04, 0.229), v3(-0.017, 0.13, 0.238), 0.052, 0.048, paint(shell, M_SHELL, 1))
+    marker(mut m, v3(0.0, 0.0, 0.165), v3(0.1175, 0.2, 0.19), v3(1.0, 0.0, 0.0), 0.42, 1)
+    marker(mut m, v3(0.0, 0.0, 0.165), v3(0.1175, 0.2, 0.19), v3(-1.0, 0.0, 0.0), 0.42, 1)
+    // Neck and head.
+    limb(mut m, v3(0.0, 0.0, 0.045), v3(0.0, 0.0, 0.1), 0.036, 0.036, paint(joint, M_JOINT, 2))
+    ellipsoid(mut m, v3(0.0, 0.0, 0.178), v3(0.097, 0.09, 0.115), paint(shell, M_SHELL, 2), 40)
+    ellipsoid(mut m, v3(0.062, 0.0, 0.185), v3(0.045, 0.064, 0.026), paint(joint, M_JOINT, 2), 24)
+    let head_c = v3(0.0, 0.0, 0.178)
+    let head_r = v3(0.097, 0.09, 0.115)
+    marker(mut m, head_c, head_r, v3(0.0, 1.0, 0.1), 0.4, 2)
+    marker(mut m, head_c, head_r, v3(0.0, -1.0, 0.1), 0.4, 2)
+    marker(mut m, head_c, head_r, v3(-0.35, 0.0, 1.0), 0.38, 2)
+    // Arms. The left arm runs along +y in the rest pose, the right arm along -y.
+    for k in 0..2u64 {
+        let side: f32 = if k == 0 { -1.0 } else { 1.0 }
+        let upper: u32 = if k == 0 { 3 } else { 6 }
+        ellipsoid(mut m, V3 {}, v3(0.058, 0.058, 0.058), paint(joint, M_JOINT, upper), 24)
+        limb(mut m, v3(0.0, side * 0.055, 0.0), v3(0.0, side * 0.225, 0.0), 0.05, 0.04, paint(shell, M_SHELL, upper))
+        ellipsoid(mut m, V3 {}, v3(0.042, 0.042, 0.042), paint(joint, M_JOINT, upper + 1), 24)
+        limb(mut m, v3(0.0, side * 0.04, 0.0), v3(0.0, side * 0.215, 0.0), 0.044, 0.03, paint(shell, M_SHELL, upper + 1))
+        limb(mut m, v3(0.0, side * 0.09, 0.0), v3(0.0, side * 0.12, 0.0), 0.04, 0.038, paint(accent, M_SHELL, upper + 1))
+        ellipsoid(mut m, V3 {}, v3(0.026, 0.026, 0.026), paint(joint, M_JOINT, upper + 2), 20)
+        ellipsoid(mut m, v3(0.0, side * 0.035, 0.0), v3(0.04, 0.056, 0.026), paint(shell, M_SHELL, upper + 2), 24)
+    }
+    // Legs.
+    for k in 0..2u64 {
+        let thigh: u32 = if k == 0 { 9 } else { 12 }
+        ellipsoid(mut m, V3 {}, v3(0.066, 0.066, 0.066), paint(joint, M_JOINT, thigh), 24)
+        limb(mut m, v3(0.0, 0.0, -0.075), v3(0.0, 0.0, -0.355), 0.07, 0.05, paint(shell, M_SHELL, thigh))
+        ellipsoid(mut m, V3 {}, v3(0.05, 0.05, 0.05), paint(joint, M_JOINT, thigh + 1), 24)
+        limb(mut m, v3(0.0, 0.0, -0.05), v3(0.0, 0.0, -0.355), 0.053, 0.036, paint(shell, M_SHELL, thigh + 1))
+        marker(mut m, v3(0.0, 0.0, -0.11), v3(0.0505, 0.0505, 0.12), v3(1.0, 0.0, 0.0), 0.55, thigh + 1)
+        ellipsoid(mut m, V3 {}, v3(0.038, 0.038, 0.038), paint(joint, M_JOINT, thigh + 2), 20)
+        block(mut m, v3(0.045, 0.0, -0.019), v3(0.09, 0.046, 0.022), 0.02, paint(accent, M_SHELL, thigh + 2))
+        block(mut m, v3(0.045, 0.0, -0.042), v3(0.091, 0.047, 0.008), 0.006, paint(joint, M_JOINT, thigh + 2))
+    }
+}
+
+fn gym(mut m: Mesh) {
+    let w = PART_WORLD
+    let up = v3(0.0, 0.0, 1.0)
+    // Floor.
+    let floor = paint(v3(0.70, 0.50, 0.31), M_FLOOR, w)
+    let base = (m.verts.len() / VERTEX).to_u32()
+    for j in 0..2u64 {
+        for i in 0..2u64 {
+            m.vertex(v3(if i == 0 { 0.0 - HALL } else { HALL }, if j == 0 { 0.0 - HALL } else { HALL }, -0.002), up, floor)
+        }
+    }
+    m.grid(base, 1, 1)
+    // Mats of one metre and a half, in two tones, with a border.
+    for row in 0..8u64 {
+        for col in 0..8u64 {
+            let edge = row == 0 || col == 0 || row == 7 || col == 7
+            let color = if edge { v3(0.60, 0.23, 0.19) } else if (row + col) % 2 == 0 { v3(0.19, 0.30, 0.43) } else { v3(0.22, 0.34, 0.49) }
+            let c = v3((col.to_f32() - 3.5) * 1.5, (row.to_f32() - 3.5) * 1.5, -0.006)
+            block(mut m, c, v3(0.747, 0.747, 0.008), 0.006, paint(color, M_MAT, w))
+        }
+    }
+    // Walls with a darker base.
+    for k in 0..4u64 {
+        let (s, c) = sin_cos(HALF_PI * k.to_f32())
+        let out = v3(c, s, 0.0)
+        let along = v3(0.0 - s, c, 0.0)
+        let face = out.scale(-1.0)
+        for band in 0..2u64 {
+            let low: f32 = if band == 0 { 0.0 } else { 1.3 }
+            let high: f32 = if band == 0 { 1.3 } else { 7.5 }
+            let color = if band == 0 { v3(0.22, 0.42, 0.45) } else { v3(0.84, 0.80, 0.72) }
+            let start = (m.verts.len() / VERTEX).to_u32()
+            for j in 0..2u64 {
+                for i in 0..2u64 {
+                    let p = out.scale(HALL).add(along.scale(if i == 0 { 0.0 - HALL } else { HALL }))
+                    m.vertex(v3(p.x, p.y, if j == 0 { low } else { high }), face, paint(color, M_WALL, w))
+                }
+            }
+            m.grid(start, 1, 1)
+        }
+        // High windows, which are the light of the room.
+        for n in 0..5u64 {
+            let t = (n.to_f32() - 2.0) * 5.0
+            let p = out.scale(HALL - 0.02).add(along.scale(t))
+            let half = v3(std.f32.abs(along.x) * 1.6 + 0.01, std.f32.abs(along.y) * 1.6 + 0.01, 1.0)
+            block(mut m, v3(p.x, p.y, 4.6), half, 0.008, paint(v3(0.86, 0.93, 1.0), M_WINDOW, w))
+        }
+        // Wall bars on two walls, vaulting boxes on the others.
+        if k % 2 == 0 {
+            for n in 0..4u64 {
+                let t = (n.to_f32() - 1.5) * 2.6
+                let at = out.scale(HALL - 0.16).add(along.scale(t))
+                let wood = paint(v3(0.74, 0.54, 0.30), M_WOOD, w)
+                for side in 0..2u64 {
+                    let p = at.add(along.scale(if side == 0 { -0.55 } else { 0.55 }))
+                    block(mut m, v3(p.x, p.y, 1.45), v3(0.045, 0.045, 1.45), 0.012, wood)
+                }
+                for rung in 0..13u64 {
+                    let z = 0.22 + rung.to_f32() * 0.21
+                    let a = at.add(along.scale(-0.55))
+                    let b = at.add(along.scale(0.55))
+                    limb(mut m, v3(a.x, a.y, z), v3(b.x, b.y, z), 0.022, 0.022, wood)
+                }
+            }
+        } else {
+            for n in 0..2u64 {
+                let at = out.scale(HALL - 1.0).add(along.scale(if n == 0 { -5.0 } else { 5.5 }))
+                let half = v3(std.f32.abs(along.x) * 0.8 + 0.35, std.f32.abs(along.y) * 0.8 + 0.35, 0.14)
+                for level in 0..3u64 {
+                    let shrink = 1.0 - level.to_f32() * 0.08
+                    let wood = paint(v3(0.76, 0.56, 0.32), M_WOOD, w)
+                    block(mut m, v3(at.x, at.y, 0.14 + level.to_f32() * 0.29), v3(half.x * shrink, half.y * shrink, 0.14), 0.03, wood)
+                }
+                block(mut m, v3(at.x, at.y, 0.93), v3(half.x * 0.82, half.y * 0.82, 0.07), 0.05, paint(v3(0.66, 0.19, 0.15), M_MAT, w))
+            }
+        }
+    }
+}
+
+pub fn build_scene() -> Mesh {
+    let m = Mesh { verts: Vec.new(), indices: Vec.new() }
+    mannequin(mut m)
+    for i in 0..BALLS {
+        let part = PART_BALL + i.to_u32()
+        let color = if i % 3 == 0 { v3(0.90, 0.22, 0.16) } else if i % 3 == 1 { v3(0.10, 0.62, 0.55) } else { v3(0.98, 0.76, 0.10) }
+        ellipsoid(mut m, V3 {}, v3(BALL_RADIUS, BALL_RADIUS, BALL_RADIUS), paint(color, M_BALL, part), 32)
+    }
+    gym(mut m)
+    m
+}

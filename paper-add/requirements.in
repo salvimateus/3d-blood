@@ -1,0 +1,15 @@
+# Resolve with: uv pip compile --exclude-newer 2026-12-15 requirements.in -o requirements.lock
+newton[sim,importers]==1.6.1
+warp-lang==1.18.0
+torch==2.14.1
+gymnasium
+diffusers==0.41.0
+moviepy
+matplotlib
+numpy
+pillow
+pyyaml
+pyglet
+tensorboardX
+wandb
+onnx

@@ -1,0 +1,8 @@
+/// Physics-based humanoid: simulator, imitation environment and policy. The same source builds the training library and the game.
+Package {
+    name: "add"
+    toolchain: "0.0.26"
+    entry: "add.root"
+    caps: []
+    ffi: Ffi { symbols: ["add_*"] }
+}

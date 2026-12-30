@@ -1,0 +1,156 @@
+/// Reference motions. A sampled pose has the same layout as the simulated body: `q` (NQ) and `v` (NV).
+namespace add
+
+/// A raw frame: root position, root rotation vector, joint dofs.
+pub const RAW_FRAME: u64 = 34
+/// A table frame: the coordinates and velocities of the body.
+pub const TABLE_FRAME: u64 = 77
+/// A clip: first frame, frame count, fps, loops, sampling weight, contact allowed, loop offset x and y.
+pub const CLIP: u64 = 8
+
+fn dof_quat(frames: [f32], base: u64, d0: u64) -> Quat { quat_exp(load3(frames, base + d0)) }
+
+/// Coordinates and velocities of every raw frame.
+pub fn motion_build(frames: [f32], mut clips: [f32], mut table: [f32]) {
+    for c in 0..clips.len() / CLIP {
+        let start = clips[c * CLIP].to_u64()
+        let count = clips[c * CLIP + 1].to_u64()
+        let fps = clips[c * CLIP + 2]
+        for f in 0..count {
+            let raw = (start + f) * RAW_FRAME
+            let out = (start + f) * TABLE_FRAME
+            store3(mut table, out, load3(frames, raw))
+            store_q(mut table, out + 3, quat_exp(load3(frames, raw + 3)))
+            for i in 1..NLINK {
+                let at = LINK_Q[i].to_u64()
+                let d0 = LINK_DOF[i].to_u64()
+                if LINK_JOINT[i] == 1 {
+                    store_q(mut table, out + at, dof_quat(frames, raw, d0))
+                } else {
+                    table[out + at] = frames[raw + d0]
+                }
+            }
+        }
+        // Velocities by forward differences; the last frame repeats the one before it.
+        for f in 0..count {
+            let k = if f + 1 < count { f } else { count - 2 }
+            let a = (start + k) * TABLE_FRAME
+            let b = a + TABLE_FRAME
+            let out = (start + f) * TABLE_FRAME + NQ
+            store3(mut table, out, load3(table, b).sub(load3(table, a)).scale(fps))
+            let turn = load_q(table, b + 3).mul(load_q(table, a + 3).conj())
+            store3(mut table, out + 3, quat_log(turn).scale(fps))
+            for i in 1..NLINK {
+                let at = LINK_Q[i].to_u64()
+                let d0 = LINK_DOF[i].to_u64()
+                if LINK_JOINT[i] == 1 {
+                    let drot = load_q(table, a + at).conj().mul(load_q(table, b + at))
+                    store3(mut table, out + d0, quat_log(drot).scale(fps))
+                } else {
+                    table[out + d0] = (table[b + at] - table[a + at]) * fps
+                }
+            }
+        }
+        let first = start * TABLE_FRAME
+        let last = (start + count - 1) * TABLE_FRAME
+        let loops = clips[c * CLIP + 3] > 0.5
+        clips[c * CLIP + 6] = if loops { table[last] - table[first] } else { 0.0 }
+        clips[c * CLIP + 7] = if loops { table[last + 1] - table[first + 1] } else { 0.0 }
+    }
+}
+
+pub fn clip_length(clips: [f32], c: u64) -> f32 { (clips[c * CLIP + 1] - 1.0) / clips[c * CLIP + 2] }
+
+/// The pose of clip `c` at `time` seconds. A loop continues from where it ended.
+pub fn motion_sample(table: [f32], clips: [f32], c: u64, time: f32, mut q: [f32], mut v: [f32]) {
+    let start = clips[c * CLIP].to_u64()
+    let count = clips[c * CLIP + 1].to_u64()
+    let loops = clips[c * CLIP + 3] > 0.5
+    let length = clip_length(clips, c)
+    let phase = time / length
+    let turns = std.f32.floor(phase)
+    let wrapped = if loops { phase - turns } else { phase }
+    let unit = clampf(wrapped, 0.0, 1.0)
+    let x = unit * (count - 1).to_f32()
+    let k = std.num.min(x.to_u64(), count - 2)
+    let blend = clampf(x - k.to_f32(), 0.0, 1.0)
+    let a = (start + k) * TABLE_FRAME
+    let b = a + TABLE_FRAME
+    let offset = if loops { v3(clips[c * CLIP + 6] * turns, clips[c * CLIP + 7] * turns, 0.0) } else { V3 {} }
+    store3(mut q, 0, load3(table, a).scale(1.0 - blend).add(load3(table, b).scale(blend)).add(offset))
+    store_q(mut q, 3, slerp(load_q(table, a + 3), load_q(table, b + 3), blend))
+    for i in 1..NLINK {
+        let at = LINK_Q[i].to_u64()
+        if LINK_JOINT[i] == 1 {
+            store_q(mut q, at, slerp(load_q(table, a + at), load_q(table, b + at), blend))
+        } else {
+            q[at] = table[a + at] * (1.0 - blend) + table[b + at] * blend
+        }
+    }
+    // Velocities are those of the frame before, as in MimicKit.
+    let from = if blend >= 0.9999 { b } else { a }
+    for d in 0..NV { v[d] = table[from + NQ + d] }
+}
+
+/// Where a reference stands in the world: it turns by `yaw` about the world origin, then moves.
+@derive(Copy)
+pub struct Place {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    yaw: f32 = 0.0
+}
+
+/// The heading of a body: that of its forward axis, as MimicKit defines it. Near a pose on the back or on the
+/// front that axis is vertical, and the direction of the head replaces it smoothly. Upright bodies get the
+/// exact MimicKit value: one observation is then always zero, and the policy relies on that.
+pub fn heading_of(q: Quat) -> f32 {
+    let x = q.rotate(v3(1.0, 0.0, 0.0))
+    let z = q.rotate(v3(0.0, 0.0, 1.0))
+    let lie = clampf((std.f32.abs(x.z) - 0.6) / 0.25, 0.0, 1.0)
+    atan2(x.y - z.y * x.z * lie, x.x - z.x * x.z * lie)
+}
+
+/// Turns a pose about the vertical axis and moves it.
+pub fn place_pose(place: Place, mut q: [f32], mut v: [f32]) {
+    let turn = yaw_quat(place.yaw)
+    let p = turn.rotate(v3(q[0], q[1], 0.0))
+    q[0] = p.x + place.x
+    q[1] = p.y + place.y
+    store_q(mut q, 3, turn.mul(load_q(q, 3)).unit())
+    store3(mut v, 0, turn.rotate(load3(v, 0)))
+    store3(mut v, 3, turn.rotate(load3(v, 3)))
+}
+
+/// The placement that puts the pose `q` (not placed) at the ground point and heading of `target`.
+pub fn place_onto(q: [f32], x: f32, y: f32, heading: f32) -> Place {
+    let yaw = heading - heading_of(load_q(q, 3))
+    let p = yaw_quat(yaw).rotate(v3(q[0], q[1], 0.0))
+    Place { x: x - p.x, y: y - p.y, yaw }
+}
+
+/// Bends the path of a looping clip into an arc of `rate` radians a second, from `from` seconds on.
+pub fn curve_pose(clips: [f32], c: u64, rate: f32, from: f32, time: f32, mut q: [f32], mut v: [f32], table: [f32]) {
+    if rate == 0.0 || clips[c * CLIP + 3] < 0.5 { return }
+    let length = clip_length(clips, c)
+    let mean = v3(clips[c * CLIP + 6] / length, clips[c * CLIP + 7] / length, 0.0)
+    let u = time - from
+    // The straight path of the clip at `from`, which stays where it is.
+    let turns = std.f32.floor(from / length)
+    let x = clampf(from / length - turns, 0.0, 1.0) * (clips[c * CLIP + 1] - 1.0)
+    let k = std.num.min(x.to_u64(), clips[c * CLIP + 1].to_u64() - 2)
+    let blend = x - k.to_f32()
+    let a = (clips[c * CLIP].to_u64() + k) * TABLE_FRAME
+    let start = load3(table, a).scale(1.0 - blend).add(load3(table, a + TABLE_FRAME).scale(blend))
+        .add(v3(clips[c * CLIP + 6] * turns, clips[c * CLIP + 7] * turns, 0.0))
+    let (s, co) = sin_cos(rate * u)
+    let along = s / rate
+    let across = (1.0 - co) / rate
+    let arc = v3(along * mean.x - across * mean.y, across * mean.x + along * mean.y, 0.0)
+    let turn = yaw_quat(rate * u)
+    let rest = turn.rotate(v3(q[0] - start.x - mean.x * u, q[1] - start.y - mean.y * u, 0.0))
+    q[0] = start.x + arc.x + rest.x
+    q[1] = start.y + arc.y + rest.y
+    store_q(mut q, 3, turn.mul(load_q(q, 3)).unit())
+    store3(mut v, 0, turn.rotate(load3(v, 0)))
+    store3(mut v, 3, turn.rotate(load3(v, 3)).add(v3(0.0, 0.0, rate)))
+}

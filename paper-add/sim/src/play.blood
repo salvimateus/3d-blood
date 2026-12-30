@@ -1,0 +1,113 @@
+/// The functions that the page calls. The game lives in a box, and JavaScript holds its handle.
+namespace add
+
+/// `out`: vertices, indices, uniform floats, input floats, weights of the network.
+@export("add_game_sizes")
+pub fn add_game_sizes(mut out: [u32]) {
+    if out.len() < 5 { return }
+    let mesh = build_scene()
+    out[0] = (mesh.verts.len() / VERTEX).to_u32()
+    out[1] = mesh.indices.len().to_u32()
+    out[2] = UNIFORMS.to_u32()
+    out[3] = INPUTS.to_u32()
+    out[4] = WEIGHTS.to_u32()
+}
+
+@export("add_game_mesh")
+pub fn add_game_mesh(mut verts: [f32], mut indices: [u32]) {
+    let mesh = build_scene()
+    if verts.len() < mesh.verts.len() || indices.len() < mesh.indices.len() { return }
+    for i in 0..mesh.verts.len() { verts[i] = mesh.verts[i] }
+    for i in 0..mesh.indices.len() { indices[i] = mesh.indices[i] }
+}
+
+/// `roles`: the clip of idle, walk, run, jump, crouch, punch and kick, or 255.
+@export("add_game_new")
+pub fn add_game_new(table: [f32], clips: [f32], weights: [f32], roles: [u32], seed: u32) -> u64 {
+    if weights.len() < WEIGHTS { return 0 }
+    std.hot.box_new(Game.new(table, clips, weights, roles, seed))
+}
+
+/// Gives the game the policy of the run.
+@export("add_game_runner")
+pub fn add_game_runner(handle: u64, weights: [f32]) {
+    if weights.len() < WEIGHTS { return }
+    let g = std.hot.box_take<Game>(handle)
+    g.runner = weights.to_vec()
+    std.hot.box_put(handle, move g)
+}
+
+/// Gives the game the policy of a skill: 0 jump, 1 crouch, 2 punch, 3 kick.
+@export("add_game_skill")
+pub fn add_game_skill(handle: u64, skill: u32, weights: [f32]) {
+    let g = std.hot.box_take<Game>(handle)
+    g.learn_skill(skill.to_u64(), weights)
+    std.hot.box_put(handle, move g)
+}
+
+/// One step with the controller. `used` gets the command that it gave, for the recording.
+@export("add_game_step")
+pub fn add_game_step(handle: u64, input: [f32], mut events: [f32], mut status: [f32], mut used: [f32]) {
+    if input.len() < INPUTS || events.len() < 6 || status.len() < 8 || used.len() < CMD { return }
+    let g = std.hot.box_take<Game>(handle)
+    g.command_of(input, mut used)
+    if used[C_BALL] > 1.5 { for k in 0..6u64 { used[C_RAY + k] = input[8 + k] } }
+    g.step(used)
+    for i in 0..6u64 { events[i] = g.events[i] }
+    g.status(mut status)
+    std.hot.box_put(handle, move g)
+}
+
+/// Loads rows of ROW floats. A take begins with `add_game_restart` and then this.
+@export("add_game_timeline")
+pub fn add_game_timeline(handle: u64, rows: [f32]) {
+    let g = std.hot.box_take<Game>(handle)
+    g.director = Director.new(rows)
+    std.hot.box_put(handle, move g)
+}
+
+/// One step of the loaded timeline.
+@export("add_game_play")
+pub fn add_game_play(handle: u64, mut events: [f32], mut status: [f32], mut used: [f32]) {
+    if events.len() < 6 || status.len() < 8 || used.len() < CMD { return }
+    let g = std.hot.box_take<Game>(handle)
+    g.play(mut used)
+    for i in 0..6u64 { events[i] = g.events[i] }
+    g.status(mut status)
+    std.hot.box_put(handle, move g)
+}
+
+/// The poses of the substeps of the last control step, 240 a second.
+@export("add_game_track")
+pub fn add_game_track(handle: u64, mut out: [f32]) {
+    if out.len() < SUBSTEPS * TRACK { return }
+    let g = std.hot.box_take<Game>(handle)
+    for i in 0..SUBSTEPS * TRACK { out[i] = g.track[i] }
+    std.hot.box_put(handle, move g)
+}
+
+@export("add_game_view")
+pub fn add_game_view(handle: u64, alpha: f32, dt: f32, look_input: [f32], mut out: [f32]) {
+    if look_input.len() < 8 || out.len() < UNIFORMS { return }
+    let g = std.hot.box_take<Game>(handle)
+    g.view(alpha, dt, look_input, mut out)
+    std.hot.box_put(handle, move g)
+}
+
+@export("add_game_restart")
+pub fn add_game_restart(handle: u64, seed: u32, variation: f32) {
+    let g = std.hot.box_take<Game>(handle)
+    g.restart(seed, variation)
+    std.hot.box_put(handle, move g)
+}
+
+/// Sizes of the film buffers: command, timeline row, track frame, substeps, BVH channels.
+@export("add_film_sizes")
+pub fn add_film_sizes(mut out: [u32]) {
+    if out.len() < 5 { return }
+    out[0] = CMD.to_u32()
+    out[1] = ROW.to_u32()
+    out[2] = TRACK.to_u32()
+    out[3] = SUBSTEPS.to_u32()
+    out[4] = BVH_CHANNELS.to_u32()
+}

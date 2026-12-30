@@ -1,0 +1,165 @@
+namespace add
+
+pub const PI: f32 = 3.14159265358979
+pub const HALF_PI: f32 = 1.57079632679490
+
+/// sin and cos by polynomial, so that the native and the WebAssembly builds give the same bits.
+@inline pub fn sin_cos(x: f32) -> (f32, f32) {
+    let k = std.f32.floor(x * 0.63661977236758 + 0.5)
+    // Two-part constant of pi/2 keeps the reduced angle accurate.
+    let r = (x - k * 1.5707963705062866) + k * 0.0000000437113883
+    let z = r * r
+    let s = r + r * z * (-0.16666654611 + z * (0.0083321608736 + z * -0.00019515295891))
+    let c = 1.0 - 0.5 * z + z * z * (0.041666645683 + z * (-0.0013887316255 + z * 0.000024433157))
+    let q = k.to_i64() % 4
+    let n = if q < 0 { q + 4 } else { q }
+    if n == 0 { (s, c) } else if n == 1 { (c, 0.0 - s) } else if n == 2 { (0.0 - s, 0.0 - c) } else { (0.0 - c, s) }
+}
+
+pub fn atan2(y: f32, x: f32) -> f32 {
+    let ax = std.f32.abs(x)
+    let ay = std.f32.abs(y)
+    let hi = std.f32.max(ax, ay)
+    if !(hi > 0.0) { return 0.0 }
+    let lo = std.f32.min(ax, ay)
+    let t = lo / hi
+    // Above tan(pi/8), rotate by pi/4 to keep the series short.
+    let big = t > 0.41421356
+    let u = if big { (t - 1.0) / (t + 1.0) } else { t }
+    let z = u * u
+    let a = u + u * z * (-0.33332949 + z * (0.19977711 + z * (-0.13877686 + z * 0.080537445)))
+    let r = if big { a + 0.78539816339745 } else { a }
+    let r2 = if ay > ax { HALF_PI - r } else { r }
+    let r3 = if x < 0.0 { PI - r2 } else { r2 }
+    if y < 0.0 { 0.0 - r3 } else { r3 }
+}
+
+/// e^x for x <= 0, by repeated squaring of a short series.
+pub fn exp_neg(x: f32) -> f32 {
+    if !(x > -30.0) { return 0.0 }
+    let y = std.f32.min(x, 0.0) * 0.015625
+    let p = 1.0 + y * (1.0 + y * (0.5 + y * (0.16666667 + y * 0.041666667)))
+    let a = p * p
+    let b = a * a
+    let c = b * b
+    let d = c * c
+    let e = d * d
+    e * e
+}
+
+@derive(Copy)
+pub struct V3 {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+}
+
+@inline pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline pub fn V3.add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+@inline pub fn V3.sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+@inline pub fn V3.scale(a: V3, s: f32) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+@inline pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn V3.length(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+@inline pub fn V3.cross(a: V3, b: V3) -> V3 {
+    V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+/// Unit quaternion (x, y, z, w).
+@derive(Copy)
+pub struct Quat {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+    w: f32 = 1.0
+}
+
+@inline pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+
+@inline pub fn Quat.rotate(q: Quat, v: V3) -> V3 {
+    let u = v3(q.x, q.y, q.z)
+    let t = u.cross(v).scale(2.0)
+    v.add(t.scale(q.w)).add(u.cross(t))
+}
+
+@inline pub fn Quat.conj(q: Quat) -> Quat { Quat { x: 0.0 - q.x, y: 0.0 - q.y, z: 0.0 - q.z, w: q.w } }
+
+@inline pub fn Quat.neg(q: Quat) -> Quat { Quat { x: 0.0 - q.x, y: 0.0 - q.y, z: 0.0 - q.z, w: 0.0 - q.w } }
+
+pub fn Quat.unit(q: Quat) -> Quat {
+    let m = std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if !(m > 0.000001) { return Quat {} }
+    let s = 1.0 / m
+    Quat { x: q.x * s, y: q.y * s, z: q.z * s, w: q.w * s }
+}
+
+/// Quaternion of a rotation vector.
+pub fn quat_exp(r: V3) -> Quat {
+    let angle = r.length()
+    if !(angle > 0.000001) { return Quat { x: r.x * 0.5, y: r.y * 0.5, z: r.z * 0.5, w: 1.0 }.unit() }
+    let (s, c) = sin_cos(angle * 0.5)
+    let k = s / angle
+    Quat { x: r.x * k, y: r.y * k, z: r.z * k, w: c }
+}
+
+/// Rotation vector of a quaternion, with an angle of at most pi.
+pub fn quat_log(q: Quat) -> V3 {
+    let p = if q.w < 0.0 { q.neg() } else { q }
+    let s = std.f32.sqrt(p.x * p.x + p.y * p.y + p.z * p.z)
+    if !(s > 0.000001) { return v3(p.x * 2.0, p.y * 2.0, p.z * 2.0) }
+    let k = 2.0 * atan2(s, p.w) / s
+    v3(p.x * k, p.y * k, p.z * k)
+}
+
+/// Angle between two rotations.
+pub fn quat_angle(a: Quat, b: Quat) -> f32 {
+    let d = b.mul(a.conj())
+    let s = std.f32.sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
+    2.0 * atan2(s, std.f32.abs(d.w))
+}
+
+pub fn slerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+    let q = if dot < 0.0 { b.neg() } else { b }
+    let step = quat_log(q.mul(a.conj()))
+    quat_exp(step.scale(t)).mul(a).unit()
+}
+
+
+pub fn yaw_quat(angle: f32) -> Quat {
+    let (s, c) = sin_cos(angle * 0.5)
+    Quat { x: 0.0, y: 0.0, z: s, w: c }
+}
+
+@inline pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 { std.f32.min(std.f32.max(x, lo), hi) }
+
+@inline pub fn load3(a: [f32], o: u64) -> V3 { V3 { x: a[o], y: a[o + 1], z: a[o + 2] } }
+@inline pub fn store3(mut a: [f32], o: u64, v: V3) {
+    a[o] = v.x
+    a[o + 1] = v.y
+    a[o + 2] = v.z
+}
+@inline pub fn load_q(a: [f32], o: u64) -> Quat { Quat { x: a[o], y: a[o + 1], z: a[o + 2], w: a[o + 3] } }
+@inline pub fn store_q(mut a: [f32], o: u64, q: Quat) {
+    a[o] = q.x
+    a[o + 1] = q.y
+    a[o + 2] = q.z
+    a[o + 3] = q.w
+}
+
+/// xorshift32 in [0, 1).
+pub fn next_random(mut rng: [u32], i: u64) -> f32 {
+    let x = rng[i]
+    if x == 0 { x = 2463534242 }
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    rng[i] = x
+    (x >> 8).to_f32() * 0.000000059604644775390625
+}

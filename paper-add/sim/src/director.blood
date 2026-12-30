@@ -1,0 +1,88 @@
+/// Plays a timeline: rows of commands, each at a time or a delay after the end of the one before it.
+namespace add
+
+/// When (0 at a time, 1 after), the time or delay in seconds, and a command.
+pub const ROW: u64 = 2 + CMD
+
+const WAIT_NOTHING: u32 = 0
+const WAIT_ARRIVAL: u32 = 1
+const WAIT_HEADING: u32 = 2
+const WAIT_SKILL: u32 = 3
+
+pub struct Director {
+    rows: Vec<f32>
+    cursor: u64
+    held: Vec<f32>
+    cmd: Vec<f32>
+    wait: u32
+    waited: u32
+    done_for: f32
+    /// Seconds for which the timeline still holds the crouch button.
+    hold_left: f32
+}
+
+pub fn Director.new(rows: [f32]) -> Director {
+    Director { rows: rows.to_vec(), cursor: 0, held: Vec.filled(CMD, 0.0), cmd: Vec.filled(CMD, 0.0),
+        wait: WAIT_NOTHING, waited: 0, done_for: 1000.0, hold_left: 0.0 }
+}
+
+pub fn Director.finished(d: Director) -> bool { d.cursor * ROW >= d.rows.len() }
+
+/// The command of this control step. `seconds` counts from the start of the take.
+pub fn Director.next(mut d: Director, g: Game, seconds: f32) {
+    // Has the action of the last row ended?
+    if d.wait != WAIT_NOTHING {
+        d.waited += 1
+        let over = if d.wait == WAIT_ARRIVAL {
+            let dx = d.held[C_A] - g.state[S_Q]
+            let dy = d.held[C_B] - g.state[S_Q + 1]
+            let distance = std.f32.sqrt(dx * dx + dy * dy)
+            // Close and past it counts too: a turn has a radius.
+            let behind = std.f32.abs(angle_between(atan2(dy, dx), heading_of(load_q(g.state, S_Q + 3)))) > 1.8
+            let arrived = distance < 0.4 || (distance < 1.0 && behind)
+            if arrived { d.held[C_KIND] = MOVE_STOP }
+            arrived
+        } else if d.wait == WAIT_HEADING {
+            std.f32.abs(angle_between(d.held[C_A], heading_of(load_q(g.state, S_Q + 3)))) < 0.2
+        } else {
+            // A skill has at least begun after some steps, and ends on a standing or walking clip.
+            d.waited > 8 && g.mode == M_ACTIVE && clip_flags(g.clips, g.clip()) & F_ANYTIME != 0
+        }
+        if over {
+            d.wait = WAIT_NOTHING
+            d.done_for = 0.0
+        }
+    }
+    for i in 0..CMD { d.cmd[i] = 0.0 }
+    while !d.finished() {
+        let at = d.cursor * ROW
+        let after = d.rows[at] > 0.5
+        let value = d.rows[at + 1]
+        let ready = if after { d.wait == WAIT_NOTHING && d.done_for >= value - 0.001 } else { seconds >= value - 0.001 }
+        if !ready { break }
+        d.cursor += 1
+        let kind = d.rows[at + 2 + C_KIND]
+        if kind >= 0.0 {
+            for k in [C_KIND, C_A, C_B, C_RUN] { d.held[k] = d.rows[at + 2 + k] }
+        }
+        for k in C_JUMP..CMD { d.cmd[k] = d.rows[at + 2 + k] }
+        // The value of a crouch is the seconds for which the button stays down.
+        if d.cmd[C_CROUCH] > 0.0 { d.hold_left = d.cmd[C_CROUCH] }
+        d.wait = if d.cmd[C_JUMP] > 0.5 || d.cmd[C_CROUCH] > 0.0 || d.cmd[C_PUNCH] > 0.5 || d.cmd[C_KICK] > 0.5 || d.cmd[C_LIMP] > 0.5 {
+            WAIT_SKILL
+        } else if kind == MOVE_POINT {
+            WAIT_ARRIVAL
+        } else if kind == MOVE_TURN {
+            WAIT_HEADING
+        } else {
+            WAIT_NOTHING
+        }
+        d.waited = 0
+        d.done_for = 0.0
+        if d.wait != WAIT_NOTHING { break }
+    }
+    if d.wait == WAIT_NOTHING { d.done_for += CONTROL_DT }
+    for k in 0..4u64 { d.cmd[k] = d.held[k] }
+    d.cmd[C_CROUCH] = if d.hold_left > 0.001 { 1.0 } else { 0.0 }
+    if d.hold_left > 0.0 { d.hold_left -= CONTROL_DT }
+}

@@ -1,0 +1,110 @@
+/// The functions that Python calls for training. Each call owns its buffers, so threads can step
+/// different environments at the same time.
+namespace add
+
+@export("add_sizes")
+pub fn add_sizes(mut out: [u32]) {
+    if out.len() < 8 { return }
+    out[0] = STATE.to_u32()
+    out[1] = OBS.to_u32()
+    out[2] = DISC.to_u32()
+    out[3] = NU.to_u32()
+    out[4] = RAW_FRAME.to_u32()
+    out[5] = TABLE_FRAME.to_u32()
+    out[6] = CLIP.to_u32()
+    out[7] = NQ.to_u32()
+}
+
+/// Joint kind (1 ball, 2 hinge), first dof and first coordinate of each of the 12 joints.
+@export("add_layout")
+pub fn add_layout(mut out: [u32]) {
+    if out.len() < JOINTS * 3 { return }
+    for i in 1..NLINK {
+        out[(i - 1) * 3] = LINK_JOINT[i].to_u32()
+        out[(i - 1) * 3 + 1] = LINK_DOF[i].to_u32()
+        out[(i - 1) * 3 + 2] = LINK_Q[i].to_u32()
+    }
+}
+
+@export("add_inspect")
+pub fn add_inspect(q: [f32], v: [f32], mut mass: [f32], mut bias: [f32]) {
+    if q.len() < NQ || v.len() < NV || mass.len() < NV * NV || bias.len() < NV { return }
+    let w = Work.new()
+    w.inspect(q, v, mut mass, mut bias)
+}
+
+@export("add_bounds")
+pub fn add_bounds(mut low: [f32], mut high: [f32]) {
+    if low.len() < NU || high.len() < NU { return }
+    for d in 0..NU {
+        low[d] = ACTION_LOW[d]
+        high[d] = ACTION_HIGH[d]
+    }
+}
+
+@export("add_motion_build")
+pub fn add_motion_build(frames: [f32], mut clips: [f32], mut table: [f32]) { motion_build(frames, mut clips, mut table) }
+
+@export("add_reset")
+pub fn add_reset(table: [f32], clips: [f32], mut state: [f32], mut rng: [u32], mask: [u32], augment: u32, mut obs: [f32], mut disc: [f32], mut demo: [f32]) {
+    let n = mask.len()
+    if state.len() < n * STATE || rng.len() < n || obs.len() < n * OBS || disc.len() < n * DISC || demo.len() < n * DISC { return }
+    let w = Work.new()
+    let r = Reference.new()
+    for i in 0..n {
+        if mask[i] == 0 { continue }
+        env_reset(mut w, mut r, table, clips, mut state[i * STATE..(i + 1) * STATE], mut rng[i..i + 1], augment,
+            mut obs[i * OBS..(i + 1) * OBS], mut disc[i * DISC..(i + 1) * DISC], mut demo[i * DISC..(i + 1) * DISC])
+    }
+}
+
+@export("add_step")
+pub fn add_step(table: [f32], clips: [f32], mut state: [f32], mut rng: [u32], actions: [f32], push: f32, augment: u32,
+    mut obs: [f32], mut disc: [f32], mut demo: [f32], mut done: [u32], mut task: [f32]) {
+    let n = done.len()
+    if state.len() < n * STATE || rng.len() < n || actions.len() < n * NU { return }
+    if obs.len() < n * OBS || disc.len() < n * DISC || demo.len() < n * DISC || task.len() < n { return }
+    let w = Work.new()
+    let r = Reference.new()
+    for i in 0..n {
+        let (flag, reward) = env_step(mut w, mut r, table, clips, mut state[i * STATE..(i + 1) * STATE], mut rng[i..i + 1],
+            actions[i * NU..(i + 1) * NU], push, augment, mut obs[i * OBS..(i + 1) * OBS], mut disc[i * DISC..(i + 1) * DISC],
+            mut demo[i * DISC..(i + 1) * DISC])
+        done[i] = flag
+        task[i] = reward
+    }
+}
+
+/// Presses the button of the skill clip `clip` for the bodies with a mask.
+@export("add_press")
+pub fn add_press(table: [f32], clips: [f32], mut state: [f32], mask: [u32], clip: u32, mut obs: [f32], mut disc: [f32], mut demo: [f32]) {
+    let n = mask.len()
+    if state.len() < n * STATE || obs.len() < n * OBS || disc.len() < n * DISC || demo.len() < n * DISC { return }
+    let w = Work.new()
+    let r = Reference.new()
+    for i in 0..n {
+        if mask[i] == 0 { continue }
+        env_press(mut w, mut r, table, clips, mut state[i * STATE..(i + 1) * STATE], clip.to_u64(),
+            mut obs[i * OBS..(i + 1) * OBS], mut disc[i * DISC..(i + 1) * DISC], mut demo[i * DISC..(i + 1) * DISC])
+    }
+}
+
+/// Body position error of each environment against its reference.
+@export("add_error")
+pub fn add_error(table: [f32], clips: [f32], state: [f32], mut out: [f32]) {
+    let w = Work.new()
+    let r = Reference.new()
+    for i in 0..out.len() {
+        out[i] = env_error(mut w, mut r, table, clips, state[i * STATE..(i + 1) * STATE])
+    }
+}
+
+/// Physics alone, for the tests: `steps` substeps with fixed motor targets. `out`: energies and momentum.
+@export("add_physics")
+pub fn add_physics(mut q: [f32], mut v: [f32], target: [f32], strength: f32, steps: u32, mut warm: [f32], mut out: [f32]) {
+    if q.len() < NQ || v.len() < NV || target.len() < NU || warm.len() < WARM || out.len() < 5 { return }
+    let w = Work.new()
+    for _ in 0..steps { w.substep(mut q, mut v, target, strength, mut warm) }
+    w.energy(q, v, mut out)
+}
+

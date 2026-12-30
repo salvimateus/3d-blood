@@ -1,0 +1,14 @@
+{
+  "seed": 1,
+  "events": [
+    { "at": 1.0, "do": "walk", "to": [3, 0] },
+    { "after": 0.5, "do": "turn", "heading": 90 },
+    { "after": 0.5, "do": "run", "to": [3, 5] },
+    { "after": 0.3, "do": "stop" },
+    { "after": 1.0, "do": "jump" },
+    { "after": 0.8, "do": "ball" },
+    { "after": 1.5, "do": "limp" },
+    { "after": 1.0, "do": "walk", "to": [0, 0] },
+    { "after": 0.3, "do": "stop" }
+  ]
+}

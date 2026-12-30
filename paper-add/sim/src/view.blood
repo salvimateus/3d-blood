@@ -1,0 +1,104 @@
+/// Camera, light and the matrix of each part, interpolated between two control steps.
+namespace add
+
+/// Camera and light matrices, eye and time, then one matrix for each part.
+pub const UNIFORMS: u64 = 16 + 16 + 4 + PARTS * 16
+
+fn store_model(mut out: [f32], at: u64, p: V3, q: Quat, size: f32) {
+    let x = q.rotate(v3(size, 0.0, 0.0))
+    let y = q.rotate(v3(0.0, size, 0.0))
+    let z = q.rotate(v3(0.0, 0.0, size))
+    let values: [f32; 16] = [x.x, x.y, x.z, 0.0, y.x, y.y, y.z, 0.0, z.x, z.y, z.z, 0.0, p.x, p.y, p.z, 1.0]
+    for k in 0..16u64 { out[at + k] = values[k] }
+}
+
+/// Column-major product.
+fn multiply(a: [f32; 16], b: [f32; 16], mut out: [f32], at: u64) {
+    for col in 0..4u64 {
+        for row in 0..4u64 {
+            let sum: f32 = 0.0
+            for k in 0..4u64 { sum += a[k * 4 + row] * b[col * 4 + k] }
+            out[at + col * 4 + row] = sum
+        }
+    }
+}
+
+fn look(eye: V3, forward: V3) -> [f32; 16] {
+    let f = forward.scale(1.0 / forward.length())
+    let world_up = v3(0.0, 0.0, 1.0)
+    let side = f.cross(world_up)
+    let r = side.scale(1.0 / std.f32.max(side.length(), 0.0001))
+    let u = r.cross(f)
+    [r.x, u.x, 0.0 - f.x, 0.0, r.y, u.y, 0.0 - f.y, 0.0, r.z, u.z, 0.0 - f.z, 0.0, 0.0 - r.dot(eye), 0.0 - u.dot(eye), f.dot(eye), 1.0]
+}
+
+/// `look_input`: camera turn, tilt, zoom factor, aspect of the canvas, free camera, and its move forward,
+/// to the side and up.
+pub fn Game.view(mut g: Game, alpha: f32, dt: f32, look_input: [f32], mut out: [f32]) {
+    g.camera_yaw += look_input[0]
+    g.camera_pitch = clampf(g.camera_pitch + look_input[1], -0.02, 1.25)
+    g.camera_distance = clampf(g.camera_distance * look_input[2], 2.2, 8.0)
+    let aspect = look_input[3]
+
+    let p0 = load3(g.previous, 0)
+    let p1 = load3(g.current, 0)
+    let root = p0.scale(1.0 - alpha).add(p1.scale(alpha))
+    // The camera follows softly, and less in height, so that a jump reads as a jump.
+    let follow = 1.0 - exp_neg(0.0 - dt * 7.0)
+    let lift = 1.0 - exp_neg(0.0 - dt * 2.5)
+    if look_input[4] > 0.5 {
+        let (s, c) = sin_cos(g.camera_yaw)
+        g.camera_target.x += c * look_input[5] + s * look_input[6]
+        g.camera_target.y += s * look_input[5] - c * look_input[6]
+        g.camera_target.z = clampf(g.camera_target.z + look_input[7], 0.1, 5.0)
+    } else {
+        g.camera_target.x += (root.x - g.camera_target.x) * follow
+        g.camera_target.y += (root.y - g.camera_target.y) * follow
+        g.camera_target.z += (clampf(root.z * 0.5 + 0.48, 0.45, 1.2) - g.camera_target.z) * lift
+    }
+
+    let (sy, cy) = sin_cos(g.camera_yaw)
+    let (sp, cp) = sin_cos(g.camera_pitch)
+    let forward = v3(cy * cp, sy * cp, 0.0 - sp)
+    // A tall screen steps back to keep the whole body.
+    let distance = g.camera_distance * std.f32.max(1.0, 0.9 / std.f32.max(aspect, 0.3))
+    let eye = g.camera_target.sub(forward.scale(distance))
+    eye.z = std.f32.max(eye.z, 0.15)
+    eye.x = clampf(eye.x, 0.3 - HALL, HALL - 0.3)
+    eye.y = clampf(eye.y, 0.3 - HALL, HALL - 0.3)
+
+    let (s, c) = sin_cos(FOV * 0.5)
+    let focal = c / s
+    let near: f32 = 0.08
+    let far: f32 = 60.0
+    let projection: [f32; 16] = [focal / std.f32.max(aspect, 1.0), 0.0, 0.0, 0.0, 0.0, focal * std.f32.min(aspect, 1.0), 0.0, 0.0,
+        0.0, 0.0, (far + near) / (near - far), -1.0, 0.0, 0.0, 2.0 * far * near / (near - far), 0.0]
+    let view = look(eye, g.camera_target.sub(eye))
+    multiply(projection, view, mut out, 0)
+
+    // The sun casts the shadows of the area around the character.
+    let sun = v3(-0.42, -0.30, -0.86)
+    let center = v3(root.x, root.y, 0.6)
+    let light_view = look(center.sub(sun.scale(8.0)), sun)
+    let size = SHADOW_HALF
+    let light_projection: [f32; 16] = [1.0 / size, 0.0, 0.0, 0.0, 0.0, 1.0 / size, 0.0, 0.0, 0.0, 0.0, -2.0 / 15.0, 0.0, 0.0, 0.0, -17.0 / 15.0, 1.0]
+    multiply(light_projection, light_view, mut out, 16)
+    out[32] = eye.x
+    out[33] = eye.y
+    out[34] = eye.z
+    out[35] = 0.0
+
+    for i in 0..SHOWN {
+        let at = i * 8
+        let a = load3(g.previous, at)
+        let b = load3(g.current, at)
+        let qa = load_q(g.previous, at + 3)
+        let qb = load_q(g.current, at + 3)
+        // A ball that was just thrown has no place to come from.
+        let fresh = g.previous[at + 7] == 0.0
+        let p = if fresh { b } else { a.scale(1.0 - alpha).add(b.scale(alpha)) }
+        let q = slerp(qa, qb, alpha)
+        store_model(mut out, 36 + i * 16, p, q, g.current[at + 7])
+    }
+    store_model(mut out, 36 + PART_WORLD.to_u64() * 16, V3 {}, Quat {}, 1.0)
+}
