@@ -1,0 +1,8 @@
+/// A chunky toy sword in a rock: Blood owns geometry, motion and camera; the browser only draws.
+Package {
+    name: "sword"
+    toolchain: "0.0.26"
+    entry: "sword.root"
+    caps: []
+    ffi: Ffi { symbols: ["sword_*"] }
+}

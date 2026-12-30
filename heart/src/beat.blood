@@ -1,0 +1,66 @@
+/// The cardiac cycle. A phase of 0 is the start of the atrial contraction.
+namespace heart
+
+@derive(Copy)
+pub struct Beat {
+    atrial: f32
+    ventricle: f32
+    vessel_near: f32
+    vessel_far: f32
+    kick: f32
+}
+
+/// Signed distance between two phases on the circle of one cycle.
+@inline fn around(phase: f32, center: f32) -> f32 {
+    let d = phase - center
+    d - std.f32.floor(d + 0.5)
+}
+
+fn bump(phase: f32, center: f32, width: f32) -> f32 {
+    let x = around(phase, center) / width
+    std.f32.exp(0.0 - x * x)
+}
+
+fn pulse(phase: f32, start: f32, peak: f32, hold: f32, end: f32) -> f32 {
+    smooth(start, peak, phase) * (1.0 - smooth(hold, end, phase))
+}
+
+fn cycle(t: f32) -> f32 { t - std.f32.floor(t) }
+
+fn vessel_wave(phase: f32) -> f32 {
+    let p = cycle(phase)
+    pulse(p, 0.2, 0.3, 0.35, 0.56) + 0.5 * DUB_STRENGTH * bump(p, 0.61, 0.05)
+}
+
+/// State of the heart at a time in seconds.
+pub fn beat_at(seconds: f32) -> Beat {
+    let p = cycle(seconds * BEATS_PER_MINUTE / 60.0)
+    // "Lub": a fast contraction, a slower release and an elastic rebound past rest.
+    let lub = pulse(p, 0.16, 0.245, 0.3, 0.45) - OVERSHOOT * bump(p, 0.455, 0.042)
+    // "Dub": the second, weaker pulse, then a calm pause.
+    let dub = DUB_STRENGTH * pulse(p, 0.49, 0.555, 0.575, 0.67) - 0.45 * OVERSHOOT * bump(p, 0.705, 0.04)
+    Beat {
+        atrial: pulse(p, 0.0, 0.09, 0.12, 0.2),
+        ventricle: lub + dub,
+        vessel_near: vessel_wave(p),
+        vessel_far: vessel_wave(p - WAVE_DELAY),
+        kick: bump(p, 0.245, 0.045) + DUB_STRENGTH * bump(p, 0.555, 0.04)
+    }
+}
+
+fn calm_wave(phase: f32) -> f32 {
+    let p = cycle(phase)
+    pulse(p, 0.19, 0.33, 0.38, 0.74) + 0.3 * bump(p, 0.6, 0.045)
+}
+
+/// The softer curve used with reduced motion, before its amplitude is scaled down.
+pub fn calm_beat_at(seconds: f32) -> Beat {
+    let p = cycle(seconds * BEATS_PER_MINUTE / 60.0)
+    Beat {
+        atrial: pulse(p, 0.0, 0.1, 0.13, 0.25),
+        ventricle: pulse(p, 0.16, 0.29, 0.36, 0.5) + 0.3 * bump(p, 0.57, 0.042),
+        vessel_near: calm_wave(p),
+        vessel_far: calm_wave(p - 0.09),
+        kick: bump(p, 0.26, 0.05) + 0.55 * bump(p, 0.57, 0.042)
+    }
+}

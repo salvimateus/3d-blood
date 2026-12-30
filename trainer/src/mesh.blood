@@ -1,0 +1,393 @@
+/// The vertex buffer, the surface nets mesher with its exact trimming, and ring surfaces.
+namespace trainer
+
+/// position 3, normal 3, color 3, material, occlusion, flex, breath, bones 4, weights 4.
+pub const STRIDE: u64 = 21
+
+@derive(Copy)
+pub struct Skin {
+    b0: u32 = 0
+    b1: u32 = 0
+    b2: u32 = 0
+    b3: u32 = 0
+    w0: f32 = 1.0
+    w1: f32 = 0.0
+    w2: f32 = 0.0
+    w3: f32 = 0.0
+}
+
+pub fn rigid(bone: u32) -> Skin { Skin { b0: bone } }
+
+@derive(Copy)
+pub struct Vertex {
+    p: V3
+    n: V3
+    color: V3
+    mat: u32
+    ao: f32 = 1.0
+    flex: f32 = 0.0
+    breath: f32 = 0.0
+    skin: Skin
+}
+
+pub struct Mesh {
+    verts: Vec<f32>
+    indices: Vec<u32>
+}
+
+pub fn Mesh.count(m: Mesh) -> u64 { m.verts.len() / STRIDE }
+
+pub fn Mesh.vertex(mut m: Mesh, v: Vertex) -> u32 {
+    let i = (m.verts.len() / STRIDE).to_u32()
+    m.verts.push(v.p.x)
+    m.verts.push(v.p.y)
+    m.verts.push(v.p.z)
+    m.verts.push(v.n.x)
+    m.verts.push(v.n.y)
+    m.verts.push(v.n.z)
+    m.verts.push(v.color.x)
+    m.verts.push(v.color.y)
+    m.verts.push(v.color.z)
+    m.verts.push(v.mat.to_f32())
+    m.verts.push(v.ao)
+    m.verts.push(v.flex)
+    m.verts.push(v.breath)
+    m.verts.push(v.skin.b0.to_f32())
+    m.verts.push(v.skin.b1.to_f32())
+    m.verts.push(v.skin.b2.to_f32())
+    m.verts.push(v.skin.b3.to_f32())
+    m.verts.push(v.skin.w0)
+    m.verts.push(v.skin.w1)
+    m.verts.push(v.skin.w2)
+    m.verts.push(v.skin.w3)
+    i
+}
+
+fn Mesh.position(m: Mesh, i: u32) -> V3 {
+    let o = i.to_u64() * STRIDE
+    v3(m.verts[o], m.verts[o + 1], m.verts[o + 2])
+}
+
+fn Mesh.normal_of(m: Mesh, i: u32) -> V3 {
+    let o = i.to_u64() * STRIDE + 3
+    v3(m.verts[o], m.verts[o + 1], m.verts[o + 2])
+}
+
+/// Adds a triangle as it is.
+pub fn Mesh.face(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.indices.push(a)
+    m.indices.push(b)
+    m.indices.push(c)
+}
+
+/// Adds a triangle with the winding that faces along its vertex normals.
+pub fn Mesh.triangle(mut m: Mesh, a: u32, b: u32, c: u32) {
+    let face = m.position(b).sub(m.position(a)).cross(m.position(c).sub(m.position(a)))
+    let normal = m.normal_of(a).add(m.normal_of(b)).add(m.normal_of(c))
+    let keep = face.dot(normal) >= 0.0
+    m.indices.push(a)
+    m.indices.push(if keep { b } else { c })
+    m.indices.push(if keep { c } else { b })
+}
+
+fn gradient(s: Shapes, part: u32, p: V3, e: f32) -> V3 {
+    let a = field(s, part, v3(p.x + e, p.y - e, p.z - e))
+    let b = field(s, part, v3(p.x - e, p.y - e, p.z + e))
+    let c = field(s, part, v3(p.x - e, p.y + e, p.z - e))
+    let d = field(s, part, v3(p.x + e, p.y + e, p.z + e))
+    v3(a - b - c + d, 0.0 - a - b + c + d, 0.0 - a + b - c + d).unit()
+}
+
+fn region_gradient(s: Shapes, part: u32, p: V3) -> V3 {
+    let e: f32 = 0.0015
+    v3(
+        trim(s, part, v3(p.x + e, p.y, p.z)) - trim(s, part, v3(p.x - e, p.y, p.z)),
+        trim(s, part, v3(p.x, p.y + e, p.z)) - trim(s, part, v3(p.x, p.y - e, p.z)),
+        trim(s, part, v3(p.x, p.y, p.z + e)) - trim(s, part, v3(p.x, p.y, p.z - e))
+    ).unit()
+}
+
+fn occlusion(s: Shapes, part: u32, p: V3, n: V3) -> f32 {
+    let steps: [f32; 4] = [0.008, 0.02, 0.042, 0.075]
+    let open: f32 = 0.0
+    for h in steps {
+        open += clamp01(field(s, part, p.add(n.scale(h))) / h)
+    }
+    clamp(0.18 + 0.86 * open * 0.25, 0.0, 1.0)
+}
+
+fn finish(mut m: Mesh, s: Shapes, part: u32, p: V3, n: V3) -> u32 {
+    let paint = paint_at(s, part, p, n)
+    let skin = skin_at(s, part, p)
+    m.vertex(Vertex {
+        p, n, color: paint.color, mat: paint.mat, ao: occlusion(s, part, p, n),
+        flex: flex_mask(p), breath: breath_mask(part, p), skin
+    })
+}
+
+/// Surface nets over the field of one part, trimmed where the region of the part is positive.
+pub fn polygonize(mut m: Mesh, s: Shapes, part: u32, low: V3, high: V3, cell: f32) {
+    let nx = ((high.x - low.x) / cell).to_u64() + 2
+    let ny = ((high.y - low.y) / cell).to_u64() + 2
+    let nz = ((high.z - low.z) / cell).to_u64() + 2
+    let values: Vec<f32> = Vec.filled<f32>(nx * ny * nz, 1.0)
+    let block: u64 = 6
+    let far = cell * 8.0 + 0.006
+    // Only the blocks near the surface are sampled point by point.
+    let bz: u64 = 0
+    while bz < nz {
+        let by: u64 = 0
+        while by < ny {
+            let bx: u64 = 0
+            while bx < nx {
+                let center = low.add(v3(bx.to_f32() + 2.5, by.to_f32() + 2.5, bz.to_f32() + 2.5).scale(cell))
+                let d = if trim(s, part, center) > far { 1.0 } else { field(s, part, center) }
+                let skip = fabs(d) > far
+                for z in bz..std.num.min(bz + block, nz) {
+                    for y in by..std.num.min(by + block, ny) {
+                        for x in bx..std.num.min(bx + block, nx) {
+                            let i = (z * ny + y) * nx + x
+                            values[i] = if skip { d } else { field(s, part, low.add(v3(x.to_f32(), y.to_f32(), z.to_f32()).scale(cell))) }
+                        }
+                    }
+                }
+                bx += block
+            }
+            by += block
+        }
+        bz += block
+    }
+
+    let cx = nx - 1
+    let cy = ny - 1
+    let cz = nz - 1
+    let none: u32 = 0xFFFF_FFFF
+    let owner: Vec<u32> = Vec.filled<u32>(cx * cy * cz, none)
+    let points: Vec<V3> = []
+    let offsets: [u64; 8] = [0, 1, nx, nx + 1, nx * ny, nx * ny + 1, nx * ny + nx, nx * ny + nx + 1]
+    for z in 0..cz {
+        for y in 0..cy {
+            for x in 0..cx {
+                let base = (z * ny + y) * nx + x
+                let mask: u32 = 0
+                for i in 0..8u32 {
+                    if values[base + offsets[i.to_u64()]] < 0.0 { mask |= 1u32 << i }
+                }
+                if mask == 0 || mask == 255 { continue }
+                let sum = v3(0.0, 0.0, 0.0)
+                let crossings: f32 = 0.0
+                for i in 0..8u32 {
+                    for bit in 0..3u32 {
+                        let j = i | (1u32 << bit)
+                        if j == i { continue }
+                        let va = values[base + offsets[i.to_u64()]]
+                        let vb = values[base + offsets[j.to_u64()]]
+                        if (va < 0.0) == (vb < 0.0) { continue }
+                        let t = va / (va - vb)
+                        let a = v3((i & 1).to_f32(), ((i >> 1) & 1).to_f32(), ((i >> 2) & 1).to_f32())
+                        let b = v3((j & 1).to_f32(), ((j >> 1) & 1).to_f32(), ((j >> 2) & 1).to_f32())
+                        sum = sum.add(a.mix(b, t))
+                        crossings += 1.0
+                    }
+                }
+                let rough = low.add(v3(x.to_f32(), y.to_f32(), z.to_f32()).add(sum.scale(1.0 / crossings)).scale(cell))
+                owner[(z * cy + y) * cx + x] = points.len().to_u32()
+                points.push(rough)
+            }
+        }
+    }
+
+    // Project each point on the surface and decide which side of the trim line it is on.
+    let cuts_at: Vec<f32> = []
+    let normals: Vec<V3> = []
+    for i in 0..points.len() {
+        let rough = points[i]
+        let n = gradient(s, part, rough, cell * 0.35)
+        let p = rough.sub(n.scale(clamp(field(s, part, rough), 0.0 - cell * 0.7, cell * 0.7)))
+        points[i] = p
+        normals.push(n)
+        cuts_at.push(trim(s, part, p))
+    }
+    let slot: Vec<u32> = Vec.filled<u32>(points.len(), none)
+
+    let strides: [u64; 3] = [1, nx, nx * ny]
+    let cell_strides: [u64; 3] = [1, cx, cx * cy]
+    for z in 1..cz {
+        for y in 1..cy {
+            for x in 1..cx {
+                let base = (z * ny + y) * nx + x
+                let here = (z * cy + y) * cx + x
+                let inside = values[base] < 0.0
+                for axis in 0..3 {
+                    if (values[base + strides[axis]] < 0.0) == inside { continue }
+                    let du = cell_strides[(axis + 1) % 3]
+                    let dv = cell_strides[(axis + 2) % 3]
+                    let a = owner[here - du - dv]
+                    let b = owner[here - dv]
+                    let c = owner[here]
+                    let d = owner[here - du]
+                    if a == none || b == none || c == none || d == none { continue }
+                    // The winding comes from the side of the grid edge that is inside.
+                    let second = if inside { b } else { d }
+                    let fourth = if inside { d } else { b }
+                    emit(mut m, s, part, points, normals, cuts_at, mut slot, [a, second, c])
+                    emit(mut m, s, part, points, normals, cuts_at, mut slot, [a, c, fourth])
+                }
+            }
+        }
+    }
+}
+
+fn keep_vertex(mut m: Mesh, s: Shapes, part: u32, points: [V3], normals: [V3], mut slot: [u32], i: u32) -> u32 {
+    let k = i.to_u64()
+    if slot[k] == 0xFFFF_FFFF { slot[k] = finish(mut m, s, part, points[k], normals[k]) }
+    slot[k]
+}
+
+/// One triangle, cut along the trim line, with a rim of cloth thickness on the cut.
+fn emit(mut m: Mesh, s: Shapes, part: u32, points: [V3], normals: [V3], side: [f32], mut slot: [u32], tri: [u32; 3]) {
+    let inside: u32 = 0
+    for i in tri { if side[i.to_u64()] < 0.0 { inside += 1 } }
+    if inside == 0 { return }
+    if inside == 3 {
+        let a = keep_vertex(mut m, s, part, points, normals, mut slot, tri[0])
+        let b = keep_vertex(mut m, s, part, points, normals, mut slot, tri[1])
+        let c = keep_vertex(mut m, s, part, points, normals, mut slot, tri[2])
+        m.face(a, b, c)
+        return
+    }
+    let poly: [u32; 4] = [0; 4]
+    let size: u64 = 0
+    let cut: [V3; 2] = [v3(0.0, 0.0, 0.0); 2]
+    let cut_n: [V3; 2] = [v3(0.0, 0.0, 0.0); 2]
+    let cut_i: [u32; 2] = [0; 2]
+    let cuts: u64 = 0
+    for k in 0..3u64 {
+        let i = tri[k]
+        let j = tri[(k + 1) % 3]
+        let fi = side[i.to_u64()]
+        let fj = side[j.to_u64()]
+        if fi < 0.0 {
+            poly[size] = keep_vertex(mut m, s, part, points, normals, mut slot, i)
+            size += 1
+        }
+        if (fi < 0.0) != (fj < 0.0) {
+            let t = fi / (fi - fj)
+            let p = points[i.to_u64()].mix(points[j.to_u64()], t)
+            let n = normals[i.to_u64()].mix(normals[j.to_u64()], t).unit()
+            let v = finish(mut m, s, part, p, n)
+            poly[size] = v
+            size += 1
+            if cuts < 2 {
+                cut[cuts] = p
+                cut_n[cuts] = n
+                cut_i[cuts] = v
+                cuts += 1
+            }
+        }
+    }
+    for k in 1..size - 1 { m.face(poly[0], poly[k], poly[k + 1]) }
+    let depth = hem_depth(part)
+    if depth <= 0.0 || cuts < 2 { return }
+    let rim: [u32; 4] = [0; 4]
+    for k in 0..2u64 {
+        let out = region_gradient(s, part, cut[k])
+        let paint = paint_at(s, part, cut[k], cut_n[k])
+        let skin = skin_at(s, part, cut[k])
+        let breath = breath_mask(part, cut[k])
+        let lip = cut[k].add(cut_n[k].scale(depth * 0.28)).add(out.scale(depth * 0.25))
+        rim[k] = m.vertex(Vertex { p: lip, n: out.add(cut_n[k]).unit(), color: paint.color, mat: paint.mat, ao: 0.95, breath, skin })
+        let under = cut[k].sub(cut_n[k].scale(depth))
+        rim[k + 2] = m.vertex(Vertex { p: under, n: out, color: paint.color, mat: paint.mat, ao: 0.6, breath, skin })
+    }
+    m.triangle(cut_i[0], cut_i[1], rim[1])
+    m.triangle(cut_i[0], rim[1], rim[0])
+    m.triangle(rim[0], rim[1], rim[3])
+    m.triangle(rim[0], rim[3], rim[2])
+}
+
+/// Joins rings of `sides` points into a surface that wraps around. `hard` gives flat faces.
+pub fn loft(mut m: Mesh, points: [V3], sides: u64, color: V3, mat: u32, skin: Skin, hard: bool) {
+    let rings = points.len() / sides
+    if rings < 2 { return }
+    if hard {
+        for r in 0..rings - 1 {
+            for k in 0..sides {
+                let a = points[r * sides + k]
+                let b = points[r * sides + (k + 1) % sides]
+                let c = points[(r + 1) * sides + (k + 1) % sides]
+                let d = points[(r + 1) * sides + k]
+                let n = c.sub(a).cross(d.sub(b)).unit()
+                let va = m.vertex(Vertex { p: a, n, color, mat, skin })
+                let vb = m.vertex(Vertex { p: b, n, color, mat, skin })
+                let vc = m.vertex(Vertex { p: c, n, color, mat, skin })
+                let vd = m.vertex(Vertex { p: d, n, color, mat, skin })
+                m.indices.push(va)
+                m.indices.push(vb)
+                m.indices.push(vc)
+                m.indices.push(va)
+                m.indices.push(vc)
+                m.indices.push(vd)
+            }
+        }
+        return
+    }
+    let first = m.count().to_u32()
+    for r in 0..rings {
+        let center = v3(0.0, 0.0, 0.0)
+        for k in 0..sides { center = center.add(points[r * sides + k]) }
+        center = center.scale(1.0 / sides.to_f32())
+        for k in 0..sides {
+            let p = points[r * sides + k]
+            let up = if r + 1 < rings { r + 1 } else { r }
+            let down = if r > 0 { r - 1 } else { r }
+            let along = points[up * sides + k].sub(points[down * sides + k])
+            let around = points[r * sides + (k + 1) % sides].sub(points[r * sides + (k + sides - 1) % sides])
+            let n = around.cross(along).unit()
+            if n.dot(p.sub(center)) < 0.0 { n = n.scale(-1.0) }
+            m.vertex(Vertex { p, n, color, mat, skin })
+        }
+    }
+    for r in 0..rings - 1 {
+        for k in 0..sides {
+            let a = first + (r * sides + k).to_u32()
+            let b = first + (r * sides + (k + 1) % sides).to_u32()
+            let c = first + ((r + 1) * sides + (k + 1) % sides).to_u32()
+            let d = first + ((r + 1) * sides + k).to_u32()
+            m.triangle(a, b, c)
+            m.triangle(a, c, d)
+        }
+    }
+}
+
+/// Copies the vertices and triangles from `first_vertex` and `first_index` on, mirrored to the right side.
+pub fn mirror_tail(mut m: Mesh, first_vertex: u64, first_index: u64) {
+    let last_vertex = m.count()
+    let last_index = m.indices.len()
+    let shift = (last_vertex - first_vertex).to_u32()
+    for i in first_vertex..last_vertex {
+        let o = i * STRIDE
+        for k in 0..STRIDE {
+            let value = m.verts[o + k]
+            if k == 0 || k == 3 {
+                m.verts.push(0.0 - value)
+            } else if k >= 13 && k < 17 && value >= B_CLAVICLE.to_f32() && value < (B_CLAVICLE + B_SIDE).to_f32() {
+                m.verts.push(value + B_SIDE.to_f32())
+            } else if (k == 13 || k == 14) && value == B_LID_LEFT.to_f32() {
+                m.verts.push(B_LID_RIGHT.to_f32())
+            } else {
+                m.verts.push(value)
+            }
+        }
+    }
+    let t = first_index
+    while t < last_index {
+        let a = m.indices[t] + shift
+        let b = m.indices[t + 1] + shift
+        let c = m.indices[t + 2] + shift
+        m.indices.push(a)
+        m.indices.push(c)
+        m.indices.push(b)
+        t += 3
+    }
+}

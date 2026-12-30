@@ -1,0 +1,193 @@
+/// The body as smooth unions of simple distance fields. Limbs are written for the left side (+x).
+namespace trainer
+
+// Bones. From B_CLAVICLE on, the right side is the left index plus B_SIDE.
+pub const B_PELVIS: u32 = 0
+pub const B_SPINE: u32 = 1
+pub const B_CHEST: u32 = 2
+pub const B_NECK: u32 = 3
+pub const B_HEAD: u32 = 4
+pub const B_LID_LEFT: u32 = 5
+pub const B_LID_RIGHT: u32 = 6
+pub const B_CLAVICLE: u32 = 7
+pub const B_UPPER_ARM: u32 = 8
+pub const B_FOREARM: u32 = 9
+pub const B_TWIST: u32 = 10
+pub const B_HAND: u32 = 11
+pub const B_THIGH: u32 = 12
+pub const B_SHIN: u32 = 13
+pub const B_FOOT: u32 = 14
+pub const B_FINGER: u32 = 15
+pub const B_SIDE: u32 = 23
+pub const BONES: u32 = 53
+
+pub const G_TRUNK: u32 = 1
+pub const G_ARM: u32 = 2
+pub const G_LEG: u32 = 4
+pub const G_HEAD: u32 = 8
+pub const G_HAND: u32 = 16
+pub const G_BODY: u32 = 7
+
+pub const SHOULDER: V3 = V3 { x: 0.188, y: 1.455, z: -0.008 }
+pub const ELBOW: V3 = V3 { x: 0.3335, y: 1.181, z: -0.008 }
+pub const WRIST: V3 = V3 { x: 0.4535, y: 0.9395, z: 0.012 }
+pub const HIP: V3 = V3 { x: 0.094, y: 0.935, z: 0.0 }
+pub const KNEE: V3 = V3 { x: 0.119, y: 0.505, z: 0.008 }
+pub const ANKLE: V3 = V3 { x: 0.142, y: 0.098, z: -0.014 }
+pub const EYE: V3 = V3 { x: 0.0290, y: 1.7000, z: 0.0655 }
+pub const EYE_RADIUS: f32 = 0.0134
+
+/// Where the head mesh takes over from the body mesh.
+pub const NECK_CUT: f32 = 1.565
+
+@derive(Copy)
+pub struct Prim {
+    a: V3
+    b: V3 = V3 {}
+    c: V3 = V3 {}
+    r: V3
+    k: f32 = 0.016
+    round: bool = false
+    cut: bool = false
+    bone: u32
+    group: u32
+}
+
+pub struct Shapes {
+    body: Vec<Prim>
+    hand: Vec<Prim>
+}
+
+/// A capsule whose radius goes from `ra` to `rb`.
+fn cone(mut list: Vec<Prim>, a: V3, b: V3, ra: f32, rb: f32, k: f32, bone: u32, group: u32) {
+    list.push(Prim { a, b, r: v3(ra, rb, 0.0), k, bone, group })
+}
+
+/// An ellipsoid whose y radius lies along `axis` and whose x radius lies near `side`.
+fn blob(mut list: Vec<Prim>, center: V3, r: V3, axis: V3, side: V3, k: f32, bone: u32, group: u32) {
+    let y = axis.unit()
+    let x = side.sub(y.scale(side.dot(y))).unit()
+    list.push(Prim { a: center, b: y, c: x, r, k, round: true, bone, group })
+}
+
+fn ball(mut list: Vec<Prim>, center: V3, r: V3, k: f32, bone: u32, group: u32) {
+    blob(mut list, center, r, v3(0.0, 1.0, 0.0), v3(1.0, 0.0, 0.0), k, bone, group)
+}
+
+fn hollow(mut list: Vec<Prim>, center: V3, r: V3, k: f32, bone: u32) {
+    list.push(Prim { a: center, b: v3(0.0, 1.0, 0.0), c: v3(1.0, 0.0, 0.0), r, k, round: true, cut: true, bone, group: G_HEAD })
+}
+
+fn groove(mut list: Vec<Prim>, a: V3, b: V3, radius: f32, k: f32, bone: u32, group: u32) {
+    list.push(Prim { a, b, r: v3(radius, radius, 0.0), k, cut: true, bone, group })
+}
+
+pub fn Prim.distance(s: Prim, p: V3) -> f32 {
+    if s.round {
+        let q = p.sub(s.a)
+        let y = q.dot(s.b)
+        let x = q.dot(s.c)
+        let z = q.dot(s.c.cross(s.b))
+        let ux = x / s.r.x
+        let uy = y / s.r.y
+        let uz = z / s.r.z
+        let k0 = sqrtf(ux * ux + uy * uy + uz * uz)
+        let vx = ux / s.r.x
+        let vy = uy / s.r.y
+        let vz = uz / s.r.z
+        let k1 = sqrtf(vx * vx + vy * vy + vz * vz)
+        if k1 < 0.000001 { return 0.0 - fmin(s.r.x, fmin(s.r.y, s.r.z)) }
+        k0 * (k0 - 1.0) / k1
+    } else {
+        let ba = s.b.sub(s.a)
+        let pa = p.sub(s.a)
+        let t = clamp01(pa.dot(ba) / fmax(ba.dot(ba), 0.000001))
+        pa.sub(ba.scale(t)).length() - mixf(s.r.x, s.r.y, t)
+    }
+}
+
+@inline pub fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = fmax(k - fabs(a - b), 0.0) / k
+    fmin(a, b) - h * h * k * 0.25
+}
+@inline pub fn smax(a: f32, b: f32, k: f32) -> f32 { 0.0 - smin(0.0 - a, 0.0 - b, k) }
+
+pub fn blend(list: [Prim], p: V3, groups: u32, start: f32) -> f32 {
+    let d = start
+    for s in list {
+        if (s.group & groups) == 0 { continue }
+        let e = s.distance(p)
+        if s.cut {
+            d = smax(d, 0.0 - e, s.k)
+        } else if e < d + s.k {
+            d = smin(d, e, s.k)
+        }
+    }
+    d
+}
+
+/// A point at `t` between two joints, moved by `off`.
+fn along(a: V3, b: V3, t: f32, off: V3) -> V3 { a.mix(b, t).add(off) }
+
+fn build_body(mut l: Vec<Prim>) {
+    let up = v3(0.0, 1.0, 0.0)
+    let side = v3(1.0, 0.0, 0.0)
+    // Trunk.
+    ball(mut l, v3(0.0, 0.955, -0.006), v3(0.142, 0.100, 0.098), 0.03, B_PELVIS, G_TRUNK)
+    ball(mut l, v3(0.0, 1.085, 0.004), v3(0.130, 0.140, 0.092), 0.04, B_SPINE, G_TRUNK)
+    ball(mut l, v3(0.0, 1.265, -0.006), v3(0.150, 0.170, 0.103), 0.04, B_CHEST, G_TRUNK)
+    ball(mut l, v3(0.0, 1.385, -0.014), v3(0.175, 0.098, 0.096), 0.035, B_CHEST, G_TRUNK)
+    blob(mut l, v3(0.072, 1.362, 0.056), v3(0.090, 0.062, 0.043), v3(0.22, 1.0, 0.0), side, 0.022, B_CHEST, G_TRUNK)
+    blob(mut l, v3(0.112, 1.275, -0.032), v3(0.052, 0.145, 0.062), v3(0.28, 1.0, 0.0), side, 0.03, B_CHEST, G_TRUNK)
+    ball(mut l, v3(0.068, 0.925, -0.060), v3(0.080, 0.098, 0.074), 0.03, B_PELVIS, G_TRUNK)
+    groove(mut l, v3(0.0, 1.44, 0.128), v3(0.0, 1.30, 0.135), 0.008, 0.02, B_CHEST, G_TRUNK)
+    groove(mut l, v3(0.0, 1.45, -0.128), v3(0.0, 1.05, -0.112), 0.008, 0.025, B_CHEST, G_TRUNK)
+    // Neck and shoulder line.
+    cone(mut l, v3(0.0, 1.45, -0.018), v3(0.0, 1.625, -0.008), 0.065, 0.056, 0.02, B_NECK, G_TRUNK)
+    cone(mut l, v3(0.046, 1.625, -0.012), v3(0.014, 1.487, 0.040), 0.015, 0.011, 0.014, B_NECK, G_TRUNK)
+    cone(mut l, v3(0.024, 1.556, -0.036), v3(0.155, 1.485, -0.028), 0.042, 0.032, 0.040, B_CLAVICLE, G_TRUNK)
+    cone(mut l, v3(0.022, 1.478, 0.050), v3(0.165, 1.495, 0.006), 0.012, 0.018, 0.018, B_CLAVICLE, G_TRUNK)
+    // Arm, in the A pose.
+    let d = ELBOW.sub(SHOULDER).unit()
+    let e = WRIST.sub(ELBOW).unit()
+    let out = v3(0.0 - d.y, d.x, 0.0)
+    let front = v3(0.0, 0.0, 1.0)
+    blob(mut l, SHOULDER.add(d.scale(0.040)).add(out.scale(0.012)), v3(0.054, 0.090, 0.064), d, out, 0.018, B_UPPER_ARM, G_ARM)
+    cone(mut l, SHOULDER, ELBOW, 0.047, 0.036, 0.016, B_UPPER_ARM, G_ARM)
+    blob(mut l, SHOULDER.add(d.scale(0.170)).add(v3(0.0, 0.0, 0.020)), v3(0.034, 0.086, 0.037), d, out, 0.014, B_UPPER_ARM, G_ARM)
+    blob(mut l, SHOULDER.add(d.scale(0.150)).add(v3(0.0, 0.0, -0.022)), v3(0.035, 0.105, 0.035), d, out, 0.014, B_UPPER_ARM, G_ARM)
+    ball(mut l, ELBOW.add(v3(0.004, -0.004, -0.014)), v3(0.026, 0.030, 0.026), 0.012, B_FOREARM, G_ARM)
+    cone(mut l, ELBOW, ELBOW.add(e.scale(0.11)), 0.036, 0.040, 0.014, B_FOREARM, G_ARM)
+    blob(mut l, ELBOW.add(e.scale(0.072)).add(out.scale(0.008)).add(front.scale(0.006)), v3(0.042, 0.090, 0.039), e, out, 0.016, B_FOREARM, G_ARM)
+    cone(mut l, ELBOW.add(e.scale(0.11)), WRIST, 0.039, 0.0245, 0.022, B_TWIST, G_ARM)
+    cone(mut l, WRIST.sub(e.scale(0.045)), WRIST.add(e.scale(0.014)), 0.0265, 0.027, 0.012, B_HAND, G_ARM)
+    // Leg.
+    let z = front
+    cone(mut l, HIP, KNEE, 0.079, 0.045, 0.03, B_THIGH, G_LEG)
+    blob(mut l, along(HIP, KNEE, 0.45, v3(0.004, 0.0, 0.020)), v3(0.064, 0.175, 0.062), up, side, 0.022, B_THIGH, G_LEG)
+    blob(mut l, along(HIP, KNEE, 0.83, v3(-0.019, 0.0, 0.020)), v3(0.031, 0.062, 0.034), up, side, 0.014, B_THIGH, G_LEG)
+    blob(mut l, along(HIP, KNEE, 0.42, v3(0.0, 0.0, -0.024)), v3(0.054, 0.160, 0.052), up, side, 0.02, B_THIGH, G_LEG)
+    blob(mut l, v3(0.064, 0.800, -0.002), v3(0.046, 0.115, 0.058), v3(-0.12, 1.0, 0.0), side, 0.025, B_THIGH, G_LEG)
+    ball(mut l, KNEE.add(z.scale(0.009)), v3(0.043, 0.052, 0.044), 0.024, B_SHIN, G_LEG)
+    cone(mut l, KNEE, ANKLE, 0.045, 0.029, 0.024, B_SHIN, G_LEG)
+    blob(mut l, along(KNEE, ANKLE, 0.27, v3(0.005, 0.0, -0.026)), v3(0.053, 0.122, 0.050), up, side, 0.024, B_SHIN, G_LEG)
+    ball(mut l, ANKLE, v3(0.033, 0.040, 0.037), 0.015, B_FOOT, G_LEG)
+}
+
+pub fn shapes() -> Shapes {
+    let s = Shapes { body: [], hand: [] }
+    build_body(mut s.body)
+    build_hand(mut s.hand)
+    s
+}
+
+@inline fn left(p: V3) -> V3 { v3(fabs(p.x), p.y, p.z) }
+
+/// The skin from the feet to the neck.
+pub fn body_field(s: Shapes, p: V3) -> f32 { blend(s.body, left(p), G_BODY, 10.0) }
+pub fn trunk_field(s: Shapes, p: V3) -> f32 { blend(s.body, left(p), G_TRUNK, 10.0) }
+pub fn lower_field(s: Shapes, p: V3) -> f32 {
+    let q = left(p)
+    blend(s.body, q, G_LEG, blend(s.body, q, G_TRUNK, 10.0))
+}
+

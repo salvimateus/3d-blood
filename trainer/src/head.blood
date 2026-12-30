@@ -1,0 +1,430 @@
+/// The head: the control cage of cage.blood, subdivided with Catmull-Clark, then painted and weighted.
+namespace trainer
+
+/// The vertical axis of the head.
+const AXIS_Z: f32 = -0.008
+const LEVELS: u32 = 3
+
+pub const EYE_HALF: f32 = 0.0164
+const MOUTH_HALF: f32 = 0.0250
+/// The lids sit this far over the eyeball.
+pub const LID_OVER: f32 = 0.0017
+
+/// A point of the cage or of a finer mesh.
+@derive(Copy)
+struct Dot {
+    p: V3
+    lip: f32
+    lid: f32
+    dark: f32
+}
+
+fn Dot.add(a: Dot, b: Dot) -> Dot { Dot { p: a.p.add(b.p), lip: a.lip + b.lip, lid: a.lid + b.lid, dark: a.dark + b.dark } }
+fn Dot.scale(a: Dot, s: f32) -> Dot { Dot { p: a.p.scale(s), lip: a.lip * s, lid: a.lid * s, dark: a.dark * s } }
+fn no_dot() -> Dot { Dot { p: v3(0.0, 0.0, 0.0), lip: 0.0, lid: 0.0, dark: 0.0 } }
+
+/// Faces of any size: `corners` holds them one after the other, `starts` where each begins.
+struct Poly {
+    dots: Vec<Dot>
+    corners: Vec<u32>
+    starts: Vec<u32>
+}
+
+fn cage() -> Poly {
+    let out = Poly { dots: [], corners: [], starts: [] }
+    let points = CAGE_POINTS.len() / 6
+    for i in 0..points {
+        let o = i * 6
+        out.dots.push(Dot { p: v3(CAGE_POINTS[o], CAGE_POINTS[o + 1], CAGE_POINTS[o + 2]), lip: CAGE_POINTS[o + 3], lid: CAGE_POINTS[o + 4], dark: CAGE_POINTS[o + 5] })
+    }
+    let at: u64 = 0
+    while at < CAGE_FACES.len() {
+        let size = CAGE_FACES[at].to_u64()
+        out.starts.push(out.corners.len().to_u32())
+        for k in 0..size { out.corners.push(CAGE_FACES[at + 1 + k]) }
+        at += size + 1
+    }
+    out.starts.push(out.corners.len().to_u32())
+    out
+}
+
+/// One step of Catmull-Clark. An open edge keeps its own curve.
+fn subdivide(mesh: Poly) -> Poly {
+    let n = mesh.dots.len()
+    let faces = mesh.starts.len() - 1
+    let face_dots: Vec<Dot> = []
+    for f in 0..faces {
+        let from = mesh.starts[f].to_u64()
+        let to = mesh.starts[f + 1].to_u64()
+        let sum = no_dot()
+        for k in from..to { sum = sum.add(mesh.dots[mesh.corners[k].to_u64()]) }
+        face_dots.push(sum.scale(1.0 / (to - from).to_f32()))
+    }
+
+    // Each edge once, found from its lower corner.
+    let none: u32 = 0xFFFF_FFFF
+    let head_edge: Vec<u32> = Vec.filled<u32>(n, none)
+    let next_edge: Vec<u32> = []
+    let ends: Vec<u32> = []
+    let uses: Vec<u32> = []
+    let sums: Vec<Dot> = []
+    let edge_of: Vec<u32> = []
+    for f in 0..faces {
+        let from = mesh.starts[f].to_u64()
+        let to = mesh.starts[f + 1].to_u64()
+        for k in from..to {
+            let a = mesh.corners[k]
+            let b = mesh.corners[if k + 1 < to { k + 1 } else { from }]
+            let low = if a < b { a } else { b }
+            let high = if a < b { b } else { a }
+            let e = head_edge[low.to_u64()]
+            while e != none && ends[e.to_u64() * 2 + 1] != high { e = next_edge[e.to_u64()] }
+            if e == none {
+                e = uses.len().to_u32()
+                ends.push(low)
+                ends.push(high)
+                uses.push(0)
+                sums.push(no_dot())
+                next_edge.push(head_edge[low.to_u64()])
+                head_edge[low.to_u64()] = e
+            }
+            let i = e.to_u64()
+            uses[i] += 1
+            sums[i] = sums[i].add(face_dots[f])
+            edge_of.push(e)
+        }
+    }
+
+    // What each old corner sees around it.
+    let face_sum: Vec<Dot> = Vec.filled<Dot>(n, no_dot())
+    let face_count: Vec<u32> = Vec.filled<u32>(n, 0)
+    for f in 0..faces {
+        for k in mesh.starts[f].to_u64()..mesh.starts[f + 1].to_u64() {
+            let i = mesh.corners[k].to_u64()
+            face_sum[i] = face_sum[i].add(face_dots[f])
+            face_count[i] += 1
+        }
+    }
+    let mid_sum: Vec<Dot> = Vec.filled<Dot>(n, no_dot())
+    let mid_count: Vec<u32> = Vec.filled<u32>(n, 0)
+    let border_sum: Vec<Dot> = Vec.filled<Dot>(n, no_dot())
+    let border_count: Vec<u32> = Vec.filled<u32>(n, 0)
+    let edge_dots: Vec<Dot> = []
+    for e in 0..uses.len() {
+        let a = ends[e * 2].to_u64()
+        let b = ends[e * 2 + 1].to_u64()
+        let both = mesh.dots[a].add(mesh.dots[b])
+        let mid = both.scale(0.5)
+        mid_sum[a] = mid_sum[a].add(mid)
+        mid_sum[b] = mid_sum[b].add(mid)
+        mid_count[a] += 1
+        mid_count[b] += 1
+        if uses[e] == 2 {
+            edge_dots.push(both.add(sums[e]).scale(0.25))
+        } else {
+            edge_dots.push(mid)
+            border_sum[a] = border_sum[a].add(mesh.dots[b])
+            border_sum[b] = border_sum[b].add(mesh.dots[a])
+            border_count[a] += 1
+            border_count[b] += 1
+        }
+    }
+
+    let out = Poly { dots: [], corners: [], starts: [] }
+    for i in 0..n {
+        let old = mesh.dots[i]
+        if border_count[i] > 0 {
+            out.dots.push(old.scale(0.75).add(border_sum[i].scale(0.25 / border_count[i].to_f32())))
+        } else if face_count[i] == 0 {
+            out.dots.push(old)
+        } else {
+            let m = face_count[i].to_f32()
+            let q = face_sum[i].scale(1.0 / m)
+            let r = mid_sum[i].scale(2.0 / mid_count[i].to_f32())
+            out.dots.push(q.add(r).add(old.scale(m - 3.0)).scale(1.0 / m))
+        }
+    }
+    for f in 0..faces { out.dots.push(face_dots[f]) }
+    for e in 0..edge_dots.len() { out.dots.push(edge_dots[e]) }
+    for f in 0..faces {
+        let from = mesh.starts[f].to_u64()
+        let to = mesh.starts[f + 1].to_u64()
+        for k in from..to {
+            let before = if k > from { k - 1 } else { to - 1 }
+            out.starts.push(out.corners.len().to_u32())
+            out.corners.push(mesh.corners[k])
+            out.corners.push((n + faces).to_u32() + edge_of[k])
+            out.corners.push((n + f).to_u32())
+            out.corners.push((n + faces).to_u32() + edge_of[before])
+        }
+    }
+    out.starts.push(out.corners.len().to_u32())
+    out
+}
+
+/// The line where the lips meet, with the corners a little up.
+pub fn mouth_line(x: f32) -> f32 {
+    let table: [(f32, f32); 5] = [(0.0, 1.6308), (0.0062, 1.6317), (0.0122, 1.6318), (0.0188, 1.6324), (0.0252, 1.6347)]
+    curve(table, fabs(x))
+}
+
+/// 1 where no beard grows: the lips, and the gap below the middle of the lower one.
+/// The mustache covers the upper border a little.
+pub fn lip_amount(x: f32, y: f32) -> f32 {
+    let a = fabs(x)
+    if a >= MOUTH_HALF + 0.002 { return 0.0 }
+    let open = sqrtf(fmax(1.0 - (a / (MOUTH_HALF + 0.002)) * (a / (MOUTH_HALF + 0.002)), 0.0))
+    let line = mouth_line(x)
+    let low = line - 0.0094 * open - 0.0006 - 0.0052 * bump(x, 0.0, 0.0050)
+    let high = line + 0.0058 * open + 0.0004
+    smooth(low - 0.0006, low + 0.0006, y) * smooth(high + 0.0006, high - 0.0006, y)
+}
+
+/// The edges of the open eye; `u` runs from the inner corner (-1) to the outer (1).
+pub fn lid_top(u: f32) -> f32 {
+    let table: [(f32, f32); 7] = [(-1.0, 1.6989), (-0.71, 1.7020), (-0.37, 1.7040), (0.0, 1.7045), (0.37, 1.7040), (0.71, 1.7025), (1.0, 1.7011)]
+    curve(table, u)
+}
+
+pub fn lid_bottom(u: f32) -> f32 {
+    let table: [(f32, f32); 7] = [(-1.0, 1.6988), (-0.71, 1.6972), (-0.37, 1.6960), (0.0, 1.6954), (0.37, 1.6957), (0.71, 1.6971), (1.0, 1.7009)]
+    curve(table, u)
+}
+
+/// Half width, front depth and back depth of the skull at each height, measured on the cage.
+fn skull_section(y: f32) -> (f32, f32, f32) {
+    let width: [(f32, f32); 11] = [(1.56, 0.0505), (1.625, 0.0570), (1.678, 0.0682), (1.70, 0.0714), (1.736, 0.0737), (1.765, 0.0728), (1.78, 0.0695), (1.795, 0.0643), (1.81, 0.0494), (1.82, 0.0297), (1.8265, 0.0020)]
+    let front: [(f32, f32); 11] = [(1.56, 0.0525), (1.625, 0.1000), (1.678, 0.1010), (1.70, 0.0963), (1.736, 0.0964), (1.765, 0.0892), (1.78, 0.0829), (1.795, 0.0719), (1.81, 0.0571), (1.82, 0.0383), (1.8265, 0.0020)]
+    let back: [(f32, f32); 11] = [(1.56, 0.0520), (1.625, 0.0556), (1.678, 0.0808), (1.70, 0.0885), (1.736, 0.0947), (1.765, 0.0910), (1.78, 0.0849), (1.795, 0.0737), (1.81, 0.0501), (1.82, 0.0254), (1.8265, 0.0020)]
+    (curve(width, y), curve(front, y), curve(back, y))
+}
+
+/// An approximate distance to the skull; the hair is combed over it.
+pub fn skull_distance(p: V3) -> f32 {
+    let section = skull_section(clamp(p.y, 1.56, 1.8265))
+    let z = p.z - AXIS_Z
+    let rz = if z > 0.0 { section.1 } else { section.2 }
+    let ux = p.x / section.0
+    let uz = z / rz
+    let flat = (sqrtf(ux * ux + uz * uz) - 1.0) * fmin(section.0, rz)
+    fmax(flat, fmax(p.y - 1.8265, 1.56 - p.y))
+}
+
+/// The lowest rows lie on the neck of the body mesh.
+fn over_neck(s: Shapes, p: V3) -> V3 {
+    let w = smooth(1.590, 1.564, p.y)
+    if w <= 0.0 { return p }
+    let axis = v3(0.0, p.y, -0.012)
+    let flat = p.sub(axis)
+    let dir = v3(flat.x, 0.0, flat.z).unit()
+    let reach: f32 = 0.020
+    for _ in 0..50 {
+        let d = trunk_field(s, axis.add(dir.scale(reach)))
+        if d > -0.0001 { break }
+        reach += fmax(0.0 - d * 0.8, 0.0002)
+    }
+    p.mix(axis.add(dir.scale(reach + 0.0004)), w)
+}
+
+fn head_vertex_skin(s: Shapes, p: V3, lid: f32) -> Skin {
+    let share = clamp01(lid)
+    if share > 0.01 {
+        let bone = if p.x > 0.0 { B_LID_LEFT } else { B_LID_RIGHT }
+        return Skin { b0: B_HEAD, b1: bone, w0: 1.0 - share, w1: share }
+    }
+    head_skin(s, p)
+}
+
+@inline fn hill(x: f32, y: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> f32 {
+    let u = (x - cx) / rx
+    let v = (y - cy) / ry
+    fexp(0.0 - u * u - v * v)
+}
+
+fn head_paint(s: Shapes, p: V3, dark: f32) -> Paint {
+    let a = fabs(p.x)
+    let front = smooth(0.030, 0.060, p.z)
+    let color = skin_color(p)
+    // Small, soft changes of tone: warmer cheeks and nose, cooler around the eyes.
+    let warm = (0.20 * hill(a, p.y, 0.042, 1.6640, 0.016, 0.014) + 0.45 * hill(a, p.y, 0.0, 1.6600, 0.011, 0.009) + 0.25 * hill(a, p.y, 0.013, 1.6590, 0.006, 0.006)) * front
+    color = color.mix(rgb(BLUSH), warm)
+    color = color.mix(v3(0.33, 0.20, 0.18), 0.20 * hill(a, p.y, 0.029, 1.6910, 0.012, 0.0050) * front)
+    // Shade of the brow under its strands.
+    let brow_y = 1.7143 + 0.0040 * smooth(0.012, 0.034, a) - 0.0040 * smooth(0.040, 0.056, a)
+    let brow = bump(p.y, brow_y, 0.0030) * smooth(0.009, 0.015, a) * smooth(0.058, 0.048, a) * front
+    color = color.mix(rgb(HAIR), brow * 0.42)
+    let lips = lip_amount(p.x, p.y) * front
+    color = color.mix(v3(0.040, 0.016, 0.013), smooth(0.15, 0.75, dark))
+    let scalp = smooth(-0.002, 0.006, p.y - hairline(azimuth(p)))
+    let fade = mixf(0.66, 0.90, smooth(1.690, 1.768, p.y))
+    let stubble = smooth(0.010, -0.012, beard_region(s, p)) * 0.58 * (1.0 - lips)
+    color = color.mix(rgb(HAIR), scalp * fade).mix(rgb(BEARD), stubble)
+    Paint { color, mat: M_SKIN }
+}
+
+/// Shade in the hollows, from how far each point lies under its neighbours.
+fn hollows(mesh: Poly, normals: [V3]) -> Vec<f32> {
+    let n = mesh.dots.len()
+    let spread: Vec<V3> = []
+    for i in 0..n { spread.push(mesh.dots[i].p) }
+    let faces = mesh.starts.len() - 1
+    for _ in 0..7 {
+        let sum: Vec<V3> = Vec.filled<V3>(n, v3(0.0, 0.0, 0.0))
+        let count: Vec<f32> = Vec.filled<f32>(n, 0.0)
+        for f in 0..faces {
+            let from = mesh.starts[f].to_u64()
+            let center = v3(0.0, 0.0, 0.0)
+            for k in 0..4u64 { center = center.add(spread[mesh.corners[from + k].to_u64()]) }
+            center = center.scale(0.25)
+            for k in 0..4u64 {
+                let i = mesh.corners[from + k].to_u64()
+                sum[i] = sum[i].add(center)
+                count[i] += 1.0
+            }
+        }
+        for i in 0..n { if count[i] > 0.0 { spread[i] = sum[i].scale(1.0 / count[i]) } }
+    }
+    let out: Vec<f32> = []
+    for i in 0..n {
+        let depth = spread[i].sub(mesh.dots[i].p).dot(normals[i])
+        out.push(1.0 - clamp(depth * 260.0, 0.0, 0.55))
+    }
+    out
+}
+
+/// The mesh of the head, with the eyes open and the edge of each lid.
+pub fn build_head_mesh(mut m: Mesh, s: Shapes) {
+    let mesh = cage()
+    for _ in 0..LEVELS { mesh = subdivide(mesh) }
+    for i in 0..mesh.dots.len() {
+        // A face is never quite the same on both sides.
+        let p = mesh.dots[i].p
+        p.y += 0.0011 * hill(p.x, p.y, 0.024, 1.6345, 0.009, 0.007) * smooth(0.04, 0.07, p.z)
+        p.y -= 0.0006 * hill(p.x, p.y, -0.038, 1.7180, 0.014, 0.008) * smooth(0.05, 0.08, p.z)
+        p.x += 0.0004 * hill(p.x, p.y, 0.0, 1.6600, 0.018, 0.018) * smooth(0.06, 0.09, p.z)
+        let moved = over_neck(s, p)
+        mesh.dots[i].p = moved
+    }
+
+    let n = mesh.dots.len()
+    let normals: Vec<V3> = Vec.filled<V3>(n, v3(0.0, 0.0, 0.0))
+    let faces = mesh.starts.len() - 1
+    for f in 0..faces {
+        let from = mesh.starts[f].to_u64()
+        let a = mesh.corners[from].to_u64()
+        let b = mesh.corners[from + 1].to_u64()
+        let c = mesh.corners[from + 2].to_u64()
+        let d = mesh.corners[from + 3].to_u64()
+        let normal = mesh.dots[c].p.sub(mesh.dots[a].p).cross(mesh.dots[d].p.sub(mesh.dots[b].p))
+        normals[a] = normals[a].add(normal)
+        normals[b] = normals[b].add(normal)
+        normals[c] = normals[c].add(normal)
+        normals[d] = normals[d].add(normal)
+    }
+    for i in 0..n { normals[i] = normals[i].unit() }
+
+    let shade = hollows(mesh, normals)
+    let first = m.count().to_u32()
+    for i in 0..n {
+        let dot = mesh.dots[i]
+        let paint = head_paint(s, dot.p, dot.dark)
+        m.vertex(Vertex {
+            p: dot.p, n: normals[i], color: paint.color, mat: paint.mat, ao: shade[i] * (1.0 - 0.6 * clamp01(dot.dark)),
+            skin: head_vertex_skin(s, dot.p, dot.lid)
+        })
+    }
+    for f in 0..faces {
+        let from = mesh.starts[f].to_u64()
+        let a = first + mesh.corners[from]
+        let b = first + mesh.corners[from + 1]
+        let c = first + mesh.corners[from + 2]
+        let d = first + mesh.corners[from + 3]
+        m.face(a, b, c)
+        m.face(a, c, d)
+    }
+}
+
+/// A point of the left ear: `z` toward the face, `y` up, `out` away from the head.
+/// The back of the ear stands further off.
+fn ear_point(z: f32, y: f32, out: f32) -> V3 {
+    v3(0.0650 + out + fmax(0.004 - z, 0.0) * 0.16, 1.6855 + y, -0.0115 + z - y * 0.16)
+}
+
+/// How far the front of the ear stands out: a bowl, the inner fold, and a rim that folds over.
+fn ear_relief(rho: f32, turn: f32) -> f32 {
+    let deg = turn * 57.29578
+    let helix = smooth(10.0, 55.0, deg) * smooth(285.0, 225.0, deg)
+    let anti = smooth(45.0, 90.0, deg) * smooth(300.0, 250.0, deg)
+    let front = if deg > 180.0 { deg - 360.0 } else { deg }
+    let tragus = bump(front, -12.0, 24.0) * bump(rho, 0.80, 0.19)
+    let lobe = bump(deg, 272.0, 40.0) * smooth(0.45, 0.95, rho)
+    ear_base(rho) + helix * (0.0040 * bump(rho, 0.90, 0.095) - 0.0016 * bump(rho, 0.71, 0.085)) + anti * 0.0030 * bump(rho, 0.54, 0.105)
+        - 0.0028 * bump(rho, 0.0, 0.40) + 0.0044 * tragus + 0.0010 * lobe
+}
+
+fn ear_base(rho: f32) -> f32 { 0.0062 + 0.0018 * rho }
+
+/// The outline of the ear around the hole of the canal.
+fn ear_outline(turn: f32) -> (f32, f32) {
+    let c = fcos(turn)
+    let s = fsin(turn)
+    let z = c * (if c > 0.0 { 0.0100 } else { 0.0158 })
+    let y = s * (if s > 0.0 { 0.0305 } else { 0.0262 })
+    (z, y)
+}
+
+/// The left ear: the front sheet from the middle to the edge, then the back sheet in again.
+pub fn build_ear(mut m: Mesh) {
+    let sides: u64 = 72
+    let front: u64 = 28
+    let back: u64 = 10
+    let rings = front + back
+    let points: Vec<V3> = []
+    for r in 0..rings {
+        for k in 0..sides {
+            let turn = k.to_f32() / sides.to_f32() * std.f32.TAU
+            let edge = ear_outline(turn)
+            let behind = r >= front
+            let rho = if behind { 1.0 - (r - front).to_f32() / (back - 1).to_f32() } else { r.to_f32() / (front - 1).to_f32() }
+            let rho = fmax(rho, 0.02)
+            let out = if behind {
+                // Behind, the shell stays under the front and sinks into the head.
+                if r == front { ear_relief(1.0, turn) - 0.0016 } else { mixf(-0.0080, ear_relief(1.0, turn) - 0.0022, rho * rho) }
+            } else {
+                ear_relief(rho, turn)
+            }
+            points.push(ear_point(-0.0020 + edge.0 * rho, edge.1 * rho, out))
+        }
+    }
+    let first = m.count().to_u32()
+    for r in 0..rings {
+        for k in 0..sides {
+            let p = points[r * sides + k]
+            let outer = points[(if r + 1 < rings { r + 1 } else { r }) * sides + k]
+            let inner = points[(if r > 0 { r - 1 } else { r }) * sides + k]
+            let around = points[r * sides + (k + 1) % sides].sub(points[r * sides + (k + sides - 1) % sides])
+            // Across the sheet times around it: out of the head in front, into it behind.
+            // Scaled up, or the tiny rings in the middle count as having no direction.
+            let n = around.scale(1000.0).cross(outer.sub(inner).scale(1000.0)).unit()
+            let outward = if r == 0 { v3(1.0, 0.0, 0.0) } else { n.scale(-1.0) }
+            let rho = if r < front { r.to_f32() / (front - 1).to_f32() } else { 1.0 }
+            let color = skin_color(p).mix(rgb(BLUSH), 0.30)
+            let ao = if r < front { 0.55 + 0.45 * smooth(0.05, 0.65, rho) - 0.20 * bump(rho, 0.72, 0.07) } else { 0.75 }
+            m.vertex(Vertex { p, n: outward, color, mat: M_SKIN, ao, skin: rigid(B_HEAD) })
+        }
+    }
+    let s = sides.to_u32()
+    for r in 0..(rings - 1).to_u32() {
+        for k in 0..s {
+            let a = first + r * s + k
+            let b = first + r * s + (k + 1) % s
+            let c = first + (r + 1) * s + (k + 1) % s
+            let d = first + (r + 1) * s + k
+            m.triangle(a, b, c)
+            m.triangle(a, c, d)
+        }
+    }
+    // The bottom of the bowl is closed with a fan.
+    let middle = m.vertex(Vertex { p: ear_point(-0.0020, 0.0, ear_relief(0.0, 0.0) - 0.0006), n: v3(1.0, 0.0, 0.0), color: rgb(BLUSH).scale(0.5), mat: M_SKIN, ao: 0.35, skin: rigid(B_HEAD) })
+    for k in 0..s { m.triangle(middle, first + k, first + (k + 1) % s) }
+}

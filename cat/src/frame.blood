@@ -1,0 +1,313 @@
+/// Camera, clock, whiskers, particles and the block of uniforms of one frame.
+namespace cat
+
+/// Number of vec4 entries in the uniform block.
+pub const UNIFORMS: u64 = 26
+pub const WHISKERS: u64 = 14
+const WHISKER_SEGMENTS: u64 = 12
+pub const WHISKER_VERTICES: u64 = 1008
+pub const EVENT_FLOATS: u64 = 8
+
+// Slots of the input buffer.
+pub const I_MX: u64 = 0
+pub const I_MY: u64 = 1
+pub const I_PRESENT: u64 = 2
+pub const I_DOWN: u64 = 3
+pub const I_CLICK: u64 = 4
+pub const I_ZOOM: u64 = 5
+pub const I_ASPECT: u64 = 6
+pub const I_DT: u64 = 7
+pub const I_REDUCED: u64 = 8
+pub const I_FREEZE: u64 = 9
+/// The forced pose as mode plus one; zero means none.
+pub const I_POSE: u64 = 10
+pub const I_SMALL: u64 = 11
+/// One when the query gave a cursor position.
+pub const I_FIXED: u64 = 12
+pub const INPUT_FLOATS: u64 = 16
+
+@derive(Copy)
+struct Camera {
+    eye: V3
+    right: V3
+    up: V3
+    forward: V3
+    tan: f32
+    aspect: f32
+}
+
+fn camera(input: [f32], zoom: f32, sway_x: f32, sway_y: f32) -> Camera {
+    let aspect = fmax(input[I_ASPECT], 0.1)
+    let tan = std.f32.tan(FIELD_OF_VIEW * 0.5)
+    // Far enough that the whole cat fits, in landscape and in a narrow portrait.
+    let portrait = smooth(1.0, 0.66, aspect)
+    let half_width = mixf(HALF_WIDTH, HALF_WIDTH_PORTRAIT, portrait)
+    let distance = fmax(HALF_HEIGHT / tan, half_width / (tan * aspect)) * zoom + 0.45
+    let yaw = sway_x * PARALLAX
+    let pitch = CAMERA_PITCH - sway_y * PARALLAX * 0.5
+    let back = v3(fsin(yaw) * fcos(pitch), fsin(pitch), fcos(yaw) * fcos(pitch))
+    let target = v3(PORTRAIT_SHIFT * portrait, LOOK_AT_Y, 0.05)
+    let forward = back.scale(-1.0)
+    let right = forward.cross(v3(0.0, 1.0, 0.0)).unit()
+    Camera { eye: target.add(back.scale(distance)), right, up: right.cross(forward), forward, tan, aspect }
+}
+
+fn Camera.ray(k: Camera, mx: f32, my: f32) -> V3 {
+    let x = (mx * 2.0 - 1.0) * k.tan * k.aspect
+    let y = (1.0 - my * 2.0) * k.tan
+    k.forward.add(k.right.scale(x)).add(k.up.scale(y)).unit()
+}
+
+/// The cursor that a forced pose uses when the query gives none.
+fn posed_cursor(mode: u32, t: f32, k: Camera) -> Cursor {
+    let spot = if mode == M_FOLLOW {
+        v3(1.6, 1.9, 0.9)
+    } else if mode == M_BAT {
+        v3(0.55 + fsin(t * 7.0) * 0.10, 0.80 + fcos(t * 5.0) * 0.08, 0.80)
+    } else if mode == M_PET {
+        v3(0.20 + fsin(t * 2.6) * 0.17, 1.52, 0.42)
+    } else if mode == M_BOOP {
+        v3(0.0, 1.045, 0.65)
+    } else {
+        v3(1.9, 0.4, 0.9)
+    }
+    Cursor {
+        origin: k.eye,
+        direction: spot.sub(k.eye).unit(),
+        present: mode != M_IDLE && mode != M_SLEEP && mode != M_YAWN,
+        down: false,
+        clicked: false,
+        reduced: false,
+        forced: mode.to_i32()
+    }
+}
+
+fn cursor_of(input: [f32], k: Camera, t: f32) -> Cursor {
+    let pose = input[I_POSE].to_u32()
+    let reduced = input[I_REDUCED] > 0.5
+    if pose > 0 && input[I_FIXED] < 0.5 && (input[I_PRESENT] < 0.5 || input[I_FREEZE] >= 0.0) {
+        let c = posed_cursor(pose - 1, t, k)
+        Cursor { reduced, ..c }
+    } else {
+        Cursor {
+            origin: k.eye,
+            direction: k.ray(input[I_MX], input[I_MY]),
+            present: input[I_PRESENT] > 0.5,
+            down: input[I_DOWN] > 0.5,
+            clicked: input[I_CLICK] > 0.5,
+            reduced,
+            forced: pose.to_i32() - 1
+        }
+    }
+}
+
+fn put(mut u: [f32], at: u64, x: f32, y: f32, z: f32, w: f32) {
+    let o = at * 4
+    u[o] = x
+    u[o + 1] = y
+    u[o + 2] = z
+    u[o + 3] = w
+}
+
+fn put_v(mut u: [f32], at: u64, v: V3, w: f32) { put(mut u, at, v.x, v.y, v.z, w) }
+
+fn put_color(mut u: [f32], at: u64, c: (f32, f32, f32), w: f32) { put(mut u, at, c.0, c.1, c.2, w) }
+
+/// Writes projection times view, column by column.
+fn put_camera(mut u: [f32], k: Camera) {
+    let near: f32 = 0.2
+    let far: f32 = 40.0
+    let sy = 1.0 / k.tan
+    let sx = sy / k.aspect
+    let a = (far + near) / (far - near)
+    let b = 0.0 - 2.0 * far * near / (far - near)
+    let tx = 0.0 - k.right.dot(k.eye)
+    let ty = 0.0 - k.up.dot(k.eye)
+    let tz = 0.0 - k.forward.dot(k.eye)
+    put(mut u, 0, k.right.x * sx, k.up.x * sy, k.forward.x * a, k.forward.x)
+    put(mut u, 1, k.right.y * sx, k.up.y * sy, k.forward.y * a, k.forward.y)
+    put(mut u, 2, k.right.z * sx, k.up.z * sy, k.forward.z * a, k.forward.z)
+    put(mut u, 3, tx * sx, ty * sy, tz * a + b, tz)
+}
+
+/// Camera-facing ribbons from the muzzle and the brows.
+fn whiskers(q: Pose, s: State, k: Camera, mut out: [f32]) {
+    let spread = s.whisker.x
+    let used: u64 = 0
+    for i in 0..WHISKERS {
+        let side: f32 = if i < WHISKERS / 2 { -1.0 } else { 1.0 }
+        let row = i % (WHISKERS / 2)
+        let brow = row >= 4
+        let f = row.to_f32()
+        let root = if brow {
+            let j = f - 4.0
+            v3(side * (0.13 + j * 0.045), 0.135 + j * 0.006, 0.415 - j * 0.02)
+        } else {
+            v3(side * (0.105 + fsin(f * 2.0) * 0.012), -0.155 - f * 0.020, 0.492 - f * 0.008)
+        }
+        let out_dir = if brow {
+            let j = f - 4.0
+            v3(side * (0.25 + j * 0.2), 0.75 - j * 0.1, 0.55)
+        } else {
+            v3(side * 1.0, 0.24 - f * 0.17 + spread * 0.05, 0.28 + spread * 0.30)
+        }
+        let length = if brow { 0.19 - (f - 4.0) * 0.025 } else { 0.44 - fabs(f - 1.2) * 0.045 }
+        let wave = fsin(s.time * 1.8 + f * 1.7 + side) * 0.010 + s.yaw.v * 0.018 + s.purr.x * fsin(s.time * 60.0 + f) * 0.004
+        let previous = v3(0.0, 0.0, 0.0)
+        let previous_side = v3(0.0, 0.0, 0.0)
+        let previous_alpha: f32 = 0.0
+        for j in 0..WHISKER_SEGMENTS + 1 {
+            let t = j.to_f32() / WHISKER_SEGMENTS.to_f32()
+            let local = root.add(out_dir.unit().scale(length * t)).add(v3(side * wave * t * 0.5, wave * t - length * 0.34 * t * t, 0.0 - length * 0.10 * t * t))
+            let p = q.head.apply(local)
+            let next = q.head.apply(local.add(out_dir.unit().scale(0.02)))
+            let across = next.sub(p).cross(k.eye.sub(p)).unit().scale(0.0024 * (1.0 - t * 0.85))
+            let alpha = (1.0 - t * t) * (if brow { 0.7 } else { 0.92 })
+            if j > 0 {
+                let a = previous.sub(previous_side)
+                let b = previous.add(previous_side)
+                let c = p.sub(across)
+                let d = p.add(across)
+                ribbon(mut out, used, a, previous_alpha, -1.0)
+                ribbon(mut out, used + 1, b, previous_alpha, 1.0)
+                ribbon(mut out, used + 2, c, alpha, -1.0)
+                ribbon(mut out, used + 3, b, previous_alpha, 1.0)
+                ribbon(mut out, used + 4, d, alpha, 1.0)
+                ribbon(mut out, used + 5, c, alpha, -1.0)
+                used += 6
+            }
+            previous = p
+            previous_side = across
+            previous_alpha = alpha
+        }
+    }
+}
+
+fn ribbon(mut out: [f32], i: u64, p: V3, alpha: f32, edge: f32) {
+    let o = i * 5
+    out[o] = p.x
+    out[o + 1] = p.y
+    out[o + 2] = p.z
+    out[o + 3] = alpha
+    out[o + 4] = edge
+}
+
+fn write_particles(s: State, mut out: [f32]) {
+    for i in 0..PARTICLES {
+        let o = i * PARTICLE_SLOTS
+        let age = s.particles[o + 3]
+        let kind = s.particles[o + 4]
+        let seed = s.particles[o + 5]
+        let fade = if kind == 0.0 { 0.0 } else { smooth(0.0, 0.35, age) * smooth(2.6, 1.5, age) }
+        let to = i * 8
+        out[to] = s.particles[o] + fsin(age * 2.6 + seed * 6.0) * 0.045
+        out[to + 1] = s.particles[o + 1]
+        out[to + 2] = s.particles[o + 2]
+        out[to + 3] = if kind == 1.0 { 0.040 + seed * 0.018 } else { 0.035 + age * 0.014 }
+        out[to + 4] = fade * (if kind == 1.0 { 0.85 } else { 0.9 })
+        out[to + 5] = kind
+        out[to + 6] = fsin(age * 2.0 + seed * 9.0) * 0.22
+        out[to + 7] = 0.0
+    }
+}
+
+/// Advances the cat and writes everything that one frame draws.
+pub fn frame(
+    mut s: State,
+    mut zoom: [f32],
+    input: [f32],
+    model: [f32],
+    mut dynamic: [f32],
+    mut strokes: [f32],
+    mut particles: [f32],
+    mut u: [f32],
+    mut events: [f32]
+) {
+    if zoom[0] == 0.0 { zoom[0] = 1.0 }
+    zoom[0] = clamp(zoom[0] * (if input[I_ZOOM] > 0.0 { input[I_ZOOM] } else { 1.0 }), ZOOM_MIN, ZOOM_MAX)
+    let frozen = input[I_FREEZE]
+    let reduced = input[I_REDUCED] > 0.5
+    let fixed = camera(input, zoom[0], 0.0, 0.0)
+    // A click waits, with its place, for the next fixed step, which some frames do not have.
+    if input[I_CLICK] > 0.5 {
+        zoom[1] = 1.0
+        zoom[2] = input[I_MX]
+        zoom[3] = input[I_MY]
+    }
+
+    if frozen >= 0.0 {
+        // A frozen scene replays the same fixed steps from the start, then holds.
+        if s.ready == 0 {
+            let steps = (fmin(frozen, 90.0) / STEP).to_u64()
+            for i in 0..steps + 1 {
+                let c = cursor_of(input, fixed, i.to_f32() * STEP)
+                s.advance(c, STEP)
+            }
+        }
+    } else {
+        s.pending += clamp(input[I_DT], 0.0, 0.1)
+        while s.pending >= STEP || s.ready == 0 {
+            let c = cursor_of(input, fixed, s.time)
+            // A click counts for one step only.
+            // A lifted finger is already gone, so the tap brings its own ray.
+            let tapped = zoom[1] > 0.5
+            let aim = if tapped { fixed.ray(zoom[2], zoom[3]) } else { c.direction }
+            s.advance(Cursor { clicked: tapped, present: c.present || tapped, direction: aim, ..c }, STEP)
+            zoom[1] = 0.0
+            s.pending = fmax(s.pending - STEP, 0.0)
+        }
+    }
+
+    let present = input[I_PRESENT] > 0.5
+    let sway_x = if present && !reduced { clamp(input[I_MX] * 2.0 - 1.0, -1.0, 1.0) } else { 0.0 }
+    let sway_y = if present && !reduced { clamp(input[I_MY] * 2.0 - 1.0, -1.0, 1.0) } else { 0.0 }
+    let k = camera(input, zoom[0], sway_x, sway_y)
+
+    let q = pose_of(s)
+    for i in 0..dynamic.len() / DYNAMIC_FLOATS {
+        if i * MODEL_FLOATS >= model.len() { break }
+        pose_vertex(q, model, mut dynamic, i)
+    }
+    whiskers(q, s, k, mut strokes)
+    write_particles(s, mut particles)
+
+    let lids = s.shown_lids
+    // Eyes move against the turn of the head, so that they stay on the cursor.
+    let look_x = clamp(s.eye_x.x - s.yaw.x * 0.75, -0.85, 0.85)
+    let look_y = clamp(s.eye_y.x + s.pitch.x * 0.9, -0.8, 0.8)
+
+    put_camera(mut u, k)
+    put_v(mut u, 4, k.eye, s.time)
+    put_v(mut u, 5, q.head.x, 0.0)
+    put_v(mut u, 6, q.head.y, 0.0)
+    put_v(mut u, 7, q.head.z, 0.0)
+    put_v(mut u, 8, q.head.t, 1.0)
+    put(mut u, 9, look_x, look_y, clamp(s.pupil.x, 0.2, 1.1), clamp01(lids))
+    put(mut u, 10, clamp(s.cross.x, 0.0, 1.2), clamp01(s.happy.x), q.jaw, q.purr)
+    put_v(mut u, 11, s.hit, clamp(s.brush.x, 0.0, 1.2))
+    put(mut u, 12, clamp(s.drag_x, -1.5, 1.5), clamp(s.drag_y, -1.5, 1.5), if input[I_SMALL] > 0.5 { STRAND_SPACING_SMALL } else { STRAND_SPACING }, s.time)
+    // Coat inertia: the hair lags behind the head.
+    let inertia = v3(0.0 - s.yaw.v * 0.10 - s.roll.v * 0.05, 0.0 - s.lift.v * 0.20 + s.pitch.v * 0.07, 0.0)
+    put_v(mut u, 13, inertia, 0.0)
+    put_color(mut u, 14, CREAM, 0.0)
+    put_color(mut u, 15, ORANGE, 0.0)
+    put_color(mut u, 16, STRIPE, 0.0)
+    put_color(mut u, 17, WHITE, 0.0)
+    put_color(mut u, 18, PINK, 0.0)
+    put_color(mut u, 19, IRIS_OUTER, 0.0)
+    put_color(mut u, 20, IRIS_INNER, 0.0)
+    put_color(mut u, 21, BACK_TOP, 0.0)
+    put_color(mut u, 22, BACK_BOTTOM, 0.0)
+    put_color(mut u, 23, CUSHION, 0.0)
+    put_v(mut u, 24, k.right, k.aspect)
+    put_v(mut u, 25, k.up, q.lift)
+
+    events[0] = clamp01(s.purr.x)
+    events[1] = s.meows.to_f32()
+    events[2] = s.mode.to_f32()
+    events[3] = s.speed
+    events[4] = s.paw_side
+    events[5] = lids
+    events[6] = s.idle
+    events[7] = s.time
+}

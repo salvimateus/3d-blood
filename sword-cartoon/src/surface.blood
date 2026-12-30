@@ -1,0 +1,143 @@
+/// Mesh builder. A vertex is position, normal, base color, material, occlusion, light line and one value of the material.
+namespace sword
+
+pub const VERTEX_FLOATS: u64 = 13
+
+pub const STEEL_ID: f32 = 0.0
+pub const GOLD_ID: f32 = 1.0
+pub const GEM_ID: f32 = 2.0
+pub const LEATHER_ID: f32 = 3.0
+pub const ROCK_ID: f32 = 4.0
+pub const GRASS_ID: f32 = 5.0
+pub const GROUND_ID: f32 = 6.0
+
+pub struct Mesh {
+    verts: Vec<f32>
+    indices: Vec<u32>
+}
+
+@derive(Copy)
+pub struct Paint {
+    color: V3
+    material: f32
+}
+
+@derive(Copy)
+pub struct Mark {
+    ao: f32 = 1.0
+    edge: f32 = 0.0
+    extra: f32 = 0.0
+}
+
+pub fn Mesh.vertex(mut m: Mesh, p: V3, n: V3, paint: Paint, mark: Mark) -> u32 {
+    let index = (m.verts.len() / VERTEX_FLOATS).to_u32()
+    m.verts.push(p.x)
+    m.verts.push(p.y)
+    m.verts.push(p.z)
+    m.verts.push(n.x)
+    m.verts.push(n.y)
+    m.verts.push(n.z)
+    m.verts.push(paint.color.x)
+    m.verts.push(paint.color.y)
+    m.verts.push(paint.color.z)
+    m.verts.push(paint.material)
+    m.verts.push(mark.ao)
+    m.verts.push(mark.edge)
+    m.verts.push(mark.extra)
+    index
+}
+
+pub fn Mesh.triangle(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.indices.push(a)
+    m.indices.push(b)
+    m.indices.push(c)
+}
+
+pub fn Mesh.quad(mut m: Mesh, a: u32, b: u32, c: u32, d: u32) {
+    m.triangle(a, b, c)
+    m.triangle(a, c, d)
+}
+
+/// A smooth grid of rows by columns, with the columns closed into a ring.
+/// The outside is the side of `cross(next column, next row)`.
+pub fn surface(mut m: Mesh, points: [V3], marks: [Mark], cols: u64, paint: Paint) {
+    let rows = points.len() / cols
+    let first = (m.verts.len() / VERTEX_FLOATS).to_u32()
+    for i in 0..rows {
+        let low = if i == 0 { 0 } else { i - 1 }
+        let high = if i + 1 == rows { i } else { i + 1 }
+        for j in 0..cols {
+            let around = points[i * cols + (j + 1) % cols].sub(points[i * cols + (j + cols - 1) % cols])
+            let along = points[high * cols + j].sub(points[low * cols + j])
+            let n = around.cross(along).unit()
+            let _ = m.vertex(points[i * cols + j], n, paint, marks[i * cols + j])
+        }
+    }
+    for i in 0..rows - 1 {
+        for j in 0..cols {
+            let a = first + (i * cols + j).to_u32()
+            let b = first + (i * cols + (j + 1) % cols).to_u32()
+            let c = first + ((i + 1) * cols + (j + 1) % cols).to_u32()
+            let d = first + ((i + 1) * cols + j).to_u32()
+            m.quad(a, b, c, d)
+        }
+    }
+}
+
+/// One ring of a turned shape: radius and height along the axis.
+@derive(Copy)
+pub struct Ring {
+    r: f32
+    h: f32
+    edge: f32 = 0.0
+    ao: f32 = 1.0
+}
+
+@inline pub fn ring(r: f32, h: f32, edge: f32, ao: f32) -> Ring { Ring { r, h, edge, ao } }
+
+/// Where a turned shape lives: `axis` is the direction of the heights and `side`, `front` span the rings.
+@derive(Copy)
+pub struct Lathe {
+    center: V3
+    axis: V3
+    side: V3
+    front: V3
+    sides: u64
+    squash: f32 = 1.0
+    tilt: f32 = 0.0
+}
+
+pub fn upright(center: V3, sides: u64) -> Lathe {
+    Lathe { center, axis: v3(0.0, 1.0, 0.0), side: v3(0.0, 0.0, 1.0), front: v3(1.0, 0.0, 0.0), sides }
+}
+
+/// Turned around an axis that points to `facing` (+1 or -1) along z.
+pub fn facing(center: V3, facing: f32, sides: u64) -> Lathe {
+    Lathe { center, axis: v3(0.0, 0.0, facing), side: v3(facing, 0.0, 0.0), front: v3(0.0, 1.0, 0.0), sides }
+}
+
+pub fn turn(mut m: Mesh, at: Lathe, profile: [Ring], paint: Paint) {
+    let points: Vec<V3> = []
+    let marks: Vec<Mark> = []
+    for p in profile {
+        for j in 0..at.sides {
+            let a = j.to_f32() / at.sides.to_f32() * std.f32.TAU
+            let height = p.h + at.tilt * fcos(a)
+            let q = at.center.add(at.axis.scale(height)).add(at.side.scale(p.r * fcos(a) * at.squash)).add(at.front.scale(p.r * fsin(a)))
+            points.push(q)
+            marks.push(Mark { ao: p.ao, edge: p.edge, extra: p.h })
+        }
+    }
+    surface(mut m, points, marks, at.sides, paint)
+}
+
+/// A rounded ball, squashed along z by `depth`.
+pub fn ball(mut m: Mesh, center: V3, radius: f32, depth: f32, paint: Paint) {
+    let rings: Vec<Ring> = []
+    for i in 0..13 {
+        let a = (i.to_f32() / 12.0 - 0.5) * std.f32.PI
+        rings.push(ring(fmax(fcos(a) * radius, 0.002), fsin(a) * radius, 0.0, 0.82 + 0.18 * smooth(-1.0, 0.2, fsin(a))))
+    }
+    let at = upright(center, 24)
+    turn(mut m, Lathe { squash: depth, ..at }, rings, paint)
+}

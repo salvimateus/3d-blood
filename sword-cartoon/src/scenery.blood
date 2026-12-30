@@ -1,0 +1,102 @@
+/// The rock, the pebbles, the grass and the patch of ground, in world space.
+namespace sword
+
+@derive(Copy)
+struct Plane {
+    n: V3
+    d: f32
+}
+
+fn plane(x: f32, y: f32, z: f32, d: f32) -> Plane { Plane { n: v3(x, y, z).unit(), d } }
+
+/// A boulder cut by planes, with the corners rounded by a soft minimum.
+fn boulder(mut m: Mesh, center: V3, size: V3, spin: f32, rows: u64, cols: u64) {
+    let paint = Paint { color: ROCK, material: ROCK_ID }
+    let planes: [Plane; 14] = [plane(0.05, 1.0, 0.02, 0.78), plane(0.75, 0.62, 0.3, 0.86), plane(-0.7, 0.7, 0.15, 0.84), plane(-0.2, 0.55, -0.85, 0.83), plane(0.25, 0.5, 0.85, 0.85), plane(1.0, 0.05, -0.25, 0.92), plane(-1.0, 0.1, -0.2, 0.95), plane(0.55, 0.1, 0.85, 0.9), plane(-0.6, 0.15, 0.8, 0.88), plane(0.5, 0.15, -0.85, 0.9), plane(-0.65, 0.0, -0.75, 0.93), plane(0.0, -1.0, 0.0, 0.5), plane(0.9, -0.2, 0.5, 1.0), plane(-0.9, -0.2, 0.45, 1.0)]
+    let points: Vec<V3> = []
+    let marks: Vec<Mark> = []
+    let soft: f32 = 0.028
+    for i in 0..rows {
+        let lat = (i.to_f32() / (rows - 1).to_f32() - 0.5) * std.f32.PI
+        for j in 0..cols {
+            let lon = j.to_f32() / cols.to_f32() * std.f32.TAU
+            let flat = fmax(fcos(lat), 0.003)
+            let d = v3(fsin(lon) * flat, fsin(lat), fcos(lon) * flat)
+            let nearest: f32 = 1.25
+            for p in planes {
+                let along = d.dot(p.n)
+                if along > 0.05 { nearest = fmin(nearest, p.d / along) }
+            }
+            let sum: f32 = 0.0
+            let sharp: f32 = 0.0
+            for p in planes {
+                let along = d.dot(p.n)
+                if along > 0.05 {
+                    let over = p.d / along - nearest
+                    sum += fexp(-over / soft)
+                    sharp += fexp(-over / 0.075)
+                }
+            }
+            let r = nearest - soft * std.f32.ln(fmax(sum, 1.0))
+            let turned = v3(d.x * fcos(spin) + d.z * fsin(spin), d.y, d.z * fcos(spin) - d.x * fsin(spin))
+            points.push(center.add(v3(turned.x * r * size.x, turned.y * r * size.y, turned.z * r * size.z)))
+            let ao = 0.42 + 0.58 * smooth(-0.35, 0.45, d.y)
+            marks.push(Mark { ao, edge: smooth(0.1, 0.9, sharp - 1.0) })
+        }
+    }
+    surface(mut m, points, marks, cols, paint)
+}
+
+/// A fan of fat leaves that bend outward.
+fn tuft(mut m: Mesh, root: V3, size: f32, seed: u32, leaves: u64) {
+    let paint = Paint { color: GRASS, material: GRASS_ID }
+    let rows: u64 = 7
+    let cols: u64 = 6
+    for k in 0..leaves {
+        let h = hash2(seed, k.to_u32())
+        let g = hash2(seed + 77, k.to_u32())
+        let a = (k.to_f32() + h * 0.7) / leaves.to_f32() * std.f32.TAU
+        let out = v3(fcos(a), 0.0, fsin(a))
+        let across = v3(-out.z, 0.0, out.x)
+        let height = size * (0.34 + 0.3 * g)
+        let lean = size * (0.1 + 0.2 * h)
+        let points: Vec<V3> = []
+        let marks: Vec<Mark> = []
+        for i in 0..rows {
+            let t = i.to_f32() / (rows - 1).to_f32()
+            let spine = root.add(out.scale(0.04 * size + lean * t * t * 1.4)).add(v3(0.0, height * (t - 0.2 * t * t), 0.0))
+            let width = size * 0.085 * (1.0 - t * t * t) * (0.75 + 0.5 * fsin(t * 2.4)) + 0.004
+            for j in 0..cols {
+                let b = j.to_f32() / cols.to_f32() * std.f32.TAU
+                points.push(spine.add(across.scale(fcos(b) * width)).add(out.scale(-fsin(b) * width * 0.42)))
+                marks.push(Mark { ao: 0.4 + 0.6 * smooth(0.0, 0.6, t), edge: smooth(0.75, 1.0, fabs(fcos(b))) * 0.6, extra: t })
+            }
+        }
+        surface(mut m, points, marks, cols, paint)
+    }
+}
+
+fn ground(mut m: Mesh) {
+    let paint = Paint { color: GRASS, material: GROUND_ID }
+    let up = v3(0.0, 1.0, 0.0)
+    let half: f32 = 2.4
+    let a = m.vertex(v3(-half, 0.0, -half), up, paint, Mark {})
+    let b = m.vertex(v3(half, 0.0, -half), up, paint, Mark {})
+    let c = m.vertex(v3(half, 0.0, half), up, paint, Mark {})
+    let d = m.vertex(v3(-half, 0.0, half), up, paint, Mark {})
+    m.quad(a, b, c, d)
+}
+
+pub fn build_scenery(mut m: Mesh) {
+    boulder(mut m, v3(0.02, 0.30, 0.0), v3(1.0, 0.63, 0.82), 0.15, 96, 160)
+    boulder(mut m, v3(0.92, 0.10, 0.38), v3(0.30, 0.27, 0.28), 1.3, 36, 60)
+    boulder(mut m, v3(-0.98, 0.07, -0.22), v3(0.22, 0.2, 0.22), 2.6, 30, 48)
+    boulder(mut m, v3(-0.55, 0.04, 0.82), v3(0.13, 0.11, 0.12), 0.7, 24, 36)
+    tuft(mut m, v3(-0.82, 0.0, 0.46), 1.45, 3, 11)
+    tuft(mut m, v3(-1.08, 0.0, 0.18), 0.9, 5, 8)
+    tuft(mut m, v3(0.66, 0.0, 0.68), 0.92, 11, 9)
+    tuft(mut m, v3(1.0, 0.0, -0.24), 1.25, 19, 10)
+    tuft(mut m, v3(-0.42, 0.0, -0.84), 1.3, 23, 10)
+    tuft(mut m, v3(0.16, 0.0, 0.92), 0.55, 31, 7)
+    ground(mut m)
+}

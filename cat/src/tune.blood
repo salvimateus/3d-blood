@@ -1,0 +1,82 @@
+/// Visual and behavior parameters.
+namespace cat
+
+// Quality. The small values apply on narrow or touch screens.
+pub const SHELLS: u32 = 56
+pub const SHELLS_SMALL: u32 = 26
+pub const HAIRS: u64 = 52_000
+pub const HAIRS_SMALL: u64 = 20_000
+pub const STRAND_SPACING: f32 = 0.0125
+pub const STRAND_SPACING_SMALL: f32 = 0.017
+
+// Grid cell of each polygonized part.
+pub const CELL_BODY: f32 = 0.028
+pub const CELL_HEAD: f32 = 0.019
+pub const CELL_PAW: f32 = 0.012
+pub const CELL_NOSE: f32 = 0.006
+pub const CELL_SMALL_SCALE: f32 = 1.3
+
+// Fur length by region, in scene units (the kitten is about two units tall).
+pub const FUR_MUZZLE: f32 = 0.019
+pub const FUR_FACE: f32 = 0.040
+pub const FUR_CROWN: f32 = 0.056
+pub const FUR_CHEEK: f32 = 0.108
+/// Under the cheeks and chin, over the joint with the chest.
+pub const FUR_RUFF: f32 = 0.118
+pub const FUR_EAR: f32 = 0.030
+pub const FUR_EAR_TUFT: f32 = 0.048
+pub const FUR_BODY: f32 = 0.092
+pub const FUR_CHEST: f32 = 0.155
+pub const FUR_LEG: f32 = 0.055
+pub const FUR_PAW: f32 = 0.034
+pub const FUR_TAIL: f32 = 0.140
+
+// Coat and eye colors, linear RGB.
+pub const CREAM: (f32, f32, f32) = (0.84, 0.55, 0.30)
+pub const ORANGE: (f32, f32, f32) = (0.66, 0.27, 0.065)
+pub const STRIPE: (f32, f32, f32) = (0.36, 0.105, 0.022)
+pub const WHITE: (f32, f32, f32) = (0.93, 0.87, 0.80)
+pub const PINK: (f32, f32, f32) = (0.83, 0.27, 0.29)
+pub const IRIS_OUTER: (f32, f32, f32) = (0.20, 0.33, 0.06)
+pub const IRIS_INNER: (f32, f32, f32) = (0.90, 0.56, 0.06)
+pub const BACK_TOP: (f32, f32, f32) = (0.72, 0.50, 0.56)
+pub const BACK_BOTTOM: (f32, f32, f32) = (0.93, 0.74, 0.60)
+pub const CUSHION: (f32, f32, f32) = (0.36, 0.40, 0.66)
+
+// Camera.
+pub const FIELD_OF_VIEW: f32 = 0.50
+pub const LOOK_AT_Y: f32 = 0.87
+pub const HALF_HEIGHT: f32 = 1.33
+pub const HALF_WIDTH: f32 = 1.12
+/// Narrow screens frame the cat and let the cushion leave the sides.
+pub const HALF_WIDTH_PORTRAIT: f32 = 0.87
+pub const PORTRAIT_SHIFT: f32 = 0.11
+pub const CAMERA_PITCH: f32 = 0.10
+pub const PARALLAX: f32 = 0.07
+pub const ZOOM_MIN: f32 = 0.62
+pub const ZOOM_MAX: f32 = 1.25
+
+// Behavior.
+pub const REDUCED_MOTION: f32 = 0.35
+// Cursor speeds are in scene units per second, so they follow the size of the cat on screen.
+// The kitten is about two units tall: 3.0 is a brisk stroke.
+pub const SLOW_SPEED: f32 = 3.0
+pub const FAST_SPEED: f32 = 3.2
+pub const PET_DELAY: f32 = 0.20
+pub const PET_HOLD: f32 = 1.8
+pub const BOOP_SECONDS: f32 = 1.25
+/// The cursor has to rest on the nose; a stroke that passes over it is not a boop.
+pub const BOOP_SPEED: f32 = 0.45
+pub const PAW_REACH: f32 = 0.60
+pub const BAT_ENERGY: f32 = 0.55
+pub const BAT_HOLD: f32 = 0.9
+pub const SWIPE_SECONDS: f32 = 0.62
+pub const IDLE_LOOK: f32 = 4.0
+pub const IDLE_YAWN: f32 = 11.0
+pub const YAWN_SECONDS: f32 = 2.4
+pub const IDLE_SLEEP: f32 = 16.0
+pub const HOP_SECONDS: f32 = 0.55
+pub const HOP_HEIGHT: f32 = 0.16
+pub const SLOW_BLINK_SECONDS: f32 = 1.5
+/// Lid travel per second in a plain blink or when the eyes shut.
+pub const LID_SPEED: f32 = 17.0

@@ -1,0 +1,117 @@
+namespace cat
+
+/// A cursor that looks straight back into the scene at (x, y).
+fn pointer(x: f32, y: f32) -> Cursor {
+    Cursor { origin: v3(x, y, 6.0), direction: v3(0.0, 0.0, -1.0), present: true, down: false, clicked: false, reduced: false, forced: -1 }
+}
+
+fn nobody() -> Cursor { Cursor { present: false, ..pointer(0.0, 0.0) } }
+
+fn hold(mut s: State, c: Cursor, seconds: f32) {
+    for _ in 0..(seconds / STEP).to_u64() { s.advance(c, STEP) }
+}
+
+/// Moves the cursor in circles for a while.
+fn circle(mut s: State, x: f32, y: f32, radius: f32, turns_per_second: f32, seconds: f32) {
+    for i in 0..(seconds / STEP).to_u64() {
+        let a = i.to_f32() * STEP * turns_per_second * std.f32.TAU
+        s.advance(pointer(x + radius * fcos(a), y + radius * fsin(a)), STEP)
+    }
+}
+
+test "a slow stroke on the head makes the kitten purr, and it stops after the hand leaves" {
+    let s = State {}
+    circle(mut s, 0.20, 1.46, 0.12, 0.5, 2.0)
+    assert s.mode == M_PET && s.purr.x > 0.5 && s.lids.x > 0.9
+    hold(mut s, pointer(2.0, 2.0), 3.0)
+    assert s.mode != M_PET && s.purr.x < 0.2
+}
+
+test "fast movement beside the cat makes the paw of that side reach for the cursor" {
+    let s = State {}
+    circle(mut s, 0.85, 1.0, 0.25, 2.5, 2.0)
+    assert s.mode == M_BAT && s.paw_side > 0.0
+    assert s.paw_ry.x > 0.4 && s.paw_ly.x < 0.2
+}
+
+test "the paw never goes behind the front of the body and stays on its own side" {
+    for side in [-1.0f32, 1.0] {
+        for x in [-2.0f32, 0.0, 2.0] {
+            let p = paw_target(pointer(x, 0.0), side)
+            assert p.x * side >= 0.0 && p.z > 0.4
+            // Never a stretched leg, and never over the face.
+            assert p.sub(SHOULDER.side(side)).length() < PAW_REACH + 0.01
+            assert p.y < 0.70
+        }
+    }
+}
+
+test "a touch on the nose is a boop that ends by itself" {
+    let s = State {}
+    hold(mut s, pointer(1.5, 1.0), 0.5)
+    hold(mut s, pointer(0.0, 1.045), 0.5)
+    assert s.mode == M_BOOP
+    hold(mut s, pointer(0.0, 1.045), 2.0)
+    assert s.mode != M_BOOP
+}
+
+test "with nobody around it yawns, sleeps, and wakes when the cursor comes back" {
+    let s = State {}
+    hold(mut s, nobody(), IDLE_YAWN + 1.0)
+    assert s.mode == M_YAWN
+    hold(mut s, nobody(), IDLE_SLEEP)
+    assert s.mode == M_SLEEP && s.lids.x > 0.9
+    circle(mut s, 0.9, 1.4, 0.2, 0.6, 1.5)
+    assert s.mode != M_SLEEP && s.lids.x < 0.6
+}
+
+test "a click hops, and with reduced motion it only blinks slowly" {
+    let s = State {}
+    hold(mut s, pointer(0.0, 0.5), 0.5)
+    s.advance(Cursor { clicked: true, ..pointer(0.0, 0.5) }, STEP)
+    assert s.mode == M_HOP
+    let calm = State {}
+    hold(mut calm, Cursor { reduced: true, ..pointer(0.0, 0.5) }, 0.5)
+    calm.advance(Cursor { clicked: true, reduced: true, ..pointer(0.0, 0.5) }, STEP)
+    assert calm.mode != M_HOP && calm.slow_blink > 0.0
+}
+
+/// Strokes left and right at a steady speed.
+fn stroke(mut s: State, x: f32, y: f32, half: f32, speed: f32, seconds: f32) {
+    let px = x - half
+    let way: f32 = 1.0
+    for _ in 0..(seconds / STEP).to_u64() {
+        px += way * speed * STEP
+        if px > x + half { way = -1.0 }
+        if px < x - half { way = 1.0 }
+        s.advance(pointer(px, y), STEP)
+    }
+}
+
+test "a brisk stroke right after play pets at once and never bats" {
+    for y in [1.45f32, 1.05, 0.55] {
+        for speed in [0.5f32, 1.0, 2.0, 2.3] {
+            let s = State {}
+            circle(mut s, 0.85, 1.0, 0.25, 2.5, 2.0)
+            assert s.mode == M_BAT
+            stroke(mut s, 0.0, y, 0.38, speed, 0.6)
+            assert s.mode == M_PET
+        }
+    }
+}
+
+test "outside a slow blink the eyes stay half shut for less than 60 ms" {
+    let s = State {}
+    let half: u64 = 0
+    let longest: u64 = 0
+    let shut = false
+    for i in 0..1500u64 {
+        // Plain blinks first, then the start of petting.
+        if i < 1200 { s.advance(pointer(1.8, 1.6), STEP) } else { s.advance(pointer(0.2 + 0.1 * fsin(i.to_f32() * 0.05), 1.46), STEP) }
+        half = if s.shown_lids > 0.25 && s.shown_lids < 0.75 { half + 1 } else { 0 }
+        longest = std.num.max(longest, half)
+        if s.shown_lids > 0.95 { shut = true }
+    }
+    assert shut && s.mode == M_PET && s.shown_lids > 0.95
+    assert longest * 1000 / 60 < 60
+}

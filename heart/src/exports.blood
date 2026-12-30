@@ -1,0 +1,60 @@
+/// The functions that JavaScript calls. JavaScript owns every buffer and lends it on each call.
+namespace heart
+
+/// Sizes that JavaScript needs to allocate its buffers.
+@export("heart_sizes")
+pub fn heart_sizes(small: u32, mut out: [u32]) {
+    if out.len() < 10 { return }
+    let narrow = small != 0
+    out[0] = VERTEX_FLOATS.to_u32()
+    out[1] = if narrow { 130_000 } else { 240_000 }
+    out[2] = if narrow { 780_000 } else { 1_440_000 }
+    out[3] = if narrow { RED_CELLS_SMALL.to_u32() } else { RED_CELLS.to_u32() }
+    out[4] = if narrow { DROPLETS_SMALL.to_u32() } else { DROPLETS.to_u32() }
+    out[5] = PARTICLE_FLOATS.to_u32()
+    out[6] = (FIELD_SIDE * FIELD_SIDE * FIELD_SIDE).to_u32()
+    out[7] = UNIFORMS.to_u32()
+    out[8] = ((CELL_RINGS * 2 + 1) * CELL_SIDES).to_u32()
+    out[9] = (CELL_RINGS * 2 * CELL_SIDES * 6).to_u32()
+}
+
+@export("heart_mesh")
+pub fn heart_mesh(small: u32, mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let cell = if small != 0 { CELL_COARSE } else { CELL_FINE }
+    build_mesh(cell, mut verts, mut indices, mut counts)
+}
+
+@export("heart_red_cell")
+pub fn heart_red_cell(mut verts: [f32], mut indices: [u32]) { build_red_cell(mut verts, mut indices) }
+
+@export("heart_field")
+pub fn heart_field(mut field: [f32]) { build_field(mut field) }
+
+@export("heart_frame")
+pub fn heart_frame(mut state: [f32], input: [f32], field: [f32], mut particles: [f32], mut instances: [f32], mut uniforms: [f32], cells: u32) {
+    advance(mut state, input, field, mut particles, mut instances, mut uniforms, cells.to_u64())
+}
+
+/// Anchor: the compiler only keeps in the .wasm what the root can reach.
+@export("heart_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let sizes: [u32; 10] = [0; 10]
+        let counts: [u32; 3] = [0; 3]
+        let verts: [f32; 20] = [0.0; 20]
+        let indices: [u32; 6] = [0; 6]
+        let small: [f32; 16] = [0.0; 16]
+        let input: [f32; 9] = [0.0; 9]
+        let field: [f32; 1] = [0.0]
+        let particles: [f32; 12] = [0.0; 12]
+        let instances: [f32; 8] = [0.0; 8]
+        let uniforms: [f32; 120] = [0.0; 120]
+        heart_sizes(0, mut sizes)
+        heart_mesh(0, mut verts, mut indices, mut counts)
+        heart_red_cell(mut verts, mut indices)
+        heart_field(mut field)
+        heart_frame(mut small, input, field, mut particles, mut instances, mut uniforms, 0)
+        return sizes[0] + counts[0]
+    }
+    0
+}

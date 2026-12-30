@@ -1,0 +1,46 @@
+namespace sword
+
+@derive(Copy)
+pub struct V3 {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+}
+
+@inline pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline pub fn V3.add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+@inline pub fn V3.sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+@inline pub fn V3.scale(a: V3, s: f32) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+@inline pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn V3.length(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+@inline pub fn V3.cross(a: V3, b: V3) -> V3 {
+    V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+@inline pub fn V3.unit(a: V3) -> V3 {
+    let m = a.length()
+    if m < 0.0000001 { v3(0.0, 1.0, 0.0) } else { a.scale(1.0 / m) }
+}
+
+@inline pub fn fmin(a: f32, b: f32) -> f32 { std.f32.min(a, b) }
+@inline pub fn fmax(a: f32, b: f32) -> f32 { std.f32.max(a, b) }
+@inline pub fn fabs(a: f32) -> f32 { std.f32.abs(a) }
+@inline pub fn fsin(a: f32) -> f32 { std.f32.sin(a) }
+@inline pub fn fcos(a: f32) -> f32 { std.f32.cos(a) }
+@inline pub fn fexp(a: f32) -> f32 { std.f32.exp(a) }
+@inline pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 { fmin(fmax(x, lo), hi) }
+@inline pub fn mixf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+@inline pub fn smooth(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Deterministic hash of two integers to [0, 1).
+@overflow(wrap)
+pub fn hash2(a: u32, b: u32) -> f32 {
+    let h: u32 = a * 374_761_393 + b * 668_265_263 + 2_147_483_647
+    h = (h ^ (h >> 13)) * 1_274_126_177
+    h = (h ^ (h >> 16)) * 2_246_822_519
+    h = h ^ (h >> 13)
+    (h >> 8).to_f32() / 16_777_216.0
+}

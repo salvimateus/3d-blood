@@ -1,0 +1,203 @@
+/// Camera, orbit, light sweep and the block of uniforms that the shaders read each frame.
+namespace sword
+
+/// Number of vec4 entries in the uniform block.
+pub const UNIFORMS: u64 = 20
+
+/// Heights of the lowest and highest things that the frame has to hold.
+const LOW: f32 = -0.55
+const HIGH: f32 = 9.75
+
+// Slots of the state buffer.
+const S_TIME: u64 = 0
+const S_YAW: u64 = 1
+const S_PITCH: u64 = 2
+const S_ZOOM_GOAL: u64 = 3
+const S_ZOOM: u64 = 4
+const S_YAW_SPEED: u64 = 5
+const S_PITCH_SPEED: u64 = 6
+const S_IDLE: u64 = 7
+const S_ORBIT: u64 = 8
+const S_HEIGHT_GOAL: u64 = 9
+const S_HEIGHT: u64 = 10
+const S_READY: u64 = 11
+
+// Slots of the input buffer.
+const I_DRAG_X: u64 = 0
+const I_DRAG_Y: u64 = 1
+const I_ZOOM: u64 = 2
+const I_DRAGGING: u64 = 3
+const I_ASPECT: u64 = 4
+const I_FREEZE: u64 = 5
+const I_REDUCED: u64 = 6
+const I_YAW: u64 = 7
+const I_DT: u64 = 8
+/// Height of the zoom anchor on the screen, in [-1, 1].
+const I_ANCHOR: u64 = 9
+// Starting zoom and height, for screenshots. Zero keeps the default.
+const I_START_ZOOM: u64 = 10
+const I_START_HEIGHT: u64 = 11
+
+/// Turns the automatic orbit, faster while the blade is seen edge-on.
+fn turn(orbit: f32, offset: f32, dt: f32) -> f32 {
+    let facing = std.f32.abs(std.f32.cos(START_YAW + offset + orbit))
+    let haste = std.f32.lerp(EDGE_HASTE, 1.0, smooth(0.15, 0.7, facing))
+    orbit + ORBIT_SPEED * haste * dt
+}
+
+fn start(mut state: [f32], input: [f32]) {
+    let frozen = input[I_FREEZE]
+    let zoom = input[I_START_ZOOM]
+    let height = input[I_START_HEIGHT]
+    let middle = (LOW + HIGH) * 0.5
+    state[S_TIME] = std.f32.max(frozen, 0.0)
+    state[S_YAW] = 0.0
+    state[S_PITCH] = 0.0
+    state[S_ZOOM_GOAL] = if zoom > 0.0 { std.f32.clamp(zoom, ZOOM_MIN, ZOOM_MAX) } else { 1.0 }
+    state[S_ZOOM] = state[S_ZOOM_GOAL]
+    state[S_YAW_SPEED] = 0.0
+    state[S_PITCH_SPEED] = 0.0
+    state[S_IDLE] = IDLE_SECONDS
+    // A frozen time replays the orbit in fixed steps.
+    let orbit: f32 = 0.0
+    if input[I_REDUCED] < 0.5 {
+        let steps = (std.f32.min(state[S_TIME], 300.0) * 60.0).to_u64()
+        for _ in 0..steps {
+            orbit = turn(orbit, input[I_YAW], 1.0 / 60.0)
+        }
+    }
+    state[S_ORBIT] = orbit
+    state[S_HEIGHT_GOAL] = if height > 0.0 { height } else { middle }
+    state[S_HEIGHT] = state[S_HEIGHT_GOAL]
+    state[S_READY] = 1.0
+}
+
+fn steer(mut state: [f32], input: [f32], dt: f32, reach: f32) {
+    let dx = input[I_DRAG_X]
+    let dy = input[I_DRAG_Y]
+    // Close up, a vertical drag slides along the sword instead of tilting the camera.
+    let close = state[S_ZOOM] < 0.65
+    if input[I_DRAGGING] > 0.5 {
+        state[S_IDLE] = 0.0
+        state[S_YAW] -= dx * 3.4
+        if close { state[S_HEIGHT_GOAL] += dy * 2.0 * reach } else { state[S_PITCH] += dy * 2.0 }
+        if dt > 0.0 {
+            state[S_YAW_SPEED] = std.f32.clamp(0.0 - dx * 3.4 / dt, -5.0, 5.0)
+            state[S_PITCH_SPEED] = if close { 0.0 } else { std.f32.clamp(dy * 2.0 / dt, -3.0, 3.0) }
+        }
+    } else {
+        state[S_YAW] += state[S_YAW_SPEED] * dt
+        state[S_PITCH] += state[S_PITCH_SPEED] * dt
+        // Arrow keys arrive as drags with no pointer down.
+        state[S_YAW] -= dx * 3.4
+        if close { state[S_HEIGHT_GOAL] += dy * 2.0 * reach } else { state[S_PITCH] += dy * 2.0 }
+        if dx != 0.0 || dy != 0.0 { state[S_IDLE] = 0.0 }
+        let damp = std.f32.exp(0.0 - dt * 3.5)
+        state[S_YAW_SPEED] *= damp
+        state[S_PITCH_SPEED] *= damp
+        state[S_IDLE] += dt
+    }
+    state[S_PITCH] = std.f32.clamp(state[S_PITCH], -0.1, 0.8)
+    let factor = input[I_ZOOM]
+    if factor != 1.0 {
+        state[S_IDLE] = 0.0
+        let before = state[S_ZOOM_GOAL]
+        let after = std.f32.clamp(before * factor, ZOOM_MIN, ZOOM_MAX)
+        // Keeps the point under the pointer in place.
+        state[S_HEIGHT_GOAL] += input[I_ANCHOR] * reach * (before - after)
+        state[S_ZOOM_GOAL] = after
+    }
+    // The further out, the closer the view stays to the middle of the sword.
+    let middle = (LOW + HIGH) * 0.5
+    let span = (HIGH - LOW) * 0.5 * clamp01((1.0 - state[S_ZOOM_GOAL]) * 1.15)
+    state[S_HEIGHT_GOAL] = std.f32.clamp(state[S_HEIGHT_GOAL], middle - span, middle + span)
+    let ease = 1.0 - std.f32.exp(0.0 - dt * 10.0)
+    state[S_ZOOM] += (state[S_ZOOM_GOAL] - state[S_ZOOM]) * ease
+    state[S_HEIGHT] += (state[S_HEIGHT_GOAL] - state[S_HEIGHT]) * ease
+}
+
+fn put(mut u: [f32], at: u64, x: f32, y: f32, z: f32, w: f32) {
+    let o = at * 4
+    u[o] = x
+    u[o + 1] = y
+    u[o + 2] = z
+    u[o + 3] = w
+}
+
+fn put_v(mut u: [f32], at: u64, v: V3, w: f32) { put(mut u, at, v.x, v.y, v.z, w) }
+
+fn put_color(mut u: [f32], at: u64, c: (f32, f32, f32), w: f32) { put(mut u, at, c.0, c.1, c.2, w) }
+
+/// Writes projection times view, column by column, for a camera with the given basis.
+fn put_camera(mut u: [f32], at: u64, eye: V3, right: V3, up: V3, forward: V3, sx: f32, sy: f32, a: f32, b: f32, w_scale: f32, w_bias: f32) {
+    // clip.x = sx * (right . (p - eye)); clip.y = sy * (up . (p - eye));
+    // clip.z = a * depth + b; clip.w = w_scale * depth + w_bias, where depth = forward . (p - eye).
+    let tx = 0.0 - right.dot(eye)
+    let ty = 0.0 - up.dot(eye)
+    let tz = 0.0 - forward.dot(eye)
+    put(mut u, at, right.x * sx, up.x * sy, forward.x * a, forward.x * w_scale)
+    put(mut u, at + 1, right.y * sx, up.y * sy, forward.y * a, forward.y * w_scale)
+    put(mut u, at + 2, right.z * sx, up.z * sy, forward.z * a, forward.z * w_scale)
+    put(mut u, at + 3, tx * sx, ty * sy, tz * a + b, tz * w_scale + w_bias)
+}
+
+/// Advances the orbit by the elapsed time and writes the uniforms of one frame.
+pub fn advance(mut state: [f32], input: [f32], mut u: [f32]) {
+    if state[S_READY] < 0.5 { start(mut state, input) }
+    let dt = std.f32.clamp(input[I_DT], 0.0, 0.1)
+    let reduced = input[I_REDUCED] > 0.5
+    let frozen = input[I_FREEZE] >= 0.0
+    let aspect = std.f32.max(input[I_ASPECT], 0.1)
+    let tan_y = std.f32.tan(FIELD_OF_VIEW * 0.5)
+    // Far enough that the whole sword fits, both in landscape and in a narrow portrait.
+    let half_height = (HIGH - LOW) * 0.5
+    let fit = std.f32.max(half_height / tan_y, 1.75 / (tan_y * aspect)) + 0.6
+
+    if !frozen { state[S_TIME] += dt }
+    steer(mut state, input, dt, fit * tan_y)
+    if !frozen && !reduced {
+        state[S_ORBIT] = turn(state[S_ORBIT], input[I_YAW] + state[S_YAW], smooth(IDLE_SECONDS * 0.5, IDLE_SECONDS, state[S_IDLE]) * dt)
+    }
+
+    let time = state[S_TIME]
+    let yaw = input[I_YAW] + START_YAW + state[S_ORBIT] + state[S_YAW]
+    let pitch = START_PITCH + state[S_PITCH]
+    let distance = fit * state[S_ZOOM]
+    let height = state[S_HEIGHT]
+    // The orbit turns around the leaning axis of the sword.
+    let target = v3(std.f32.sin(TILT) * height, std.f32.cos(TILT) * height, 0.0)
+
+    let back = v3(std.f32.sin(yaw) * std.f32.cos(pitch), std.f32.sin(pitch), std.f32.cos(yaw) * std.f32.cos(pitch))
+    let forward = back.scale(-1.0)
+    let right = forward.cross(v3(0.0, 1.0, 0.0)).unit()
+    let up = right.cross(forward)
+    let eye = target.add(back.scale(distance))
+
+    let near = std.f32.max(distance * 0.08, 0.1)
+    let far: f32 = 90.0
+    let sy = 1.0 / tan_y
+    put_camera(mut u, 0, eye, right, up, forward, sy / aspect, sy, (far + near) / (far - near), 0.0 - 2.0 * far * near / (far - near), 1.0, 0.0)
+
+    let sweep = if reduced { 0.0 } else { SWEEP_ANGLE * std.f32.sin(time * SWEEP_RATE) }
+
+    // The key lamp follows the camera only in part, so its highlight still travels.
+    let lamp = yaw * 0.75 - 0.6 + sweep * 0.5
+    let light = v3(std.f32.sin(lamp) * 0.6, 0.8, std.f32.cos(lamp) * 0.6).unit()
+    let light_forward = light.scale(-1.0)
+    let light_right = light_forward.cross(v3(0.0, 1.0, 0.0)).unit()
+    let light_up = light_right.cross(light_forward)
+    let center = v3(0.0, 4.4, 0.0)
+    put_camera(mut u, 4, center.add(light.scale(12.0)), light_right, light_up, light_forward, 1.0 / 6.2, 1.0 / 6.2, 2.0 / 24.0, -24.0 / 24.0, 0.0, 1.0)
+
+    put_v(mut u, 8, eye, time)
+    put(mut u, 9, std.f32.cos(TILT), std.f32.sin(TILT), sweep, EXPOSURE)
+    put_v(mut u, 10, light, yaw)
+    put_v(mut u, 11, right.scale(tan_y * aspect), 0.0)
+    put_v(mut u, 12, up.scale(tan_y), 0.0)
+    put_v(mut u, 13, forward, 0.0)
+    put_color(mut u, 14, STEEL, FLOOR_Y)
+    put_color(mut u, 15, PATINA, BLADE_LENGTH)
+    put_color(mut u, 16, RUST, 0.0)
+    put_color(mut u, 17, LEATHER, 0.0)
+    put_color(mut u, 18, STONE, 0.0)
+}

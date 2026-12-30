@@ -1,0 +1,103 @@
+namespace trainer
+
+@derive(Copy)
+pub struct V3 {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+}
+
+@inline pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline pub fn V3.add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+@inline pub fn V3.sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+@inline pub fn V3.scale(a: V3, s: f32) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+@inline pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn V3.length(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+@inline pub fn V3.cross(a: V3, b: V3) -> V3 {
+    V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+@inline pub fn V3.unit(a: V3) -> V3 {
+    let m = a.length()
+    if m < 0.000001 { v3(0.0, 1.0, 0.0) } else { a.scale(1.0 / m) }
+}
+@inline pub fn V3.mix(a: V3, b: V3, t: f32) -> V3 { a.add(b.sub(a).scale(t)) }
+@inline pub fn V3.mirror(a: V3) -> V3 { V3 { x: 0.0 - a.x, y: a.y, z: a.z } }
+@inline pub fn rgb(c: (f32, f32, f32)) -> V3 { v3(c.0, c.1, c.2) }
+
+@inline pub fn fmin(a: f32, b: f32) -> f32 { std.f32.min(a, b) }
+@inline pub fn fmax(a: f32, b: f32) -> f32 { std.f32.max(a, b) }
+@inline pub fn fabs(a: f32) -> f32 { std.f32.abs(a) }
+@inline pub fn fsin(a: f32) -> f32 { std.f32.sin(a) }
+@inline pub fn fcos(a: f32) -> f32 { std.f32.cos(a) }
+@inline pub fn fexp(a: f32) -> f32 { std.f32.exp(a) }
+@inline pub fn sqrtf(a: f32) -> f32 { std.f32.sqrt(a) }
+@inline pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 { fmin(fmax(x, lo), hi) }
+@inline pub fn clamp01(x: f32) -> f32 { clamp(x, 0.0, 1.0) }
+@inline pub fn mixf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// 0 at `edge0`, 1 at `edge1`; the edges can be in any order.
+@inline pub fn smooth(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = clamp01((x - edge0) / (edge1 - edge0))
+    t * t * (3.0 - 2.0 * t)
+}
+
+@inline pub fn bump(x: f32, center: f32, width: f32) -> f32 {
+    let d = (x - center) / width
+    fexp(0.0 - d * d)
+}
+
+@overflow(wrap)
+pub fn hash2(a: u32, b: u32) -> f32 {
+    let h: u32 = a * 374_761_393 + b * 668_265_263 + 2_147_483_647
+    h = (h ^ (h >> 13)) * 1_274_126_177
+    h = (h ^ (h >> 16)) * 2_246_822_519
+    h = h ^ (h >> 13)
+    (h >> 8).to_f32() / 16_777_216.0
+}
+
+/// A unit quaternion.
+@derive(Copy)
+pub struct Quat {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+    w: f32 = 1.0
+}
+
+pub fn axis_angle(axis: V3, angle: f32) -> Quat {
+    let a = axis.unit().scale(fsin(angle * 0.5))
+    Quat { x: a.x, y: a.y, z: a.z, w: fcos(angle * 0.5) }
+}
+
+@inline pub fn qx(angle: f32) -> Quat { axis_angle(v3(1.0, 0.0, 0.0), angle) }
+@inline pub fn qy(angle: f32) -> Quat { axis_angle(v3(0.0, 1.0, 0.0), angle) }
+@inline pub fn qz(angle: f32) -> Quat { axis_angle(v3(0.0, 0.0, 1.0), angle) }
+
+/// `a` after `b`.
+pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+
+pub fn Quat.turn(q: Quat, p: V3) -> V3 {
+    let u = v3(q.x, q.y, q.z)
+    let t = u.cross(p).scale(2.0)
+    p.add(t.scale(q.w)).add(u.cross(t))
+}
+
+/// The same rotation seen in the mirror of the x axis.
+@inline pub fn Quat.mirror(q: Quat) -> Quat { Quat { x: q.x, y: 0.0 - q.y, z: 0.0 - q.z, w: q.w } }
+
+pub fn Quat.blend(a: Quat, b: Quat, t: f32) -> Quat {
+    let s: f32 = if a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0.0 { -1.0 } else { 1.0 }
+    let x = mixf(a.x, b.x * s, t)
+    let y = mixf(a.y, b.y * s, t)
+    let z = mixf(a.z, b.z * s, t)
+    let w = mixf(a.w, b.w * s, t)
+    let n = 1.0 / sqrtf(x * x + y * y + z * z + w * w)
+    Quat { x: x * n, y: y * n, z: z * n, w: w * n }
+}

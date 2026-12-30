@@ -1,0 +1,366 @@
+/// Hair made of strands: the groom, and the guide strands that move with the head.
+namespace trainer
+
+/// root 3, kind 1, then 3 + 1, 3 + 1, then width, color, clump, spare.
+pub const STRAND_FLOATS: u64 = 16
+/// Points of one guide strand.
+pub const GUIDE_POINTS: u64 = 12
+
+/// The hairline of the haircut as a height for each angle from the front.
+pub fn hairline(a: f32) -> f32 {
+    let table: [(f32, f32); 11] = [(0.0, 1.7590), (0.40, 1.7588), (0.66, 1.7690), (0.95, 1.7500), (1.14, 1.7060), (1.30, 1.6860), (1.42, 1.7230), (1.80, 1.7230), (2.10, 1.6930), (2.50, 1.6520), (3.15, 1.6420)]
+    // No root line is ruler straight.
+    curve(table, a) + 0.0017 * fsin(a * 23.0 + 0.6) + 0.0011 * fsin(a * 61.0 + 1.0)
+}
+
+/// How long the hair is at a point of the scalp: a fade on the sides, longer on top.
+fn hair_length(p: V3) -> f32 {
+    let t = p.y - hairline(azimuth(p))
+    let side = mixf(0.0030, 0.0200, smooth(1.690, 1.772, p.y))
+    let top = smooth(1.752, 1.785, p.y)
+    let front = smooth(0.0, 0.075, p.z)
+    mixf(side, 0.040 + 0.014 * front, top) * mixf(0.18, 1.0, smooth(0.0, 0.016, t))
+}
+
+fn skull_normal(p: V3) -> V3 {
+    let e: f32 = 0.002
+    v3(
+        skull_distance(v3(p.x + e, p.y, p.z)) - skull_distance(v3(p.x - e, p.y, p.z)),
+        skull_distance(v3(p.x, p.y + e, p.z)) - skull_distance(v3(p.x, p.y - e, p.z)),
+        skull_distance(v3(p.x, p.y, p.z + e)) - skull_distance(v3(p.x, p.y, p.z - e))
+    ).unit()
+}
+
+/// The front point of the head at (x, y).
+fn face_front(m: Mesh, first: u64, last: u64, x: f32, y: f32) -> V3 {
+    let best = v3(x, y, 0.0)
+    let near: f32 = 1.0
+    for t in first..last {
+        let p = m.position(m.indices[t])
+        if p.z < 0.04 { continue }
+        let d = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y)
+        if d < near {
+            near = d
+            best = p
+        }
+    }
+    v3(x, y, best.z)
+}
+
+/// The combed shape of the strand that grows at `root`.
+fn style(s: Shapes, root: V3, seed: f32, mut out: [V3]) {
+    let length = hair_length(root)
+    let top = smooth(1.752, 1.785, root.y)
+    let front = smooth(0.005, 0.075, root.z)
+    // Combed back, and swept from a side part toward the left of the man.
+    let part: f32 = -0.033
+    let across: f32 = if root.x > part { 0.55 } else { -0.55 }
+    // The front rises and sweeps to the side before it goes back.
+    let over = v3(across * (0.45 + 1.60 * front), 0.10 + 0.80 * front, -1.0 + 0.55 * front)
+    let down = v3(0.0, -1.0, -0.55)
+    let flow = down.mix(over, top).unit()
+    // Volume to both sides of the middle keeps the outline round.
+    let shoulder = bump(fabs(root.x), 0.046, 0.024) * smooth(-0.015, 0.045, root.z)
+    let lift = mixf(0.0016, 0.0052 + 0.0068 * front + 0.0058 * shoulder, top) * (0.82 + 0.36 * seed)
+    let p = root
+    out[0] = root
+    let step = length / (out.len() - 1).to_f32()
+    for k in 1..out.len() {
+        let t = k.to_f32() / (out.len() - 1).to_f32()
+        let n = skull_normal(p)
+        let along = flow.sub(n.scale(flow.dot(n))).unit()
+        p = p.add(along.scale(step))
+        // The tips come back down toward the head.
+        let height = lift * fsin(clamp01(t * 0.92 + 0.04) * std.f32.PI * 0.90) + 0.0006 + (seed - 0.5) * 0.0010 * t
+        let d = skull_distance(p)
+        p = p.add(skull_normal(p).scale(height - d))
+        out[k] = p
+    }
+}
+
+/// Points spread by area over the triangles of the head where `keep` says so.
+struct Surface {
+    points: Vec<V3>
+    normals: Vec<V3>
+    total: f32
+    areas: Vec<f32>
+}
+
+fn surface(s: Shapes, m: Mesh, first: u64, last: u64, kind: u32) -> Surface {
+    let out = Surface { points: [], normals: [], total: 0.0, areas: [] }
+    let t = first
+    while t < last {
+        let a = m.position(m.indices[t])
+        let b = m.position(m.indices[t + 1])
+        let c = m.position(m.indices[t + 2])
+        let mid = a.add(b).add(c).scale(1.0 / 3.0)
+        let wanted = if kind == 0 { hairline(azimuth(mid)) - mid.y < 0.0 } else { mid.y < 1.72 && mid.z > -0.02 && beard_region(s, mid) < 0.0 }
+        if wanted {
+            let area = b.sub(a).cross(c.sub(a)).length()
+            out.total += area
+            out.areas.push(out.total)
+            for i in 0..3u64 {
+                out.points.push(m.position(m.indices[t + i]))
+                out.normals.push(m.normal_of(m.indices[t + i]))
+            }
+        }
+        t += 3
+    }
+    out
+}
+
+@derive(Copy)
+struct Root {
+    p: V3
+    n: V3
+}
+
+/// The root number `i` of `count`, evenly spread with a little noise.
+fn Surface.root(f: Surface, i: u64, count: u64, salt: u32, mut cursor: [u64]) -> Root {
+    let at = (i.to_f32() + hash2(i.to_u32(), salt)) / count.to_f32() * f.total
+    while cursor[0] + 1 < f.areas.len() && f.areas[cursor[0]] < at { cursor[0] += 1 }
+    let r = sqrtf(hash2(i.to_u32(), salt + 1))
+    let q = hash2(i.to_u32(), salt + 2)
+    let u = r * (1.0 - q)
+    let v = r * q
+    let t = cursor[0] * 3
+    let p = f.points[t].scale(1.0 - u - v).add(f.points[t + 1].scale(u)).add(f.points[t + 2].scale(v))
+    let n = f.normals[t].scale(1.0 - u - v).add(f.normals[t + 1].scale(u)).add(f.normals[t + 2].scale(v)).unit()
+    Root { p, n }
+}
+
+fn put_strand(mut out: [f32], i: u64, root: V3, kind: f32, a: V3, aw: f32, b: V3, bw: f32, width: f32, color: f32, clump: f32) {
+    let o = i * STRAND_FLOATS
+    let values: [f32; 16] = [root.x, root.y, root.z, kind, a.x, a.y, a.z, aw, b.x, b.y, b.z, bw, width, color, clump, 0.0]
+    for k in 0..16u64 { out[o + k] = values[k] }
+}
+
+/// The guides, then the head strands that follow them. Returns the number of strands.
+fn head_hair(s: Shapes, scalp: Surface, guide_count: u64, strand_count: u64, mut guides: [f32], mut strands: [f32]) -> u64 {
+    let cursor: [u64; 1] = [0]
+    let roots: Vec<V3> = []
+    let lengths: Vec<f32> = []
+    let path: [V3; 12] = [v3(0.0, 0.0, 0.0); 12]
+    for g in 0..guide_count {
+        let root = scalp.root(g, guide_count, 11, mut cursor)
+        style(s, root.p, hash2(g.to_u32(), 14), mut path)
+        let length = hair_length(root.p)
+        roots.push(root.p)
+        lengths.push(length)
+        for k in 0..GUIDE_POINTS {
+            let o = (g * GUIDE_POINTS + k) * 4
+            guides[o] = path[k].x
+            guides[o + 1] = path[k].y
+            guides[o + 2] = path[k].z
+            guides[o + 3] = length
+        }
+    }
+    cursor[0] = 0
+    for i in 0..strand_count {
+        let root = scalp.root(i, strand_count, 23, mut cursor)
+        let length = hair_length(root.p)
+        let near: [u64; 3] = [0; 3]
+        let far: [f32; 3] = [1000.0; 3]
+        for g in 0..guide_count {
+            let d = roots[g].sub(root.p)
+            // A short strand must not follow a long one.
+            let gap = (lengths[g] - length) * 0.6
+            let score = d.dot(d) + gap * gap
+            if score < far[2] {
+                let slot: u64 = if score < far[0] { 0 } else if score < far[1] { 1 } else { 2 }
+                let k: u64 = 2
+                while k > slot {
+                    far[k] = far[k - 1]
+                    near[k] = near[k - 1]
+                    k -= 1
+                }
+                far[slot] = score
+                near[slot] = g
+            }
+        }
+        let weights: [f32; 3] = [0.0; 3]
+        let total: f32 = 0.0
+        for k in 0..3u64 {
+            weights[k] = 1.0 / (far[k] + 0.000008)
+            total += weights[k]
+        }
+        let mean: f32 = 0.0
+        for k in 0..3u64 {
+            weights[k] /= total
+            mean += weights[k] * lengths[near[k]]
+        }
+        let seed = hash2(i.to_u32(), 29)
+        let scale = length / fmax(mean, 0.001) * (0.90 + 0.16 * seed)
+        let ids = v3(near[0].to_f32(), near[1].to_f32(), near[2].to_f32())
+        let w = v3(weights[0], weights[1], weights[2])
+        let locked = 0.22 + 0.45 * hash2(near[0].to_u32(), 31)
+        // Thinner and sparser toward the root line.
+        let edge = smooth(-0.001, 0.014, root.p.y - hairline(azimuth(root.p)))
+        // The first strands are few, fine and of many lengths, so the skin shows between them.
+        let kept: f32 = if hash2(i.to_u32(), 37) > 0.22 + 0.78 * edge { 0.0 } else { 1.0 }
+        let uneven = mixf(0.35 + 1.10 * hash2(i.to_u32(), 38), 1.0, edge)
+        let width = 0.000175 * mixf(0.34, 1.0, edge) * kept
+        // Locks form away from the root line, or they read as bursts.
+        let clump = locked * edge * edge
+        if length < 0.0095 {
+            // The fade: short hair lies along the head and needs no guide.
+            let n = skull_normal(root.p)
+            // Short hair falls on the sides, and stands up and back at the front.
+            let down = if root.p.y > 1.750 && root.p.z > 0.02 { v3(0.0, 0.80, -0.60) } else { v3(0.0, -1.0, -0.45) }
+            let wander = v3(hash2(i.to_u32(), 33) - 0.5, hash2(i.to_u32(), 34) - 0.5, hash2(i.to_u32(), 35) - 0.5)
+            let flow = down.sub(n.scale(down.dot(n))).unit().add(wander.scale(0.7)).add(n.scale(0.35)).unit()
+            put_strand(mut strands, i, root.p, 1.0, flow.scale(length * 1.25 * uneven), B_HEAD.to_f32(), n.scale(0.0006), seed, width * 0.75, 0.0, 0.0)
+        } else {
+            put_strand(mut strands, i, root.p, 0.0, ids, scale * uneven, w, seed, width, 0.0, clump)
+        }
+    }
+    strand_count
+}
+
+fn beard_hair(s: Shapes, chin: Surface, count: u64, first: u64, mut strands: [f32]) -> u64 {
+    let cursor: [u64; 1] = [0]
+    for i in 0..count {
+        let root = chin.root(i, count, 41, mut cursor)
+        let seed = hash2(i.to_u32(), 47)
+        let wander = v3(hash2(i.to_u32(), 48) - 0.5, hash2(i.to_u32(), 49) - 0.5, hash2(i.to_u32(), 50) - 0.5)
+        let dir = root.n.scale(0.18).add(v3(0.0, -0.95, 0.10)).add(wander.scale(0.8)).unit()
+        // Shorter and finer toward the edge, so that the beard ends softly.
+        let depth = smooth(0.001, -0.009, beard_edge(root.p))
+        let length = (0.0016 + 0.0020 * seed) * (0.35 + 0.65 * depth)
+        put_strand(mut strands, first + i, root.p, 1.0, dir.scale(length), B_HEAD.to_f32(), root.n.scale(0.0006), seed, 0.000080 * (0.25 + 0.75 * depth), 1.0, 0.0)
+    }
+    first + count
+}
+
+/// Brows and lashes, written for the left side and mirrored.
+fn eye_hair(m: Mesh, first_index: u64, last_index: u64, brows: u64, lashes: u64, first: u64, mut strands: [f32]) -> u64 {
+    let marks: [(f32, f32); 5] = [(0.0115, 1.7138), (0.0222, 1.7164), (0.0350, 1.7180), (0.0462, 1.7172), (0.0562, 1.7130)]
+    let way: Vec<V3> = []
+    for mark in marks { way.push(face_front(m, first_index, last_index, mark.0, mark.1)) }
+    let path = spline(way, 12)
+    let at = first
+    for side in 0..2u32 {
+        let flip: f32 = if side == 0 { 1.0 } else { -1.0 }
+        let lid = if side == 0 { B_LID_LEFT } else { B_LID_RIGHT }
+        let raise: f32 = if side == 0 { 0.0 } else { 0.0005 }
+        for i in 0..brows {
+            let n = i.to_u32()
+            let t = (i.to_f32() + hash2(n, 61)) / brows.to_f32()
+            let k = std.num.min((t * (path.len() - 1).to_f32()).to_u64(), path.len() - 2)
+            let here = path[k].mix(path[k + 1], t * (path.len() - 1).to_f32() - k.to_f32())
+            let tangent = path[k + 1].sub(path[k]).unit()
+            // Thick near the nose, thinner toward the tail.
+            let half = mixf(0.0029, 0.0009, smooth(0.50, 1.0, t)) * mixf(0.45, 1.0, smooth(0.0, 0.16, t))
+            let across = hash2(n, 62) * 2.0 - 1.0
+            let root = here.add(v3(0.0, across * half + raise, 0.0006))
+            let grow = tangent.add(v3(0.0, mixf(2.4, -0.20, smooth(0.0, 0.35, t)) - across * 0.45, 0.05)).unit()
+            // Sparse at the inner end.
+            let thin: f32 = if hash2(n, 65) > 0.15 + 0.85 * smooth(0.0, 0.22, t) { 0.0 } else { mixf(0.55, 1.0, smooth(0.0, 0.25, t)) }
+            let length = (0.0050 + 0.0034 * hash2(n, 63)) * mixf(1.0, 0.7, smooth(0.7, 1.0, t))
+            put_strand(
+                mut strands, at, v3(root.x * flip, root.y, root.z), 1.0, v3(grow.x * flip, grow.y, grow.z).scale(length),
+                B_HEAD.to_f32(), v3(0.0, -0.0007, 0.0002), hash2(n, 64), 0.000135 * thin, 2.0, 0.0
+            )
+            at += 1
+        }
+        for i in 0..lashes {
+            let n = i.to_u32()
+            // Only the upper lid carries lashes that read at this size.
+            let upper = true
+            let u = hash2(n, 71) * 1.86 - 0.93
+            let x = EYE.x + u * EYE_HALF
+            let y = if upper { lid_top(u) } else { lid_bottom(u) }
+            let dx = x - EYE.x
+            let dy = y - EYE.y
+            let z = EYE.z + sqrtf(fmax((EYE_RADIUS + LID_OVER) * (EYE_RADIUS + LID_OVER) - dx * dx - dy * dy, 0.0))
+            let root = v3(x, y, z)
+            let middle = 1.0 - u * u * 0.6
+            let length = (if upper { 0.0064 } else { 0.0020 }) * (0.7 + 0.5 * hash2(n, 72)) * (middle + u * 0.15)
+            let axis = v3(u * 0.55, if upper { 0.05 } else { -0.55 }, 1.0).unit().scale(length)
+            let curl = v3(0.0, if upper { 0.0032 } else { -0.0008 }, 0.0)
+            put_strand(
+                mut strands, at, v3(root.x * flip, root.y, root.z), 1.0, v3(axis.x * flip, axis.y, axis.z),
+                (if upper { lid } else { B_HEAD }).to_f32(), curl, hash2(n, 73), if upper { 0.000110 } else { 0.000022 }, 3.0, 0.0
+            )
+            at += 1
+        }
+    }
+    at
+}
+
+/// Grooms the head, the beard, the brows and the lashes on the head triangles of the mesh.
+pub fn groom(m: Mesh, first: u64, last: u64, small: bool, mut guides: [f32], mut strands: [f32]) -> u64 {
+    let s = shapes()
+    let guide_count = guides.len() / (GUIDE_POINTS * 4)
+    let head: u64 = if small { 16_000 } else { 46_000 }
+    let beard: u64 = if small { 4_000 } else { 11_000 }
+    let brows: u64 = if small { 500 } else { 900 }
+    let lashes: u64 = if small { 90 } else { 170 }
+    if strands.len() < (head + beard + 2 * (brows + lashes)) * STRAND_FLOATS { return 0 }
+    let used = head_hair(s, surface(s, m, first, last, 0), guide_count, head, mut guides, mut strands)
+    let used = beard_hair(s, surface(s, m, first, last, 1), beard, used, mut strands)
+    eye_hair(m, first, last, brows, lashes, used, mut strands)
+}
+
+/// One fixed step of the guides. `head` is the dual quaternion of the head bone.
+/// `positions` holds 4 floats a point, `memory` the last position and the last goal.
+pub fn simulate(rest: [f32], head: [f32], mut positions: [f32], mut memory: [f32], reset: bool) {
+    let turn = Quat { x: head[0], y: head[1], z: head[2], w: head[3] }
+    let back = Quat { x: 0.0 - turn.x, y: 0.0 - turn.y, z: 0.0 - turn.z, w: turn.w }
+    let dual = Quat { x: head[4], y: head[5], z: head[6], w: head[7] }
+    let t = dual.mul(back)
+    let shift = v3(t.x * 2.0, t.y * 2.0, t.z * 2.0)
+    let count = rest.len() / (GUIDE_POINTS * 4)
+    let skull = v3(0.0, 1.728, -0.008)
+    for g in 0..count {
+        let base = g * GUIDE_POINTS
+        let length = rest[base * 4 + 3]
+        let segment_count = (GUIDE_POINTS - 1).to_f32()
+        let parent = v3(0.0, 0.0, 0.0)
+        let parent_rest = v3(0.0, 0.0, 0.0)
+        for k in 0..GUIDE_POINTS {
+            let i = base + k
+            let r = v3(rest[i * 4], rest[i * 4 + 1], rest[i * 4 + 2])
+            let goal = turn.turn(r).add(shift)
+            let m = i * 6
+            let held = v3(positions[i * 4], positions[i * 4 + 1], positions[i * 4 + 2])
+            let next = goal
+            // Short hair is stiff enough to stay on its style.
+            if !reset && k > 0 && length > 0.008 {
+                let before = v3(memory[m], memory[m + 1], memory[m + 2])
+                let goal_before = v3(memory[m + 3], memory[m + 4], memory[m + 5])
+                let along = k.to_f32() / segment_count
+                // The damping is relative to the head, so that only its changes of speed move the hair.
+                next = held.add(held.sub(before).scale(0.90)).add(goal.sub(goal_before).scale(0.10))
+                // Shape constraint toward the combed style, stronger near the root.
+                next = next.mix(goal, mixf(0.20, 0.030, sqrtf(along)))
+                let bend = parent.add(turn.turn(r.sub(parent_rest)))
+                next = next.mix(bend, 0.12)
+                // Length constraint.
+                let segment = r.sub(parent_rest).length()
+                next = parent.add(next.sub(parent).unit().scale(segment))
+                // The skull pushes out what sinks into it.
+                let local = back.turn(next.sub(shift)).sub(skull)
+                let e = v3(local.x / 0.0725, local.y / 0.0900, local.z / 0.0940)
+                let inside = e.length()
+                if inside < 1.0 && inside > 0.1 && inside < r.sub(skull).length() * 100.0 {
+                    let rest_e = r.sub(skull)
+                    let own = v3(rest_e.x / 0.0725, rest_e.y / 0.0900, rest_e.z / 0.0940).length()
+                    if inside < own { next = turn.turn(skull.add(local.scale(fmin(own, 1.0) / inside))).add(shift) }
+                }
+            }
+            memory[m] = if reset { next.x } else { held.x }
+            memory[m + 1] = if reset { next.y } else { held.y }
+            memory[m + 2] = if reset { next.z } else { held.z }
+            memory[m + 3] = goal.x
+            memory[m + 4] = goal.y
+            memory[m + 5] = goal.z
+            positions[i * 4] = next.x
+            positions[i * 4 + 1] = next.y
+            positions[i * 4 + 2] = next.z
+            positions[i * 4 + 3] = length
+            parent = next
+            parent_rest = r
+        }
+    }
+}

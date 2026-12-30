@@ -1,0 +1,99 @@
+/// The blade, from parametric cross-sections. `s` is the distance from the guard;
+/// the point is at y = 0.
+namespace sword
+
+const BLADE_ROWS: u64 = 780
+
+pub fn half_width(s: f32) -> f32 {
+    let start = BLADE_LENGTH * POINT_START
+    if s <= start {
+        std.f32.lerp(BLADE_HALF_WIDTH, POINT_HALF_WIDTH, s / start)
+    } else {
+        let t = clamp01((s - start) / (BLADE_LENGTH - start))
+        // Curves in gently and closes in an acute point.
+        POINT_HALF_WIDTH * (1.0 - t * std.f32.sqrt(std.f32.sqrt(t * t * t)))
+    }
+}
+
+fn half_thickness(s: f32) -> f32 {
+    let taper = std.f32.lerp(BASE_HALF_THICKNESS, TIP_HALF_THICKNESS, s / BLADE_LENGTH)
+    taper * smooth(-0.01, 0.075, half_width(s))
+}
+
+/// A small dent in one edge, with steeper walls than a smooth bump.
+fn dent(s: f32, side: f32, at_side: f32, at: f32, depth: f32, width: f32) -> f32 {
+    if side * at_side < 0.0 { return 0.0 }
+    let x = std.f32.abs(s - at) / width
+    if x >= 1.0 { 0.0 } else { depth * (1.0 - x) * (1.0 - x * 0.4) }
+}
+
+fn nicks(s: f32, side: f32) -> f32 {
+    dent(s, side, 1.0, 2.31, 0.017, 0.05) + dent(s, side, 1.0, 3.62, 0.008, 0.028) +
+        dent(s, side, -1.0, 4.18, 0.014, 0.038) + dent(s, side, 1.0, 4.86, 0.011, 0.033) +
+        dent(s, side, -1.0, 5.47, 0.007, 0.024) + dent(s, side, -1.0, 1.44, 0.009, 0.03) +
+        dent(s, side, 1.0, 6.11, 0.006, 0.02)
+}
+
+/// `face` is +1 or -1 in z, `side` is +1 or -1 in x. The strips across one half are:
+/// 0 fuller, 1 flat of the blade, 2 sharpening bevel.
+fn blade_sample(face: f32, side: f32, strip: u32, u: f32, v: f32) -> Sample {
+    let s = v * BLADE_LENGTH
+    let w = half_width(s)
+    let h = half_thickness(s)
+    let end = BLADE_LENGTH * FULLER_END
+    let groove = 1.0 - smooth(end - 0.55, end, s)
+    // The fuller narrows with the blade and ends in a rounded tongue.
+    let narrow = std.f32.lerp(0.6, 1.0, std.f32.sqrt(clamp01((end - s) / 0.7)))
+    let fw = std.f32.min(FULLER_HALF_WIDTH * narrow * std.f32.lerp(1.0, 0.82, s / BLADE_LENGTH), w * 0.4)
+    let fu = fw / std.f32.max(w, 0.0001)
+    let bv = std.f32.clamp(1.0 - EDGE_BEVEL / std.f32.max(w, 0.0001), 0.74, 0.9)
+    let edge_z = h * 0.4
+    let ridge = h * MIDRIB_HEIGHT * smooth(end - 0.3, end + 0.5, s)
+
+    let across: f32 = 0.0
+    let z: f32 = 0.0
+    let hollow: f32 = 0.0
+    if strip == 0 {
+        // u grows with x on both halves, so the strips share the orientation of the face.
+        let q = if side > 0.0 { u } else { 1.0 - u }
+        across = q * fu
+        let shape = 1.0 - q * q
+        z = h - h * FULLER_DEPTH * groove * shape + ridge * (1.0 - across)
+        hollow = groove * clamp01(shape * 1.8)
+    } else if strip == 1 {
+        let q = if side > 0.0 { u } else { 1.0 - u }
+        across = std.f32.lerp(fu, bv, q)
+        z = std.f32.lerp(h + ridge * (1.0 - fu), edge_z, q * std.f32.sqrt(q))
+    } else {
+        let q = if side > 0.0 { u } else { 1.0 - u }
+        across = std.f32.lerp(bv, 1.0, q)
+        z = edge_z * (1.0 - q)
+    }
+
+    let dent_depth = nicks(s, side)
+    let reach = clamp01((across - fu) / (1.0 - fu))
+    let x = side * std.f32.max(across * w - dent_depth * reach * reach * reach, 0.0)
+    Sample {
+        p: v3(x, BLADE_LENGTH - s, face * z),
+        out: v3(0.0, 0.0, face),
+        a: s,
+        b: side * across,
+        c: hollow,
+        d: clamp01(dent_depth * reach * 160.0)
+    }
+}
+
+pub fn build_blade(mut cur: Cursor, mut verts: [f32], mut indices: [u32]) {
+    for f in 0..2 {
+        let face: f32 = if f == 0 { 1.0 } else { -1.0 }
+        for half in 0..2 {
+            let side: f32 = if half == 0 { -1.0 } else { 1.0 }
+            for strip in 0..3 {
+                let cols: u64 = if strip == 0 { 7 } else if strip == 1 { 6 } else { 2 }
+                patch(mut cur, mut verts, mut indices, MAT_BLADE, cols, BLADE_ROWS) { (u: f32, v: f32) -> Sample =>
+                    blade_sample(face, side, strip.to_u32(), u, v)
+                }
+            }
+        }
+    }
+}

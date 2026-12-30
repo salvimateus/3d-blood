@@ -1,0 +1,168 @@
+/// Red cells and droplets that circulate around the heart and never enter it.
+namespace heart
+
+/// position 3, velocity 3, size, shell radius, spin axis 3, spin angle.
+pub const PARTICLE_FLOATS: u64 = 12
+/// position 3, size, axis 3, angle.
+pub const INSTANCE_FLOATS: u64 = 8
+
+pub const FIELD_SIDE: u64 = 64
+pub const FIELD_HALF: f32 = 4.4
+pub const CENTER: V3 = V3 { x: 0.0, y: 0.3, z: 0.0 }
+
+/// Distance to the resting heart on a coarse grid, for collisions.
+pub fn build_field(mut field: [f32]) {
+    let h = build_heart()
+    let step = FIELD_HALF * 2.0 / (FIELD_SIDE - 1).to_f32()
+    for z in 0..FIELD_SIDE {
+        for y in 0..FIELD_SIDE {
+            for x in 0..FIELD_SIDE {
+                let p = CENTER.add(v3(x.to_f32() * step - FIELD_HALF, y.to_f32() * step - FIELD_HALF, z.to_f32() * step - FIELD_HALF))
+                let outside = p.sub(CENTER).length() - 2.6
+                field[(z * FIELD_SIDE + y) * FIELD_SIDE + x] = if outside > 0.2 { outside } else { h.body(h.parts(p)) }
+            }
+        }
+    }
+}
+
+pub fn field_distance(field: [f32], p: V3) -> f32 {
+    let scale = (FIELD_SIDE - 1).to_f32() / (FIELD_HALF * 2.0)
+    let top = (FIELD_SIDE - 2).to_f32() + 0.999
+    let gx = std.f32.min(std.f32.max((p.x - CENTER.x + FIELD_HALF) * scale, 0.0), top)
+    let gy = std.f32.min(std.f32.max((p.y - CENTER.y + FIELD_HALF) * scale, 0.0), top)
+    let gz = std.f32.min(std.f32.max((p.z - CENTER.z + FIELD_HALF) * scale, 0.0), top)
+    let x = gx.to_u64()
+    let y = gy.to_u64()
+    let z = gz.to_u64()
+    let tx = gx - x.to_f32()
+    let ty = gy - y.to_f32()
+    let tz = gz - z.to_f32()
+    let o = (z * FIELD_SIDE + y) * FIELD_SIDE + x
+    let sy = FIELD_SIDE
+    let sz = FIELD_SIDE * FIELD_SIDE
+    let a = std.f32.lerp(field[o], field[o + 1], tx)
+    let b = std.f32.lerp(field[o + sy], field[o + sy + 1], tx)
+    let c = std.f32.lerp(field[o + sz], field[o + sz + 1], tx)
+    let d = std.f32.lerp(field[o + sz + sy], field[o + sz + sy + 1], tx)
+    std.f32.lerp(std.f32.lerp(a, b, ty), std.f32.lerp(c, d, ty), tz)
+}
+
+fn field_normal(field: [f32], p: V3) -> V3 {
+    let e: f32 = 0.08
+    v3(
+        field_distance(field, v3(p.x + e, p.y, p.z)) - field_distance(field, v3(p.x - e, p.y, p.z)),
+        field_distance(field, v3(p.x, p.y + e, p.z)) - field_distance(field, v3(p.x, p.y - e, p.z)),
+        field_distance(field, v3(p.x, p.y, p.z + e)) - field_distance(field, v3(p.x, p.y, p.z - e))
+    ).unit()
+}
+
+/// Room that a particle of a given size needs, including the swell of the beat.
+pub fn clearance(size: f32) -> f32 { size + 0.1 }
+
+/// Seeds the particles. The first `cells` are red cells, the rest are droplets.
+pub fn seed_particles(mut particles: [f32], field: [f32], cells: u64) {
+    let count = particles.len() / PARTICLE_FLOATS
+    for i in 0..count {
+        let k = i.to_u32()
+        let height = hash3(k, SEED, 1) * 2.0 - 1.0
+        let angle = hash3(k, SEED, 2) * std.f32.TAU
+        let ring = std.f32.sqrt(std.f32.max(1.0 - height * height, 0.0))
+        let dir = v3(ring * std.f32.cos(angle), height, ring * std.f32.sin(angle))
+        let shell = SHELL_MIN + (SHELL_MAX - SHELL_MIN) * std.f32.pow(hash3(k, SEED, 3), 1.5)
+        let p = CENTER.add(v3(dir.x * shell, dir.y * shell * 1.18, dir.z * shell))
+        let pick = hash3(k, SEED, 4)
+        let size = if i < cells {
+            CELL_SIZE_MIN + (CELL_SIZE_MAX - CELL_SIZE_MIN) * pick
+        } else {
+            DROPLET_SIZE_MIN + (DROPLET_SIZE_MAX - DROPLET_SIZE_MIN) * pick * pick
+        }
+        let axis = v3(hash3(k, SEED, 5) - 0.5, hash3(k, SEED, 6) - 0.5, hash3(k, SEED, 7) - 0.5).unit()
+        let o = i * PARTICLE_FLOATS
+        particles[o] = p.x
+        particles[o + 1] = p.y
+        particles[o + 2] = p.z
+        particles[o + 3] = 0.0
+        particles[o + 4] = 0.0
+        particles[o + 5] = 0.0
+        particles[o + 6] = size
+        particles[o + 7] = shell
+        particles[o + 8] = axis.x
+        particles[o + 9] = axis.y
+        particles[o + 10] = axis.z
+        particles[o + 11] = hash3(k, SEED, 8) * std.f32.TAU
+    }
+}
+
+/// Divergence-free swirl made of crossed waves.
+fn swirl(p: V3, t: f32) -> V3 {
+    let a = p.scale(1.7)
+    v3(
+        std.f32.sin(a.z + t * 0.41) + std.f32.cos(a.y - t * 0.23),
+        std.f32.sin(a.x + t * 0.31) + std.f32.cos(a.z + t * 0.37),
+        std.f32.sin(a.y - t * 0.29) + std.f32.cos(a.x - t * 0.19))
+}
+
+/// One fixed step of the simulation.
+pub fn move_particles(mut particles: [f32], field: [f32], time: f32, dt: f32, energy: f32) {
+    let calm = energy < 1.0
+    let beat = if calm { calm_beat_at(time) } else { beat_at(time) }
+    let push = if calm { CALM_PUSH } else { BEAT_PUSH }
+    let follow = 1.0 - std.f32.exp(0.0 - dt * 2.2)
+    let vortex = v3(0.22, 1.0, 0.12).unit()
+    for i in 0..particles.len() / PARTICLE_FLOATS {
+        let o = i * PARTICLE_FLOATS
+        let p = v3(particles[o], particles[o + 1], particles[o + 2])
+        let v = v3(particles[o + 3], particles[o + 4], particles[o + 5])
+        let size = particles[o + 6]
+        let shell = particles[o + 7]
+
+        let rel = p.sub(CENTER)
+        let squashed = v3(rel.x, rel.y / 1.18, rel.z)
+        let radius = std.f32.max(squashed.length(), 0.001)
+        let out = rel.unit()
+        let around = vortex.cross(rel).unit()
+        let speed = FLOW_SPEED * (0.55 + 1.1 * (SHELL_MAX - shell) / (SHELL_MAX - SHELL_MIN))
+        let target = around.scale(speed)
+            .add(swirl(p, time).scale(TURBULENCE * 0.5))
+            .add(out.scale((shell - radius) * 0.5))
+        v = v.add(target.scale(energy).sub(v).scale(follow))
+        // Each beat pushes outward, more strongly close to the heart.
+        let near = std.f32.max(1.6 - (radius - SHELL_MIN) * 0.55, 0.15)
+        v = v.add(out.scale(beat.kick * near * push * energy * dt))
+        p = p.add(v.scale(dt))
+
+        // The strong beat carries the base and the vessels farther, so cells keep a wider berth.
+        let room = clearance(size) + if calm { 0.0 } else { STRONG_BERTH }
+        let d = field_distance(field, p)
+        if d < room {
+            let n = field_normal(field, p)
+            p = p.add(n.scale(room - d))
+            let into = v.dot(n)
+            if into < 0.0 { v = v.sub(n.scale(into)) }
+        }
+
+        particles[o] = p.x
+        particles[o + 1] = p.y
+        particles[o + 2] = p.z
+        particles[o + 3] = v.x
+        particles[o + 4] = v.y
+        particles[o + 5] = v.z
+        let angle = particles[o + 11] + dt * (0.35 + v.length() * 1.6) * energy
+        particles[o + 11] = if angle > std.f32.TAU { angle - std.f32.TAU } else { angle }
+    }
+}
+
+pub fn write_instances(particles: [f32], mut instances: [f32]) {
+    for i in 0..particles.len() / PARTICLE_FLOATS {
+        let o = i * PARTICLE_FLOATS
+        let q = i * INSTANCE_FLOATS
+        instances[q] = particles[o]
+        instances[q + 1] = particles[o + 1]
+        instances[q + 2] = particles[o + 2]
+        instances[q + 3] = particles[o + 6]
+        instances[q + 4] = particles[o + 8]
+        instances[q + 5] = particles[o + 9]
+        instances[q + 6] = particles[o + 10]
+        instances[q + 7] = particles[o + 11]
+    }
+}

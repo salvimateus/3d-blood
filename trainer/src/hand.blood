@@ -1,0 +1,108 @@
+/// The left hand, open and a little spread, so that every finger is a separate surface.
+namespace trainer
+
+/// The hand axes: `u` to the fingers, `f` to the thumb side, `n` out of the palm.
+@derive(Copy)
+pub struct HandFrame {
+    u: V3
+    f: V3
+    n: V3
+}
+
+pub fn hand_frame() -> HandFrame {
+    let u = WRIST.sub(ELBOW).unit()
+    let z = v3(0.0, 0.0, 1.0)
+    let f = z.sub(u.scale(z.dot(u))).unit()
+    HandFrame { u, f, n: u.cross(f) }
+}
+
+pub fn hand_point(s: f32, t: f32, h: f32) -> V3 {
+    let m = hand_frame()
+    WRIST.add(m.u.scale(s)).add(m.f.scale(t)).add(m.n.scale(h))
+}
+
+pub fn hand_vector(s: f32, t: f32, h: f32) -> V3 {
+    let m = hand_frame()
+    m.u.scale(s).add(m.f.scale(t)).add(m.n.scale(h))
+}
+
+@derive(Copy)
+pub struct Finger {
+    base: V3
+    dir: V3
+    lengths: V3
+    radius: f32
+}
+
+/// Finger 0 is the thumb, 4 is the little finger.
+pub fn finger(i: u32) -> Finger {
+    if i == 0 {
+        Finger { base: hand_point(0.026, 0.022, 0.005), dir: hand_vector(0.77, 0.61, 0.18).unit(), lengths: v3(0.043, 0.033, 0.027), radius: 0.0140 }
+    } else if i == 1 {
+        Finger { base: hand_point(0.092, 0.0278, 0.0), dir: hand_vector(1.0, 0.11, 0.0).unit(), lengths: v3(0.040, 0.026, 0.022), radius: 0.0096 }
+    } else if i == 2 {
+        Finger { base: hand_point(0.095, 0.0093, 0.0), dir: hand_vector(1.0, 0.03, 0.0).unit(), lengths: v3(0.044, 0.028, 0.023), radius: 0.0097 }
+    } else if i == 3 {
+        Finger { base: hand_point(0.091, -0.0091, 0.0), dir: hand_vector(1.0, -0.055, 0.0).unit(), lengths: v3(0.041, 0.027, 0.022), radius: 0.0091 }
+    } else {
+        Finger { base: hand_point(0.083, -0.0268, 0.0), dir: hand_vector(1.0, -0.15, 0.0).unit(), lengths: v3(0.033, 0.022, 0.020), radius: 0.0082 }
+    }
+}
+
+/// Rest position of joint `j`: 0 is the knuckle, 3 is the tip.
+pub fn finger_joint(i: u32, j: u32) -> V3 {
+    let g = finger(i)
+    let s: f32 = if j == 0 { 0.0 } else if j == 1 { g.lengths.x } else if j == 2 { g.lengths.x + g.lengths.y } else { g.lengths.x + g.lengths.y + g.lengths.z }
+    g.base.add(g.dir.scale(s))
+}
+
+fn build_hand(mut l: Vec<Prim>) {
+    let m = hand_frame()
+    let h = B_HAND
+    let g = G_HAND
+    blob(mut l, hand_point(0.014, 0.0, 0.0), v3(0.029, 0.034, 0.0205), m.u, m.f, 0.012, h, g)
+    blob(mut l, hand_point(0.054, 0.0, 0.0), v3(0.041, 0.048, 0.0158), m.u, m.f, 0.014, h, g)
+    cone(mut l, hand_point(0.087, 0.0270, 0.0), hand_point(0.079, -0.0265, 0.0), 0.0108, 0.0088, 0.010, h, g)
+    blob(mut l, hand_point(0.043, 0.0245, 0.0085), v3(0.0165, 0.032, 0.0135), hand_vector(0.85, 0.5, 0.0), m.f, 0.012, h, g)
+    blob(mut l, hand_point(0.047, -0.0260, 0.0055), v3(0.0135, 0.034, 0.0120), m.u, m.f, 0.012, h, g)
+    cone(mut l, hand_point(0.022, 0.018, 0.004), finger_joint(0, 1), 0.0165, 0.0125, 0.012, h, g)
+    for i in 0..5u32 {
+        let fg = finger(i)
+        let tip: f32 = if i == 0 { 0.66 } else { 0.78 }
+        let mid: f32 = if i == 0 { 0.80 } else { 0.91 }
+        let first: f32 = if i == 0 { 0.90 } else { 1.0 }
+        cone(mut l, finger_joint(i, 0), finger_joint(i, 1), fg.radius * first, fg.radius * mid * 0.95, 0.002, B_FINGER + i * 3, g)
+        cone(mut l, finger_joint(i, 1), finger_joint(i, 2), fg.radius * mid, fg.radius * tip * 1.05, 0.002, B_FINGER + i * 3 + 1, g)
+        cone(mut l, finger_joint(i, 2), finger_joint(i, 3).sub(fg.dir.scale(fg.radius * tip)), fg.radius * tip * 1.08, fg.radius * tip, 0.002, B_FINGER + i * 3 + 2, g)
+    }
+}
+
+/// The finger that owns a bone, or -1 for the palm and the arm.
+pub fn finger_of(bone: u32) -> i32 {
+    if bone < B_FINGER { -1 } else { ((bone - B_FINGER) / 3).to_i32() }
+}
+
+pub fn hand_field(s: Shapes, p: V3) -> f32 {
+    let q = v3(fabs(p.x), p.y, p.z)
+    let palm: f32 = 10.0
+    let fingers: f32 = 10.0
+    let chain: f32 = 10.0
+    let current: i32 = -1
+    for part in s.hand {
+        let e = part.distance(q)
+        let owner = finger_of(part.bone)
+        if owner < 0 {
+            palm = smin(palm, e, part.k)
+        } else {
+            if owner != current {
+                fingers = fmin(fingers, chain)
+                chain = 10.0
+                current = owner
+            }
+            chain = smin(chain, e, part.k)
+        }
+    }
+    fingers = fmin(fingers, chain)
+    let arm = blend(s.body, q, G_ARM, 10.0)
+    smin(arm, smin(palm, fingers, 0.0055), 0.008)
+}

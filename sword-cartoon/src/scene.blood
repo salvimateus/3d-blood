@@ -1,0 +1,289 @@
+/// Camera, orbit, wobble, glint and sparkles of each frame.
+namespace sword
+
+pub const UNIFORMS: u64 = 18
+pub const SPRITE_FLOATS: u64 = 8
+pub const STATE_FLOATS: u64 = 12
+
+// State between frames.
+const S_CLOCK: u64 = 0
+const S_YAW: u64 = 1
+const S_YAW_SPEED: u64 = 2
+const S_PITCH: u64 = 3
+const S_PITCH_SPEED: u64 = 4
+const S_ZOOM: u64 = 5
+const S_IDLE: u64 = 6
+const S_PHASE: u64 = 7
+const S_HIT: u64 = 8
+const S_STARTED: u64 = 9
+
+/// What the page knows: the order of the floats of `input`.
+@derive(Copy)
+pub struct Input {
+    dt: f32
+    drag_x: f32
+    drag_y: f32
+    zoom: f32
+    dragging: bool
+    click: bool
+    aspect: f32
+    reduced: bool
+    frozen: f32
+    yaw: f32
+    has_yaw: bool
+    wobble: f32
+}
+
+pub const INPUT_FLOATS: u64 = 12
+
+pub fn read_input(data: [f32]) -> Input {
+    Input {
+        dt: data[0]
+        drag_x: data[1]
+        drag_y: data[2]
+        zoom: data[3]
+        dragging: data[4] > 0.5
+        click: data[5] > 0.5
+        aspect: data[6]
+        reduced: data[7] > 0.5
+        frozen: data[8]
+        yaw: data[9]
+        has_yaw: data[10] > 0.5
+        wobble: data[11]
+    }
+}
+
+/// Distance at which the whole model fits a view of this width over height.
+pub fn frame_distance(aspect: f32) -> f32 {
+    let tall = HALF_HEIGHT / FOV_HALF_TAN
+    let wide = HALF_WIDTH / (FOV_HALF_TAN * fmax(aspect, 0.2))
+    fmax(tall, wide) * 1.02 + 0.55
+}
+
+/// Automatic orbit: slow when the blade faces the camera, quicker when it is seen edge on.
+pub fn auto_yaw(phase: f32) -> f32 {
+    let s = ORBIT_START + phase * std.f32.TAU / ORBIT_SECONDS
+    s - 0.30 * fsin(s * 2.0)
+}
+
+/// Lean of the sword `since` seconds after a hit: a damped spring that ends at rest.
+pub fn wobble(since: f32) -> f32 {
+    if since < 0.0 || since >= WOBBLE_END { return 0.0 }
+    let fade = 1.0 - smooth(WOBBLE_END * 0.7, WOBBLE_END, since)
+    fsin(since * WOBBLE_RATE) * fexp(-since * WOBBLE_DECAY) * fade
+}
+
+@derive(Copy)
+pub struct Camera {
+    eye: V3
+    right: V3
+    up: V3
+    forward: V3
+    distance: f32
+}
+
+pub fn orbit_camera(yaw: f32, pitch: f32, distance: f32) -> Camera {
+    let back = v3(fsin(yaw) * fcos(pitch), fsin(pitch), fcos(yaw) * fcos(pitch))
+    let right = v3(fcos(yaw), 0.0, -fsin(yaw))
+    let forward = back.scale(-1.0)
+    Camera { eye: v3(0.0, TARGET_Y, 0.0).add(back.scale(distance)), right, up: right.cross(forward), forward, distance }
+}
+
+/// Normalized device coordinates of a world point.
+pub fn Camera.project(c: Camera, p: V3, aspect: f32) -> V3 {
+    let q = p.sub(c.eye)
+    let depth = q.dot(c.forward)
+    v3(q.dot(c.right) / (depth * FOV_HALF_TAN * aspect), q.dot(c.up) / (depth * FOV_HALF_TAN), depth)
+}
+
+fn put4(mut out: [f32], slot: u64, x: f32, y: f32, z: f32, w: f32) {
+    out[slot * 4] = x
+    out[slot * 4 + 1] = y
+    out[slot * 4 + 2] = z
+    out[slot * 4 + 3] = w
+}
+
+/// Column major view and projection matrix.
+fn put_view_projection(mut out: [f32], slot: u64, c: Camera, aspect: f32) {
+    let near: f32 = 0.2
+    let far: f32 = 80.0
+    let sx = 1.0 / (FOV_HALF_TAN * aspect)
+    let sy = 1.0 / FOV_HALF_TAN
+    let a = (far + near) / (far - near)
+    let b = -2.0 * far * near / (far - near)
+    let r = c.right
+    let u = c.up
+    let f = c.forward
+    let tx = -r.dot(c.eye)
+    let ty = -u.dot(c.eye)
+    let tz = -f.dot(c.eye)
+    put4(mut out, slot, r.x * sx, u.x * sy, f.x * a, f.x)
+    put4(mut out, slot + 1, r.y * sx, u.y * sy, f.y * a, f.y)
+    put4(mut out, slot + 2, r.z * sx, u.z * sy, f.z * a, f.z)
+    put4(mut out, slot + 3, tx * sx, ty * sy, tz * a + b, tz)
+}
+
+/// Orthographic matrix that looks along the key light.
+fn put_light(mut out: [f32], slot: u64, toward: V3) {
+    let f = toward.scale(-1.0)
+    let r = f.cross(v3(0.0, 1.0, 0.0)).unit()
+    let u = r.cross(f)
+    let half: f32 = 3.0
+    let center = v3(0.0, 2.0, 0.0)
+    let s = 1.0 / half
+    let depth: f32 = 1.0 / 6.0
+    put4(mut out, slot, r.x * s, u.x * s, f.x * depth, 0.0)
+    put4(mut out, slot + 1, r.y * s, u.y * s, f.y * depth, 0.0)
+    put4(mut out, slot + 2, r.z * s, u.z * s, f.z * depth, 0.0)
+    put4(mut out, slot + 3, -r.dot(center) * s, -u.dot(center) * s, -f.dot(center) * depth, 1.0)
+}
+
+/// Where the sword stands: a rigid lean around the point where it enters the rock, with squash.
+@derive(Copy)
+pub struct Pose {
+    x: V3
+    y: V3
+    z: V3
+    t: V3
+}
+
+pub fn sword_pose(lean: f32, nod: f32, stretch: f32) -> Pose {
+    let angle = TILT + lean
+    let c = fcos(angle)
+    let s = fsin(angle)
+    let cn = fcos(nod)
+    let sn = fsin(nod)
+    let wide = 1.0 - stretch * 0.5
+    let x = v3(c, s, 0.0).scale(wide)
+    let y = v3(-s * cn, c * cn, sn).scale(1.0 + stretch)
+    let z = v3(s * sn, -c * sn, cn).scale(wide)
+    Pose { x, y, z, t: v3(0.0, ENTRY_Y, 0.0).sub(y.scale(ENTRY)) }
+}
+
+pub fn Pose.apply(m: Pose, p: V3) -> V3 { m.x.scale(p.x).add(m.y.scale(p.y)).add(m.z.scale(p.z)).add(m.t) }
+
+fn sprite(mut out: [f32], mut count: u64, p: V3, size: f32, color: V3, kind: f32) {
+    let o = count * SPRITE_FLOATS
+    if o + SPRITE_FLOATS > out.len() { return }
+    out[o] = p.x
+    out[o + 1] = p.y
+    out[o + 2] = p.z
+    out[o + 3] = size
+    out[o + 4] = color.x
+    out[o + 5] = color.y
+    out[o + 6] = color.z
+    out[o + 7] = kind
+    count += 1
+}
+
+/// Advances the state by one frame and writes the uniforms and the sprites. Returns the sprite count.
+pub fn advance(mut state: [f32], input: Input, mut uniforms: [f32], mut sprites: [f32]) -> u32 {
+    if state[S_STARTED] < 0.5 {
+        state[S_STARTED] = 1.0
+        state[S_ZOOM] = 1.0
+        state[S_IDLE] = IDLE_SECONDS + 1.0
+        state[S_HIT] = -100.0
+        state[S_PITCH] = PITCH
+    }
+    let frozen = input.frozen >= 0.0
+    let dt = if frozen { 0.0 } else { input.dt }
+    state[S_CLOCK] += dt
+    let time = if frozen { input.frozen } else { state[S_CLOCK] }
+
+    if input.dragging {
+        state[S_IDLE] = 0.0
+        state[S_YAW] -= input.drag_x * 3.6
+        state[S_PITCH] += input.drag_y * 2.2
+        if dt > 0.0 {
+            state[S_YAW_SPEED] = -input.drag_x * 3.6 / dt
+            state[S_PITCH_SPEED] = input.drag_y * 2.2 / dt
+        }
+    } else {
+        state[S_IDLE] += dt
+        state[S_YAW] += state[S_YAW_SPEED] * dt
+        state[S_PITCH] += state[S_PITCH_SPEED] * dt
+        let keep = fexp(-dt * 4.0)
+        state[S_YAW_SPEED] *= keep
+        state[S_PITCH_SPEED] *= keep
+    }
+    state[S_PITCH] = clamp(state[S_PITCH], PITCH_MIN, PITCH_MAX)
+    state[S_ZOOM] = clamp(state[S_ZOOM] * input.zoom, ZOOM_MIN, ZOOM_MAX)
+    if !input.reduced { state[S_PHASE] += dt * smooth(IDLE_SECONDS, IDLE_SECONDS + 2.0, state[S_IDLE]) }
+    if input.click { state[S_HIT] = time }
+
+    let phase = if frozen { time } else { state[S_PHASE] }
+    let base = if input.has_yaw { input.yaw } else if input.reduced { auto_yaw(0.0) } else { auto_yaw(phase) }
+    let camera = orbit_camera(base + state[S_YAW], state[S_PITCH], frame_distance(input.aspect) * state[S_ZOOM])
+
+    let since = if input.wobble >= 0.0 { input.wobble } else { time - state[S_HIT] }
+    let amount: f32 = if input.reduced { 0.25 } else { 1.0 }
+    let lean = wobble(since) * WOBBLE_ANGLE * amount
+    let nod = wobble(since - 0.04) * WOBBLE_ANGLE * 0.55 * amount
+    let stretch = wobble(since + 0.07) * 0.09 * amount
+    let pose = sword_pose(lean, nod, stretch)
+
+    // The glint runs from the guard to the point, on a timer and after a hit.
+    let cycle = std.f32.fract(time / GLINT_PERIOD + 0.55) * GLINT_PERIOD
+    let timed = if input.reduced { -1.0 } else { cycle / GLINT_SECONDS }
+    let hit = since / GLINT_SECONDS
+    let run = if hit >= 0.0 && hit < 1.0 { hit } else { timed }
+    let shining = run >= 0.0 && run < 1.0
+    let glint_y = if shining { mixf(2.9, -0.35, run) } else { -9.0 }
+
+    let back = camera.forward.scale(-1.0)
+    let level = v3(back.x, 0.0, back.z).unit()
+    let up = v3(0.0, 1.0, 0.0)
+    let sun = camera.right.scale(-0.62).add(up.scale(0.72)).add(level.scale(0.5)).unit()
+    let fill = camera.right.scale(0.85).add(up.scale(0.05)).add(level.scale(0.35)).unit()
+    let rim = camera.right.scale(0.55).add(up.scale(0.55)).add(level.scale(-0.65)).unit()
+    let pulse = if input.reduced { 0.5 } else { 0.5 + 0.5 * fsin(time * 2.2) }
+
+    put_view_projection(mut uniforms, 0, camera, input.aspect)
+    put4(mut uniforms, 4, pose.x.x, pose.x.y, pose.x.z, 0.0)
+    put4(mut uniforms, 5, pose.y.x, pose.y.y, pose.y.z, 0.0)
+    put4(mut uniforms, 6, pose.z.x, pose.z.y, pose.z.z, 0.0)
+    put4(mut uniforms, 7, pose.t.x, pose.t.y, pose.t.z, 1.0)
+    put_light(mut uniforms, 8, sun)
+    put4(mut uniforms, 12, camera.eye.x, camera.eye.y, camera.eye.z, if input.reduced { 0.0 } else { time })
+    put4(mut uniforms, 13, sun.x, sun.y, sun.z, glint_y)
+    put4(mut uniforms, 14, fill.x, fill.y, fill.z, pulse)
+    put4(mut uniforms, 15, rim.x, rim.y, rim.z, lean)
+    put4(mut uniforms, 16, camera.right.x, camera.right.y, camera.right.z, input.aspect)
+    put4(mut uniforms, 17, camera.up.x, camera.up.y, camera.up.z, 0.0)
+
+    let count: u64 = 0
+    let drift = if input.reduced { 0.0 } else { time }
+    for i in 0..SPARKLES {
+        let n = i.to_u32()
+        let a = hash2(n, 1) * std.f32.TAU + drift * (0.05 + 0.08 * hash2(n, 2))
+        let radius = 0.85 + 0.75 * hash2(n, 3)
+        let rise = std.f32.fract(hash2(n, 4) + drift * (0.012 + 0.018 * hash2(n, 5)))
+        let p = v3(fcos(a) * radius, 0.8 + rise * 3.6 + 0.07 * fsin(drift * 1.3 + a * 5.0), fsin(a) * radius * 0.8)
+        let beat = 0.5 + 0.5 * fsin(drift * (1.4 + hash2(n, 6)) + hash2(n, 7) * std.f32.TAU)
+        let twinkle = (0.25 + 0.75 * beat * beat) * smooth(0.0, 0.12, rise) * (1.0 - smooth(0.85, 1.0, rise))
+        let warm = hash2(n, 8) > 0.35
+        let color = if warm { v3(1.0, 0.86, 0.36) } else { v3(0.82, 0.62, 1.0) }
+        sprite(mut sprites, mut count, p, (0.05 + 0.06 * hash2(n, 9)) * twinkle, color, 0.0)
+    }
+    // Soft halos over the gems that face the camera.
+    for i in 0..4 {
+        let face: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let big = i < 2
+        let local = v3(0.0, if big { GUARD_Y + 0.015 } else { POMMEL_Y }, face * (if big { 0.47 } else { 0.43 }))
+        let p = pose.apply(local)
+        let looking = smooth(0.15, 0.7, pose.z.unit().scale(face).dot(camera.eye.sub(p).unit()))
+        if looking > 0.0 {
+            let strength = looking * (0.16 + 0.12 * pulse)
+            sprite(mut sprites, mut count, p, if big { 0.5 } else { 0.28 }, v3(1.0, 0.3, 0.55).scale(strength), 1.0)
+        }
+    }
+    // A star where the glint passes the edge.
+    if shining {
+        let flash = fsin(run * std.f32.PI)
+        let y = clamp(glint_y, 0.6, 2.4)
+        let front = if pose.z.dot(camera.eye.sub(pose.t)) > 0.0 { 0.24 } else { -0.24 }
+        sprite(mut sprites, mut count, pose.apply(v3(-0.4, y, front)), 0.36 * flash, v3(1.0, 0.98, 0.9), 0.0)
+        sprite(mut sprites, mut count, pose.apply(v3(0.0, POMMEL_Y + 0.4, 0.1)), 0.24 * fmax(fsin((run - 0.15) * std.f32.PI), 0.0), v3(1.0, 0.95, 0.7), 0.0)
+    }
+    count.to_u32()
+}

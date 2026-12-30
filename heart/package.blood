@@ -1,0 +1,8 @@
+/// Beating heart scene: Blood owns geometry, motion and camera; the browser only draws.
+Package {
+    name: "heart"
+    toolchain: "0.0.26"
+    entry: "heart.root"
+    caps: []
+    ffi: Ffi { symbols: ["heart_*"] }
+}

@@ -1,0 +1,133 @@
+/// The workout: each exercise as arm directions and leg depth over its time.
+namespace trainer
+
+pub const EX_CURL: u32 = 0
+pub const EX_PRESS: u32 = 1
+pub const EX_RAISE: u32 = 2
+pub const EX_SQUAT: u32 = 3
+pub const EXERCISES: u32 = 4
+
+/// Seconds of one repetition, and the number of them, for each exercise.
+pub fn rep_seconds(e: u32) -> f32 {
+    if e == EX_CURL { 3.6 } else if e == EX_PRESS { 3.4 } else if e == EX_RAISE { 3.4 } else { 3.6 }
+}
+
+pub fn reps(e: u32) -> u32 {
+    if e == EX_CURL { 4 } else { 3 }
+}
+
+/// The exercise, then the rest after it.
+pub fn block_seconds(e: u32) -> f32 { rep_seconds(e) * reps(e).to_f32() + REST_SECONDS }
+
+/// Seconds from the start of the workout to the start of exercise `e`.
+pub fn block_start(e: u32) -> f32 {
+    let t: f32 = 0.0
+    for i in 0..e { t += block_seconds(i) }
+    t
+}
+
+/// What the whole body does at one moment. Directions are written for the left side.
+@derive(Copy)
+pub struct Moves {
+    left: Arm
+    right: Arm
+    squat: f32 = 0.0
+    effort: f32 = 0.0
+    look_up: f32 = 0.0
+}
+
+pub fn Moves.blend(a: Moves, b: Moves, t: f32) -> Moves {
+    Moves {
+        left: a.left.blend(b.left, t), right: a.right.blend(b.right, t), squat: mixf(a.squat, b.squat, t),
+        effort: mixf(a.effort, b.effort, t), look_up: mixf(a.look_up, b.look_up, t)
+    }
+}
+
+/// An arm that hangs with the dumbbell beside the thigh.
+fn hang() -> Arm {
+    Arm { upper: v3(0.20, -1.0, 0.02).unit(), fore: v3(0.17, -1.0, 0.12).unit(), thumb: v3(0.0, 0.0, 1.0) }
+}
+
+/// Up in the first part, a hold, then a slower way down.
+pub fn lift_curve(u: f32) -> f32 { smooth(0.04, 0.36, u) * smooth(0.94, 0.52, u) }
+
+/// The effort, and the breath out, come on the way up.
+fn effort_curve(u: f32) -> f32 { smooth(0.04, 0.22, u) * smooth(0.55, 0.36, u) }
+
+fn curl_arm(e: f32) -> Arm {
+    let angle = mixf(0.12, 2.35, e)
+    let upper = v3(0.16, -1.0, 0.02 + 0.10 * e).unit()
+    let fore = v3(mixf(0.17, 0.10, e), 0.0 - fcos(angle), fsin(angle)).unit()
+    // Supination: the palm turns up as the weight rises.
+    let neutral = v3(0.0, fsin(angle), fcos(angle))
+    let thumb = neutral.mix(v3(1.0, 0.0, 0.0), smooth(0.02, 0.40, e)).unit()
+    Arm { upper, fore, thumb }
+}
+
+fn press_arm(e: f32) -> Arm {
+    let upper = v3(0.92, -0.30, 0.26).mix(v3(0.30, 1.0, 0.10), e).unit()
+    let fore = v3(0.02, 1.0, 0.10).mix(v3(-0.14, 1.0, 0.02), e).unit()
+    Arm { upper, fore, thumb: v3(-1.0, 0.0, 0.18).unit(), shrug: 0.04 + 0.05 * e }
+}
+
+fn raise_arm(e: f32) -> Arm {
+    let upper = v3(0.22, -1.0, 0.06).mix(v3(1.0, -0.06, 0.24), e).unit()
+    let fore = upper.add(v3(0.0, -0.02, 0.20 + 0.06 * e)).unit()
+    Arm { upper, fore, thumb: v3(0.0, -0.10 * e, 1.0).unit(), shrug: 0.02 * e }
+}
+
+fn workout(e: u32, u: f32, rep: u32) -> Moves {
+    let k = lift_curve(u)
+    let strain = effort_curve(u)
+    if e == EX_CURL {
+        // One arm at a time.
+        let left = rep % 2 == 0
+        Moves { left: curl_arm(if left { k } else { 0.0 }), right: curl_arm(if left { 0.0 } else { k }), effort: strain }
+    } else if e == EX_PRESS {
+        Moves { left: press_arm(k), right: press_arm(k), effort: strain, look_up: 0.25 * k }
+    } else if e == EX_RAISE {
+        Moves { left: raise_arm(k), right: raise_arm(k), effort: strain }
+    } else {
+        // The arms hang straight while the hips go back and down.
+        let depth = smooth(0.04, 0.44, u) * smooth(0.96, 0.54, u)
+        let arm = Arm { upper: v3(0.27, -1.0, 0.03).unit(), fore: v3(0.22, -1.0, 0.08).unit(), thumb: v3(0.0, 0.0, 1.0) }
+        // The way up is the hard part.
+        Moves { left: arm, right: arm, squat: depth, effort: smooth(0.46, 0.60, u) * smooth(0.95, 0.78, u) }
+    }
+}
+
+/// The start of an exercise, which the rest returns to.
+fn ready(e: u32) -> Moves { workout(e, 0.0, 0) }
+
+/// A breather: the arms come down, and after some exercises the forearm wipes the forehead.
+fn rest_moves(e: u32, x: f32) -> Moves {
+    let down = Moves { left: hang(), right: hang() }
+    if e == EX_PRESS || e == EX_SQUAT {
+        let w = smooth(0.7, 1.5, x) * smooth(REST_SECONDS - 0.3, REST_SECONDS - 1.3, x)
+        let slide = fsin((x - 1.3) * 3.2) * 0.08 * w
+        // The forearm crosses the forehead, so the dumbbell stays out past the other side of the head.
+        let wipe = Arm { upper: v3(0.12 + slide * 0.5, 0.81, 0.57).unit(), fore: v3(-1.0, 0.02 + slide * 0.2, -0.09).unit(), thumb: v3(0.0, 0.0, 1.0), shrug: 0.02 }
+        Moves { left: down.left.blend(wipe, w), right: down.right, look_up: 0.0 - 0.18 * w }
+    } else {
+        down
+    }
+}
+
+/// The moves at `x` seconds inside the block of exercise `e`.
+pub fn moves_at(e: u32, x: f32) -> Moves {
+    let length = rep_seconds(e) * reps(e).to_f32()
+    if x < length {
+        let rep = (x / rep_seconds(e)).to_u32()
+        workout(e, x / rep_seconds(e) - rep.to_f32(), rep)
+    } else {
+        let after = x - length
+        let next = (e + 1) % EXERCISES
+        let out = rest_moves(e, after)
+        let entry = smooth(0.0, 0.8, after)
+        let leave = smooth(REST_SECONDS - 0.9, REST_SECONDS, after)
+        ready(e).blend(out, entry).blend(ready(next), leave)
+    }
+}
+
+/// The moves of one repetition at phase `u`, for the screenshots.
+pub fn moves_phase(e: u32, u: f32) -> Moves { workout(e, clamp01(u), 0) }

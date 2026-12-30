@@ -1,0 +1,68 @@
+/// The functions that JavaScript calls. JavaScript owns every buffer and lends it on each call.
+namespace trainer
+
+pub const MAX_VERTICES: u32 = 560_000
+pub const MAX_INDICES: u32 = 3_000_000
+pub const MAX_STRANDS: u32 = 64_000
+
+/// Sizes that JavaScript needs to allocate its buffers.
+@export("trainer_sizes")
+pub fn trainer_sizes(small: u32, mut out: [u32]) {
+    if out.len() < 11 { return }
+    out[0] = STRIDE.to_u32()
+    out[1] = MAX_VERTICES
+    out[2] = MAX_INDICES
+    out[3] = STATE_FLOATS.to_u32()
+    out[4] = INPUT_FLOATS.to_u32()
+    out[5] = UNIFORM_FLOATS.to_u32()
+    out[6] = BONES
+    out[7] = STRAND_FLOATS.to_u32()
+    out[8] = MAX_STRANDS
+    out[9] = if small != 0 { 420 } else { 760 }
+    out[10] = GUIDE_POINTS.to_u32()
+}
+
+/// `counts` receives the vertex count, the index count, an overflow flag and the strand count.
+@export("trainer_build")
+pub fn trainer_build(small: u32, mut verts: [f32], mut indices: [u32], mut counts: [u32], mut guides: [f32], mut strands: [f32]) {
+    let m = Mesh { verts: [], indices: [] }
+    let head = build_model(mut m, if small != 0 { CELL_SMALL_SCALE } else { 1.0 })
+    counts[0] = m.count().to_u32()
+    counts[1] = m.indices.len().to_u32()
+    if m.verts.len() > verts.len() || m.indices.len() > indices.len() {
+        counts[2] = 1
+        return
+    }
+    for i in 0..m.verts.len() { verts[i] = m.verts[i] }
+    for i in 0..m.indices.len() { indices[i] = m.indices[i] }
+    counts[3] = groom(m, head.0, head.1, small != 0, mut guides, mut strands).to_u32()
+}
+
+@export("trainer_frame")
+pub fn trainer_frame(mut state: [f32], input: [f32], mut uniforms: [f32], mut bones: [f32], guides: [f32], mut hair: [f32], mut memory: [f32]) {
+    frame(mut state, input, mut uniforms, mut bones, guides, mut hair, mut memory)
+}
+
+/// Anchor: the compiler only keeps in the .wasm what the root can reach.
+@export("trainer_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let sizes: [u32; 16] = [0; 16]
+        let counts: [u32; 4] = [0; 4]
+        let verts: [f32; 21] = [0.0; 21]
+        let indices: [u32; 6] = [0; 6]
+        let state: [f32; 24] = [0.0; 24]
+        let input: [f32; 16] = [0.0; 16]
+        let uniforms: [f32; 68] = [0.0; 68]
+        let bones: [f32; 424] = [0.0; 424]
+        let guides: [f32; 48] = [0.0; 48]
+        let strands: [f32; 16] = [0.0; 16]
+        let hair: [f32; 48] = [0.0; 48]
+        let memory: [f32; 72] = [0.0; 72]
+        trainer_sizes(0, mut sizes)
+        trainer_build(0, mut verts, mut indices, mut counts, mut guides, mut strands)
+        trainer_frame(mut state, input, mut uniforms, mut bones, guides, mut hair, mut memory)
+        return sizes[0] + counts[0]
+    }
+    0
+}

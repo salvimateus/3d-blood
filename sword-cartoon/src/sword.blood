@@ -1,0 +1,297 @@
+/// The sword, in its own space: tip at the origin, blade up along y, flat sides facing z.
+namespace sword
+
+const BLADE_STATIONS: u64 = 150
+
+@derive(Copy)
+struct Key {
+    y: f32
+    w: f32
+}
+
+@inline fn key(y: f32, w: f32) -> Key { Key { y, w } }
+
+/// Half width of the blade outline, a smooth curve through the key points.
+fn outline(y: f32) -> f32 {
+    let keys: [Key; 9] = [key(0.0, 0.005), key(0.25, 0.20), key(0.60, 0.50), key(0.95, 0.695), key(1.35, 0.665), key(1.75, 0.64), key(2.15, 0.635), key(2.40, 0.65), key(2.65, 0.655)]
+    let i: u64 = 0
+    while i < 7 && y > keys[i + 1].y { i += 1 }
+    let a = keys[i]
+    let b = keys[i + 1]
+    let before = keys[if i == 0 { 0 } else { i - 1 }]
+    let after = keys[if i == 7 { 8 } else { i + 2 }]
+    let t = clamp((y - a.y) / (b.y - a.y), 0.0, 1.0)
+    let ma = (b.w - before.w) / (b.y - before.y) * (b.y - a.y)
+    let mb = (after.w - a.w) / (after.y - a.y) * (b.y - a.y)
+    let t2 = t * t
+    let t3 = t2 * t
+    a.w * (2.0 * t3 - 3.0 * t2 + 1.0) + ma * (t3 - 2.0 * t2 + t) + b.w * (3.0 * t2 - 2.0 * t3) + mb * (t3 - t2)
+}
+
+/// A notch of the edge: straight sides, a little lopsided.
+fn chip(y: f32, center: f32, depth: f32, below: f32, above: f32) -> f32 {
+    let t = if y < center { (center - y) / below } else { (y - center) / above }
+    depth * fmax(1.0 - t, 0.0)
+}
+
+fn half_width(y: f32, right: bool) -> f32 {
+    let notch = if right {
+        chip(y, 1.34, 0.11, 0.13, 0.055)
+    } else {
+        chip(y, 1.92, 0.095, 0.05, 0.12) + chip(y, 1.02, 0.06, 0.075, 0.04)
+    }
+    fmax(outline(y) - notch, 0.004)
+}
+
+/// A point of the cross section: across, depth, light line and paint zone.
+@derive(Copy)
+struct Cut {
+    x: f32 = 0.0
+    z: f32 = 0.0
+    edge: f32 = 0.0
+}
+
+const CUTS: u64 = 11
+
+/// The front half of the section, from the left edge to the right edge.
+fn section(y: f32, out: u64) -> Cut {
+    let wl = half_width(y, false)
+    let wr = half_width(y, true)
+    let t = BLADE_THICKNESS * fmin(0.22 + y * 1.6, 1.0)
+    let lip = fmin(0.032, t * 0.4)
+    let shoulder = lip + (t - lip) * 0.62
+    let bl = fmin(BLADE_BEVEL, wl * 0.42)
+    let br = fmin(BLADE_BEVEL, wr * 0.42)
+    let soft = fmin(0.026, fmin(wl, wr) * 0.12)
+    let ridge = soft * 1.5
+    let zl = -wl + bl
+    let zr = wr - br
+    let drop = (t - shoulder) * ridge / fmax(fmin(wl, wr), 0.05)
+    match out {
+        0 => Cut { x: -wl, z: lip, edge: 0.8 }
+        1 => Cut { x: zl - soft, z: shoulder - (shoulder - lip) * soft / fmax(bl, 0.01) }
+        2 => Cut { x: zl, z: shoulder, edge: 1.0 }
+        3 => Cut { x: zl + soft, z: shoulder + drop }
+        4 => Cut { x: -ridge, z: t - drop * 0.4 }
+        5 => Cut { x: 0.0, z: t, edge: 1.0 }
+        6 => Cut { x: ridge, z: t - drop * 0.4 }
+        7 => Cut { x: zr - soft, z: shoulder + drop }
+        8 => Cut { x: zr, z: shoulder, edge: 1.0 }
+        9 => Cut { x: zr + soft, z: shoulder - (shoulder - lip) * soft / fmax(br, 0.01) }
+        _ => Cut { x: wr, z: lip, edge: 0.8 }
+    }
+}
+
+/// Which paint each strip of the section takes: 0 and 1 are the two facets, 2 the cutting bevel.
+fn zone(strip: u64) -> f32 {
+    if strip == 0 || strip == 9 { 2.0 } else if strip < 5 { 0.0 } else { 1.0 }
+}
+
+/// Outward normal of the front face in the plane of the section, for the strip that starts at `from`.
+fn strip_normal(y: f32, from: u64) -> V3 {
+    let a = section(y, from)
+    let b = section(y, from + 1)
+    v3(a.z - b.z, b.x - a.x, 0.0).unit()
+}
+
+fn blade_point(y: f32, c: Cut, side: f32) -> V3 { v3(c.x, y, c.z * side) }
+
+/// The rounded strips between facets blend the normals of their two neighbors.
+fn strip_blends(strip: u64) -> bool { strip == 1 || strip == 2 || strip == 4 || strip == 5 || strip == 7 || strip == 8 }
+
+fn flat_strip(strip: u64) -> u64 {
+    if strip == 1 || strip == 2 { 0 } else if strip == 4 || strip == 5 { 3 } else { 6 }
+}
+
+/// The normal as x across and y out of the face.
+fn corner_normal(y: f32, strip: u64, end: u64) -> V3 {
+    if !strip_blends(strip) { return strip_normal(y, strip) }
+    let before = flat_strip(strip)
+    // The first half of a rounded strip goes from `before` to the middle, the second on to the next facet.
+    let second = strip == 2 || strip == 5 || strip == 8
+    let w = if second { 0.5 + 0.5 * end.to_f32() } else { 0.5 * end.to_f32() }
+    let a = strip_normal(y, before)
+    let b = strip_normal(y, before + 3)
+    a.add(b.sub(a).scale(w)).unit()
+}
+
+fn blade(mut m: Mesh) {
+    let paint = Paint { color: STEEL, material: STEEL_ID }
+    let step = BLADE_TOP / BLADE_STATIONS.to_f32()
+    for i in 0..BLADE_STATIONS {
+        let low = i.to_f32() * step
+        let high = low + step
+        let mid = low + step * 0.5
+        for face in 0..2 {
+            let side: f32 = if face == 0 { 1.0 } else { -1.0 }
+            for strip in 0..CUTS - 1 {
+                let marks_zone = zone(strip)
+                let ids: [u32; 4] = [0; 4]
+                for corner in 0..4 {
+                    let y = if corner < 2 { low } else { high }
+                    let end = if corner == 1 || corner == 2 { 1 } else { 0 }
+                    let c = section(y, strip + end)
+                    // Tilt the section normal by the slope of the outline, so chips and tip catch light.
+                    let flat = corner_normal(mid, strip, end)
+                    let slope = (section(high, strip + end).x - section(low, strip + end).x) / step
+                    let n = v3(flat.x, -flat.x * slope, flat.y * side).unit()
+                    let ao = 0.45 + 0.55 * smooth(0.0, 0.34, GUARD_Y - 0.14 - y)
+                    ids[corner] = m.vertex(blade_point(y, c, side), n, paint, Mark { ao, edge: c.edge, extra: marks_zone })
+                }
+                m.quad(ids[0], ids[1], ids[2], ids[3])
+            }
+        }
+        // The thick lip of each cutting edge.
+        for edge in 0..2 {
+            let at: u64 = if edge == 0 { 0 } else { CUTS - 1 }
+            let out: f32 = if edge == 0 { -1.0 } else { 1.0 }
+            let a = section(low, at)
+            let b = section(high, at)
+            let slope = (b.x - a.x) / step
+            let n = v3(out, -out * slope, 0.0).unit()
+            let mark = Mark { ao: 1.0, edge: 0.55, extra: 2.0 }
+            let p = m.vertex(v3(a.x, low, a.z), n, paint, mark)
+            let q = m.vertex(v3(a.x, low, -a.z), n, paint, mark)
+            let r = m.vertex(v3(b.x, high, -b.z), n, paint, mark)
+            let s = m.vertex(v3(b.x, high, b.z), n, paint, mark)
+            m.quad(p, q, r, s)
+        }
+    }
+}
+
+fn droop(x: f32) -> f32 {
+    let u = fabs(x) / GUARD_HALF
+    GUARD_Y - GUARD_DROOP * u * u
+}
+
+/// The cross guard: a fat rounded bar that bends toward the blade.
+fn guard_bar(mut m: Mesh) {
+    let paint = Paint { color: GOLD, material: GOLD_ID }
+    let cols: u64 = 40
+    let rows: u64 = 49
+    let points: Vec<V3> = []
+    let marks: Vec<Mark> = []
+    for i in 0..rows {
+        let x = (i.to_f32() / (rows - 1).to_f32() * 2.0 - 1.0) * GUARD_HALF
+        let u = fabs(x) / GUARD_HALF
+        let flare = smooth(0.62, 0.98, u)
+        let waist = 1.0 - smooth(0.25, 0.6, u) * (1.0 - flare) * 0.2
+        let hy = (0.155 + 0.05 * flare) * waist
+        let hz = 0.2 - 0.05 * u + 0.02 * flare
+        let slope = -2.0 * GUARD_DROOP * x / (GUARD_HALF * GUARD_HALF)
+        let along = v3(1.0, slope, 0.0).unit()
+        let up = v3(-along.y, along.x, 0.0)
+        for j in 0..cols {
+            let a = j.to_f32() / cols.to_f32() * std.f32.TAU
+            let c = fcos(a)
+            let s = fsin(a)
+            // A superellipse: flat faces with wide soft corners.
+            let cy = std.f32.signum(c) * std.f32.pow(fabs(c), 0.55)
+            let sz = std.f32.signum(s) * std.f32.pow(fabs(s), 0.55)
+            points.push(v3(x, droop(x), 0.0).add(up.scale(cy * hy)).add(v3(0.0, 0.0, sz * hz)))
+            let corner = smooth(0.80, 1.0, fabs(fsin(a * 2.0)))
+            let ao = 0.55 + 0.45 * smooth(0.38, 0.55, fabs(x))
+            marks.push(Mark { ao, edge: corner, extra: 0.0 })
+        }
+    }
+    surface(mut m, points, marks, cols, paint)
+}
+
+fn guard(mut m: Mesh) {
+    let gold = Paint { color: GOLD, material: GOLD_ID }
+    guard_bar(mut m)
+    for side in 0..2 {
+        let s: f32 = if side == 0 { -1.0 } else { 1.0 }
+        let tip = v3(s * (GUARD_HALF + 0.07), droop(GUARD_HALF) - 0.035, 0.0)
+        ball(mut m, tip, 0.225, 0.95, gold)
+        ball(mut m, tip.add(v3(s * 0.19, -0.085, 0.0)), 0.095, 1.0, gold)
+        for face in 0..2 {
+            let f: f32 = if face == 0 { 1.0 } else { -1.0 }
+            let x = s * 0.64
+            let dome: [Ring; 6] = [ring(0.112, -0.03, 0.0, 0.5), ring(0.104, 0.012, 0.0, 0.75), ring(0.088, 0.04, 0.9, 1.0), ring(0.063, 0.068, 0.0, 1.0), ring(0.032, 0.084, 0.0, 1.0), ring(0.002, 0.09, 0.0, 1.0)]
+            turn(mut m, facing(v3(x, droop(x), f * 0.163), f, 20), dome, gold)
+        }
+    }
+    // The boss that holds the gem.
+    let boss: [Ring; 12] = [ring(0.02, -0.265, 0.0, 0.6), ring(0.26, -0.265, 0.0, 0.6), ring(0.278, -0.315, 1.0, 1.0), ring(0.335, -0.31, 0.0, 1.0), ring(0.388, -0.25, 0.8, 1.0), ring(0.408, -0.1, 0.0, 0.85), ring(0.408, 0.1, 0.0, 0.85), ring(0.388, 0.25, 0.8, 1.0), ring(0.335, 0.31, 0.0, 1.0), ring(0.278, 0.315, 1.0, 1.0), ring(0.26, 0.265, 0.0, 0.6), ring(0.02, 0.265, 0.0, 0.6)]
+    turn(mut m, facing(v3(0.0, GUARD_Y + 0.015, 0.0), 1.0, 40), boss, gold)
+    gem(mut m, v3(0.0, GUARD_Y + 0.015, 0.265), 0.262, 0.16, 1.0)
+    gem(mut m, v3(0.0, GUARD_Y + 0.015, -0.265), 0.262, 0.16, -1.0)
+}
+
+fn facet(mut m: Mesh, a: V3, b: V3, c: V3, center: V3, radius: f32, out: V3) {
+    let n = b.sub(a).cross(c.sub(a)).unit()
+    let normal = if n.dot(out) < 0.0 { n.scale(-1.0) } else { n }
+    let paint = Paint { color: GEM, material: GEM_ID }
+    let ra = v3(a.x - center.x, a.y - center.y, 0.0).length() / radius
+    let rb = v3(b.x - center.x, b.y - center.y, 0.0).length() / radius
+    let rc = v3(c.x - center.x, c.y - center.y, 0.0).length() / radius
+    let i = m.vertex(a, normal, paint, Mark { extra: ra })
+    let j = m.vertex(b, normal, paint, Mark { extra: rb })
+    let k = m.vertex(c, normal, paint, Mark { extra: rc })
+    m.triangle(i, j, k)
+}
+
+/// A point of a ring of the gem, `corner` counted in eighths of a turn.
+fn gem_point(center: V3, corner: f32, r: f32, h: f32) -> V3 {
+    let a = corner / 8.0 * std.f32.TAU
+    center.add(v3(fcos(a) * r, fsin(a) * r, h))
+}
+
+/// A brilliant cut with eight sides: girdle, a turned crown ring and a flat table.
+fn gem(mut m: Mesh, center: V3, radius: f32, height: f32, face: f32) {
+    let out = v3(0.0, 0.0, face)
+    let top = center.add(v3(0.0, 0.0, height * face))
+    let crown = radius * 0.66
+    let rise = height * 0.8 * face
+    for j in 0..8 {
+        let k = j.to_f32()
+        let g0 = gem_point(center, k, radius, 0.0)
+        let g1 = gem_point(center, k + 1.0, radius, 0.0)
+        let c0 = gem_point(center, k + 0.5, crown, rise)
+        let prev = gem_point(center, k + 7.5, crown, rise)
+        facet(mut m, g0, g1, c0, center, radius, g0.sub(center).add(out.scale(radius)))
+        facet(mut m, g0, c0, prev, center, radius, g0.sub(center).add(out.scale(radius)))
+        facet(mut m, prev, c0, top, center, radius, out)
+    }
+}
+
+/// Leather bands, each one lapping over the next, tilted as a real wrap.
+fn grip(mut m: Mesh) {
+    let core = Paint { color: LEATHER_DARK, material: LEATHER_ID }
+    let leather = Paint { color: LEATHER, material: LEATHER_ID }
+    let gold = Paint { color: GOLD, material: GOLD_ID }
+    let origin = v3(0.0, 0.0, 0.0)
+    let inner: [Ring; 2] = [ring(0.16, GUARD_Y, 0.0, 0.6), ring(0.16, POMMEL_Y - 0.2, 0.0, 0.6)]
+    turn(mut m, upright(origin, 24), inner, core)
+    for i in 0..4 {
+        let y = GUARD_Y + 0.59 + i.to_f32() * 0.158
+        let band: [Ring; 8] = [ring(0.16, -0.095, 0.0, 0.5), ring(0.245, -0.092, 0.0, 0.75), ring(0.278, -0.065, 0.75, 1.0), ring(0.28, -0.02, 0.0, 1.0), ring(0.258, 0.035, 0.0, 0.95), ring(0.222, 0.078, 0.0, 0.7), ring(0.19, 0.098, 0.0, 0.45), ring(0.16, 0.1, 0.0, 0.35)]
+        let at = upright(v3(0.0, y, 0.0), 32)
+        turn(mut m, Lathe { tilt: 0.045, ..at }, band, leather)
+    }
+    let collar: [Ring; 8] = [ring(0.19, -0.085, 0.0, 0.6), ring(0.29, -0.08, 0.0, 0.8), ring(0.33, -0.052, 1.0, 1.0), ring(0.336, 0.0, 0.0, 1.0), ring(0.33, 0.052, 1.0, 1.0), ring(0.29, 0.08, 0.0, 0.8), ring(0.22, 0.088, 0.0, 0.6), ring(0.16, 0.09, 0.0, 0.5)]
+    turn(mut m, upright(v3(0.0, GUARD_Y + 0.47, 0.0), 32), collar, gold)
+    turn(mut m, upright(v3(0.0, GUARD_Y + 1.17, 0.0), 32), collar, gold)
+}
+
+fn pommel(mut m: Mesh) {
+    let gold = Paint { color: GOLD, material: GOLD_ID }
+    let at = upright(v3(0.0, POMMEL_Y, 0.0), 40)
+    let body: [Ring; 11] = [ring(0.15, -0.27, 0.0, 0.5), ring(0.25, -0.235, 0.0, 0.7), ring(0.35, -0.175, 0.7, 0.9), ring(0.412, -0.085, 0.0, 1.0), ring(0.432, 0.0, 0.0, 1.0), ring(0.412, 0.085, 0.0, 1.0), ring(0.35, 0.175, 0.9, 1.0), ring(0.27, 0.23, 0.0, 1.0), ring(0.17, 0.262, 0.0, 1.0), ring(0.09, 0.27, 0.0, 0.8), ring(0.002, 0.272, 0.0, 0.8)]
+    turn(mut m, Lathe { squash: 0.7, ..Lathe { side: v3(0.0, 0.0, 1.0), ..at } }, body, gold)
+    ball(mut m, v3(0.0, POMMEL_Y + 0.315, 0.0), 0.115, 1.0, gold)
+    for face in 0..2 {
+        let f: f32 = if face == 0 { 1.0 } else { -1.0 }
+        let bezel: [Ring; 4] = [ring(0.215, -0.06, 0.0, 0.7), ring(0.208, 0.035, 0.9, 1.0), ring(0.165, 0.05, 0.0, 1.0), ring(0.148, 0.01, 0.0, 0.5)]
+        turn(mut m, facing(v3(0.0, POMMEL_Y, f * 0.29), f, 32), bezel, gold)
+        gem(mut m, v3(0.0, POMMEL_Y, f * 0.30), 0.155, 0.095, f)
+    }
+}
+
+pub fn build_sword(mut m: Mesh) {
+    blade(mut m)
+    guard(mut m)
+    grip(mut m)
+    pommel(mut m)
+}

@@ -1,0 +1,87 @@
+/// The functions that JavaScript calls. JavaScript owns every buffer and lends it on each call.
+namespace cat
+
+/// Bytes that JavaScript reserves for the state; far above the size of `State`.
+pub const STATE_BYTES: u32 = 4096
+
+/// Sizes that JavaScript needs to allocate its buffers.
+@export("cat_sizes")
+pub fn cat_sizes(small: u32, mut out: [u32]) {
+    if out.len() < 20 { return }
+    let narrow = small != 0
+    out[0] = if narrow { 20_000 } else { 36_000 }
+    out[1] = if narrow { 120_000 } else { 216_000 }
+    out[2] = MODEL_FLOATS.to_u32()
+    out[3] = STATIC_FLOATS.to_u32()
+    out[4] = DYNAMIC_FLOATS.to_u32()
+    out[5] = if narrow { HAIRS_SMALL.to_u32() } else { HAIRS.to_u32() }
+    out[6] = HAIR_FLOATS.to_u32()
+    out[7] = if narrow { SHELLS_SMALL } else { SHELLS }
+    out[8] = 1100
+    out[9] = 7000
+    out[10] = 4000
+    out[11] = 23_000
+    out[12] = WHISKER_VERTICES.to_u32()
+    out[13] = PARTICLES.to_u32()
+    out[14] = UNIFORMS.to_u32()
+    out[15] = STATE_BYTES
+    out[16] = INPUT_FLOATS.to_u32()
+    out[17] = EVENT_FLOATS.to_u32()
+}
+
+@export("cat_coat")
+pub fn cat_coat(small: u32, mut model: [f32], mut statics: [f32], mut indices: [u32], mut counts: [u32]) {
+    build_coat(small != 0, mut model, mut statics, mut indices, mut counts)
+}
+
+@export("cat_eyes")
+pub fn cat_eyes(mut verts: [f32], mut indices: [u32], mut counts: [u32]) { build_eyes(mut verts, mut indices, mut counts) }
+
+@export("cat_cushion")
+pub fn cat_cushion(mut verts: [f32], mut indices: [u32], mut counts: [u32]) { build_cushion(mut verts, mut indices, mut counts) }
+
+@export("cat_hairs")
+pub fn cat_hairs(model: [f32], indices: [u32], mut hairs: [f32], mut counts: [u32]) { build_hairs(model, indices, mut hairs, mut counts) }
+
+@export("cat_frame")
+pub fn cat_frame(
+    mut state: State,
+    mut zoom: [f32],
+    input: [f32],
+    model: [f32],
+    mut dynamic: [f32],
+    mut strokes: [f32],
+    mut particles: [f32],
+    mut uniforms: [f32],
+    mut events: [f32]
+) {
+    frame(mut state, mut zoom, input, model, mut dynamic, mut strokes, mut particles, mut uniforms, mut events)
+}
+
+/// Anchor: the compiler only keeps in the .wasm what the root can reach.
+@export("cat_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let sizes: [u32; 20] = [0; 20]
+        let counts: [u32; 10] = [0; 10]
+        let model: [f32; 16] = [0.0; 16]
+        let statics: [f32; 8] = [0.0; 8]
+        let indices: [u32; 6] = [0; 6]
+        let small: [f32; 16] = [0.0; 16]
+        let zoom: [f32; 4] = [0.0; 4]
+        let state = State {}
+        cat_sizes(0, mut sizes)
+        cat_coat(0, mut model, mut statics, mut indices, mut counts)
+        cat_eyes(mut small, mut indices, mut counts)
+        cat_cushion(mut small, mut indices, mut counts)
+        cat_hairs(model, indices, mut small, mut counts)
+        let input: [f32; 16] = [0.0; 16]
+        let strokes: [f32; 16] = [0.0; 16]
+        let particles: [f32; 16] = [0.0; 16]
+        let uniforms: [f32; 16] = [0.0; 16]
+        let events: [f32; 16] = [0.0; 16]
+        cat_frame(mut state, mut zoom, input, model, mut statics, mut strokes, mut particles, mut uniforms, mut events)
+        return sizes[0] + counts[0]
+    }
+    0
+}

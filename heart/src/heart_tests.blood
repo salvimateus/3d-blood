@@ -1,0 +1,44 @@
+namespace heart
+
+test "the atria contract before the ventricles, once per beat" {
+    let period: f32 = 60.0 / BEATS_PER_MINUTE
+    let atria = beat_at(period * 0.11)
+    let ventricles = beat_at(period * 0.32)
+    assert atria.atrial > 0.9 && atria.ventricle < 0.05
+    assert ventricles.ventricle > 0.9 && ventricles.atrial < 0.05
+    assert std.f32.abs(beat_at(period * 3.32).ventricle - ventricles.ventricle) < 0.001
+}
+
+test "a second, weaker pulse follows the contraction" {
+    let period: f32 = 60.0 / BEATS_PER_MINUTE
+    let lub = beat_at(period * 0.26).kick
+    let between = beat_at(period * 0.42).kick
+    let dub = beat_at(period * 0.57).kick
+    assert lub > dub && dub > between + 0.3
+}
+
+test "particles never end up inside the obstacle" {
+    // A sphere stands in for the heart.
+    let field: Vec<f32> = Vec.filled<f32>(FIELD_SIDE * FIELD_SIDE * FIELD_SIDE, 0.0)
+    let step = FIELD_HALF * 2.0 / (FIELD_SIDE - 1).to_f32()
+    for z in 0..FIELD_SIDE {
+        for y in 0..FIELD_SIDE {
+            for x in 0..FIELD_SIDE {
+                let p = v3(x.to_f32() * step - FIELD_HALF, y.to_f32() * step - FIELD_HALF, z.to_f32() * step - FIELD_HALF)
+                field[(z * FIELD_SIDE + y) * FIELD_SIDE + x] = p.length() - 2.2
+            }
+        }
+    }
+    let particles: Vec<f32> = Vec.filled<f32>(200 * PARTICLE_FLOATS, 0.0)
+    seed_particles(mut particles, field, 80)
+    for i in 0..600 {
+        move_particles(mut particles, field, i.to_f32() / 60.0, 1.0 / 60.0, 1.0)
+    }
+    let closest: f32 = 9.0
+    for i in 0..200 {
+        let o = i * PARTICLE_FLOATS
+        let p = v3(particles[o], particles[o + 1], particles[o + 2])
+        closest = std.f32.min(closest, p.sub(CENTER).length() - 2.2 - particles[o + 6])
+    }
+    assert closest > 0.05
+}

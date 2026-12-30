@@ -1,0 +1,8 @@
+/// A furry kitten: Blood owns geometry, motion, behavior and camera; the browser only draws.
+Package {
+    name: "cat"
+    toolchain: "0.0.26"
+    entry: "cat.root"
+    caps: []
+    ffi: Ffi { symbols: ["cat_*"] }
+}

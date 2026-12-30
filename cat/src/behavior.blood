@@ -1,0 +1,634 @@
+/// What the kitten feels and does: the state machine, its springs and its little timers.
+namespace cat
+
+pub const M_IDLE: u32 = 0
+pub const M_FOLLOW: u32 = 1
+pub const M_BAT: u32 = 2
+pub const M_PET: u32 = 3
+pub const M_BOOP: u32 = 4
+pub const M_SLEEP: u32 = 5
+pub const M_YAWN: u32 = 6
+pub const M_HOP: u32 = 7
+
+pub const STEP: f32 = 1.0 / 60.0
+pub const PARTICLES: u64 = 10
+pub const PARTICLE_SLOTS: u64 = 6
+
+@repr(C)
+@derive(Copy)
+pub struct Spring {
+    x: f32 = 0.0
+    v: f32 = 0.0
+}
+
+/// Damped spring toward `goal`; `w` is the speed in radians per second.
+pub fn Spring.step(mut s: Spring, goal: f32, w: f32, damping: f32, dt: f32) {
+    s.v += (w * w * (goal - s.x) - 2.0 * damping * w * s.v) * dt
+    s.x += s.v * dt
+}
+
+/// Everything that lasts between frames. JavaScript only lends the memory, zeroed at start.
+@repr(C)
+pub struct State {
+    ready: u32 = 0
+    mode: u32 = 0
+    mode_time: f32 = 0.0
+    time: f32 = 0.0
+    pending: f32 = 0.0
+    idle: f32 = 0.0
+    seed: u32 = 0
+    // Cursor memory.
+    last: V3 = V3 {}
+    had_cursor: u32 = 0
+    speed: f32 = 0.0
+    drag_x: f32 = 0.0
+    drag_y: f32 = 0.0
+    nose_time: f32 = 0.0
+    over_left: f32 = 0.0
+    over_time: f32 = 0.0
+    // Timers.
+    pet_timer: f32 = 0.0
+    pet_left: f32 = 0.0
+    excitement: f32 = 0.0
+    bat_left: f32 = 0.0
+    boop_cool: f32 = 0.0
+    boops: u32 = 0
+    clicks: u32 = 0
+    yawned: u32 = 0
+    blink_in: f32 = 0.0
+    blink_time: f32 = 0.0
+    slow_blink: f32 = 0.0
+    wink_in: f32 = 0.0
+    twitch: f32 = 0.0
+    twitch_side: f32 = 0.0
+    look_in: f32 = 0.0
+    look_x: f32 = 0.0
+    look_y: f32 = 0.0
+    tilt_in: f32 = 0.0
+    tilt: f32 = 0.0
+    swipe: f32 = 0.0
+    paw_side: f32 = 0.0
+    breath_phase: f32 = 0.0
+    tail_phase: f32 = 0.0
+    spawn_in: f32 = 0.0
+    meows: u32 = 0
+    hit: V3 = V3 {}
+    // Smoothed pose.
+    eye_x: Spring = Spring {}
+    eye_y: Spring = Spring {}
+    yaw: Spring = Spring {}
+    pitch: Spring = Spring {}
+    roll: Spring = Spring {}
+    lean: Spring = Spring {}
+    push_x: Spring = Spring {}
+    push_y: Spring = Spring {}
+    head_drop: Spring = Spring {}
+    lids: Spring = Spring {}
+    /// What the face shows, which skips through the half shut positions.
+    shown_lids: f32 = 0.0
+    happy: Spring = Spring {}
+    pupil: Spring = Spring {}
+    ear_left: Spring = Spring {}
+    ear_right: Spring = Spring {}
+    ear_out: Spring = Spring {}
+    cross: Spring = Spring {}
+    mouth: Spring = Spring {}
+    crouch: Spring = Spring {}
+    lift: Spring = Spring {}
+    paw_lx: Spring = Spring {}
+    paw_ly: Spring = Spring {}
+    paw_lz: Spring = Spring {}
+    paw_rx: Spring = Spring {}
+    paw_ry: Spring = Spring {}
+    paw_rz: Spring = Spring {}
+    purr: Spring = Spring {}
+    brush: Spring = Spring {}
+    sway: Spring = Spring {}
+    whisker: Spring = Spring {}
+    /// x, y, z, age, kind (1 heart, 2 sleep letter), seed per particle.
+    particles: [f32; 60] = [0.0; 60]
+}
+
+/// The cursor as one ray, plus the clicks of this frame.
+@derive(Copy)
+pub struct Cursor {
+    origin: V3
+    direction: V3
+    present: bool
+    down: bool
+    clicked: bool
+    reduced: bool
+    /// A forced mode from the query string, or -1.
+    forced: i32
+}
+
+/// Where the ray crosses the plane at depth `z`.
+pub fn Cursor.at(c: Cursor, z: f32) -> V3 {
+    let t = (z - c.origin.z) / c.direction.z
+    c.origin.add(c.direction.scale(t))
+}
+
+/// Distance along the ray to a ball, or a large number when it misses.
+fn Cursor.ball(c: Cursor, center: V3, radius: f32) -> f32 {
+    let o = c.origin.sub(center)
+    let b = o.dot(c.direction)
+    let h = b * b - (o.dot(o) - radius * radius)
+    if h < 0.0 { 1000.0 } else { 0.0 - b - std.f32.sqrt(h) }
+}
+
+fn Cursor.gap(c: Cursor, p: V3) -> f32 {
+    let o = p.sub(c.origin)
+    o.sub(c.direction.scale(o.dot(c.direction))).length()
+}
+
+@derive(Copy)
+pub struct Sense {
+    on_head: bool
+    on_body: bool
+    on_nose: bool
+    near: bool
+    /// Point of the coat under the cursor.
+    hit: V3
+}
+
+pub fn sense(c: Cursor) -> Sense {
+    let head = c.ball(v3(0.0, 1.20, 0.12), 0.63)
+    let ears = fmin(c.ball(v3(0.41, 1.71, 0.06), 0.19), c.ball(v3(-0.41, 1.71, 0.06), 0.19))
+    let body = fmin(c.ball(v3(0.0, 0.66, 0.02), 0.44), c.ball(v3(0.0, 0.32, -0.02), 0.52))
+    let near = fmin(fmin(head, ears), body)
+    let on_head = c.present && fmin(head, ears) < 999.0
+    let on_body = c.present && body < 999.0 && !on_head
+    let hit = c.origin.add(c.direction.scale(if near < 999.0 { near } else { 0.0 }))
+    Sense {
+        on_head,
+        on_body,
+        on_nose: c.present && c.gap(v3(0.0, 1.045, 0.65)) < 0.085,
+        near: c.present && c.gap(v3(0.0, 1.0, 0.25)) < 1.55,
+        hit
+    }
+}
+
+fn State.random(mut s: State) -> f32 {
+    s.seed = bump(s.seed)
+    hash2(s.seed, 7)
+}
+
+@overflow(wrap)
+fn bump(x: u32) -> u32 { x + 1 }
+
+pub fn State.enter(mut s: State, mode: u32) {
+    if s.mode != mode {
+        s.mode = mode
+        s.mode_time = 0.0
+    }
+}
+
+fn State.init(mut s: State) {
+    s.ready = 1
+    s.mode = M_FOLLOW
+    s.blink_in = 1.8
+    s.tilt_in = 4.0
+    s.wink_in = 3.0
+    s.paw_side = 1.0
+    s.pupil.x = 0.6
+    s.paw_lx.x = 0.0 - PAW.x
+    s.paw_ly.x = PAW.y
+    s.paw_lz.x = PAW.z
+    s.paw_rx.x = PAW.x
+    s.paw_ry.x = PAW.y
+    s.paw_rz.x = PAW.z
+}
+
+/// Picks the mode of this step from the cursor.
+fn State.decide(mut s: State, c: Cursor, see: Sense, dt: f32) {
+    let present = c.present
+    let moving = present && s.speed > 0.06
+    let over = see.on_head || see.on_body
+    s.boop_cool = fmax(s.boop_cool - dt, 0.0)
+    let resting_on_nose = see.on_nose && s.speed < BOOP_SPEED
+    s.nose_time = if !see.on_nose { 0.0 } else if resting_on_nose { s.nose_time + dt } else { fmin(s.nose_time, 0.0) }
+    // A hand that leaves the coat for an instant, at the end of a stroke, is still stroking.
+    s.over_time = if over { s.over_time + dt } else { 0.0 }
+    s.over_left = if over { 0.25 } else { fmax(s.over_left - dt, 0.0) }
+    let touched = s.over_left > 0.0
+
+    if moving || c.down || c.clicked {
+        s.idle = 0.0
+        s.yawned = 0
+    } else {
+        s.idle += dt
+    }
+
+    s.excitement = s.excitement * fexp(0.0 - dt * 2.2)
+    // Only movement off the head asks for play.
+    if see.near && !see.on_head && !c.down { s.excitement += fmin(s.speed, 8.0) * dt * 0.55 }
+
+    if s.mode == M_SLEEP {
+        if (moving && see.near) || c.clicked || (present && s.speed > 0.5) {
+            s.enter(M_FOLLOW)
+            s.meows = bump(s.meows)
+            s.blink_in = 1.4
+            s.idle = 0.0
+        }
+        return
+    }
+
+    let patience: f32 = if s.mode == M_PET { 0.45 } else { 0.16 }
+    if (c.clicked && see.on_nose) || (s.nose_time > patience && s.boop_cool <= 0.0) {
+        // One boop for each visit.
+        s.nose_time = -1000.0
+        s.enter(M_BOOP)
+        s.mode_time = 0.0
+        s.boops = bump(s.boops)
+        s.boop_cool = BOOP_SECONDS + 1.2
+        return
+    }
+    if c.clicked && over {
+        s.clicks = bump(s.clicks)
+        s.meows = bump(s.meows)
+        if s.clicks % 2 == 1 && !c.reduced { s.enter(M_HOP) } else { s.slow_blink = SLOW_BLINK_SECONDS }
+        return
+    }
+    if s.mode == M_BOOP {
+        if s.mode_time < BOOP_SECONDS { return }
+        s.enter(M_FOLLOW)
+    }
+    if s.mode == M_HOP {
+        if s.mode_time < HOP_SECONDS { return }
+        s.enter(M_FOLLOW)
+    }
+
+    // Fast play beside the cat. A hand on the head never starts it.
+    if present && see.near && !see.on_head && !see.on_nose && s.speed > FAST_SPEED && s.excitement > BAT_ENERGY && !c.down && !(s.mode == M_PET && touched) {
+        if s.mode != M_BAT {
+            s.paw_side = if c.at(0.80).x < 0.0 { -1.0 } else { 1.0 }
+            s.swipe = 0.0
+        }
+        s.enter(M_BAT)
+        s.bat_left = BAT_HOLD
+        s.pet_timer = 0.0
+        return
+    }
+    if s.mode == M_BAT {
+        // A gentle hand on the coat ends the game at once.
+        if s.over_time > 0.12 && s.speed < SLOW_SPEED {
+            s.excitement = 0.0
+            s.pet_timer = PET_DELAY * 0.5
+            s.enter(M_FOLLOW)
+        } else {
+            if present && see.near && !see.on_head && s.speed > 1.2 { s.bat_left = BAT_HOLD } else { s.bat_left -= dt }
+            if s.bat_left > 0.0 { return }
+            s.enter(M_FOLLOW)
+        }
+    }
+
+    let stroking = touched && !resting_on_nose && s.speed < SLOW_SPEED && (moving || c.down)
+    s.pet_timer = if stroking { fmin(s.pet_timer + dt, 1.0) } else { fmax(s.pet_timer - dt * 0.6, 0.0) }
+    if s.mode == M_PET {
+        s.excitement = 0.0
+        if stroking { s.pet_left = PET_HOLD } else if touched { s.pet_left -= dt } else { s.pet_left -= dt * 3.0 }
+        if s.pet_left > 0.0 { return }
+        s.enter(M_FOLLOW)
+    } else if s.pet_timer > PET_DELAY && stroking {
+        s.enter(M_PET)
+        s.pet_left = PET_HOLD
+        return
+    }
+
+    if s.mode == M_YAWN {
+        if s.mode_time < YAWN_SECONDS && s.idle > 0.3 { return }
+        s.enter(M_IDLE)
+    }
+    if s.idle > IDLE_SLEEP {
+        s.enter(M_SLEEP)
+    } else if s.idle > IDLE_YAWN && s.yawned == 0 {
+        s.yawned = 1
+        s.enter(M_YAWN)
+    } else if !present || s.idle > IDLE_LOOK {
+        s.enter(M_IDLE)
+    } else {
+        s.enter(M_FOLLOW)
+    }
+}
+
+/// Advances behavior and pose by one fixed step.
+pub fn State.advance(mut s: State, c: Cursor, dt: f32) {
+    if s.ready == 0 { s.init() }
+    s.time += dt
+    s.mode_time += dt
+
+    let spot = c.at(0.6)
+    if c.present && s.had_cursor == 1 {
+        let move_x = spot.x - s.last.x
+        let move_y = spot.y - s.last.y
+        let now = fmin(std.f32.hypot(move_x, move_y) / dt, 12.0)
+        s.speed += (now - s.speed) * (1.0 - fexp(0.0 - dt * 7.0))
+        s.drag_x += (clamp(move_x / dt, -2.0, 2.0) - s.drag_x) * (1.0 - fexp(0.0 - dt * 7.0))
+        s.drag_y += (clamp(move_y / dt, -2.0, 2.0) - s.drag_y) * (1.0 - fexp(0.0 - dt * 7.0))
+    } else {
+        s.speed = 0.0
+    }
+    s.last = spot
+    s.had_cursor = if c.present { 1 } else { 0 }
+
+    let see = sense(c)
+    if c.forced >= 0 {
+        s.enter(c.forced.to_u32())
+        s.speed = if s.mode == M_PET { 0.6 } else if s.mode == M_BAT { 3.0 } else { s.speed }
+    } else {
+        s.decide(c, see, dt)
+    }
+    s.pose(c, see, dt)
+    s.show_lids(dt)
+    s.emit(dt)
+}
+
+/// Moves every spring toward what the mode asks for.
+fn State.pose(mut s: State, c: Cursor, see: Sense, dt: f32) {
+    let mode = s.mode
+    let pace: f32 = if c.reduced { 0.6 } else { 1.0 }
+    let size: f32 = if c.reduced { 0.6 } else { 1.0 }
+    let t = s.mode_time
+
+    // Where to look: the cursor, or a slow wander when nothing calls.
+    let far = c.at(1.7)
+    let watch_x = clamp(far.x / 1.05, -1.0, 1.0)
+    let watch_y = clamp((far.y - 1.17) / 0.95, -1.0, 1.0)
+    s.look_in -= dt
+    if s.look_in <= 0.0 {
+        s.look_in = 1.4 + s.random() * 2.2
+        s.look_x = (s.random() - 0.5) * 1.3
+        s.look_y = (s.random() - 0.5) * 0.7
+    }
+    let wander = mode == M_IDLE || !c.present
+    let gaze_x = if wander { s.look_x } else { watch_x }
+    let gaze_y = if wander { s.look_y } else { watch_y }
+    s.eye_x.step(if mode == M_BOOP { 0.0 } else { gaze_x }, 17.0 * pace, 0.95, dt)
+    s.eye_y.step(if mode == M_BOOP { -0.25 } else { gaze_y }, 17.0 * pace, 0.95, dt)
+
+    // Curious tilt now and then.
+    s.tilt_in -= dt
+    if s.tilt_in <= 0.0 {
+        if s.tilt == 0.0 {
+            s.tilt = if s.random() < 0.5 { -0.20 } else { 0.20 }
+            s.tilt_in = 1.6 + s.random()
+        } else {
+            s.tilt = 0.0
+            s.tilt_in = 3.5 + s.random() * 4.0
+        }
+    }
+
+    // The head follows the eyes, the body follows the head.
+    let yaw = s.eye_x.x * 0.56
+    let pitch = 0.0 - s.eye_y.x * 0.30
+    let roll = if mode == M_FOLLOW { s.tilt } else { 0.0 }
+    let push_x: f32 = 0.0
+    let push_y: f32 = 0.0
+    let drop: f32 = 0.0
+    let lids: f32 = 0.0
+    let happy: f32 = 0.0
+    let pupil: f32 = 0.66
+    let ears_out: f32 = 0.0
+    let cross: f32 = 0.0
+    let mouth: f32 = 0.0
+    let crouch: f32 = 0.0
+    let lift: f32 = 0.0
+    let purr: f32 = 0.0
+    let sway: f32 = 0.45
+    let whisker: f32 = 0.0
+    let w: f32 = 7.0
+    let lean: f32 = s.yaw.x * 0.30
+
+    if mode == M_FOLLOW {
+        pupil = if see.near { 0.80 } else { 0.64 }
+    } else if mode == M_IDLE {
+        yaw = yaw * 0.65
+        pupil = 0.62
+        sway = 0.9
+        w = 4.0
+        lids = smooth(6.0, 10.0, s.idle) * 0.30
+    } else if mode == M_BAT {
+        pupil = 1.0
+        crouch = 0.65
+        sway = 1.0
+        whisker = 1.0
+        w = 9.0
+        pitch = pitch * 0.6 + 0.05
+        yaw = yaw * 0.75
+        let spot = c.at(0.80)
+        let x = clamp(spot.x, -0.8, 0.8)
+        lean = x * 1.1
+        roll = 0.0 - x * 0.12
+        push_x = x * 0.10
+        push_y = clamp(spot.y - 1.17, -0.6, 0.3) * 0.08
+    } else if mode == M_PET {
+        let spot = c.at(0.6)
+        let x = if c.present { clamp(spot.x, -0.8, 0.8) } else { 0.0 }
+        let y = if c.present { clamp(spot.y - 1.17, -0.7, 0.7) } else { 0.0 }
+        // The head pushes into the hand and tilts with it.
+        let lean = clamp(x * 2.2, -1.0, 1.0)
+        yaw = lean * 0.12
+        pitch = 0.0 - y * 0.20 - 0.05
+        roll = 0.0 - lean * 0.21
+        push_x = lean * 0.075
+        push_y = y * 0.07
+        lids = smooth(0.0, 0.7, t)
+        happy = 1.0
+        pupil = 0.5
+        ears_out = 0.14
+        purr = 1.0
+        sway = 0.5
+        w = 4.5
+    } else if mode == M_BOOP {
+        cross = if t < 0.55 { 1.15 } else { 0.0 }
+        pupil = 0.92
+        yaw = 0.0
+        pitch = 0.02
+        lids = if t > 0.62 && t < 0.80 { 1.0 } else { 0.0 }
+        w = 10.0
+        if s.boops % 2 == 0 {
+            // Every second boop ends in a tiny sneeze.
+            if t > 0.55 && t < 0.78 { pitch = -0.16 }
+            if t >= 0.78 && t < 1.05 {
+                pitch = 0.30
+                lids = 1.0
+                mouth = 0.35
+                drop = 0.02
+                w = 18.0
+            }
+        }
+    } else if mode == M_SLEEP {
+        yaw = 0.10
+        pitch = 0.20
+        roll = 0.24
+        drop = 0.085
+        lids = 1.0
+        happy = 0.0
+        pupil = 0.45
+        ears_out = 0.22
+        sway = 0.08
+        w = 1.8
+    } else if mode == M_YAWN {
+        let open = smooth(0.15, 0.85, t) * smooth(YAWN_SECONDS - 0.2, YAWN_SECONDS - 0.9, t)
+        mouth = open
+        lids = open
+        pitch = 0.0 - 0.22 * open
+        yaw = yaw * 0.3
+        ears_out = 0.2 * open
+        w = 5.0
+    } else if mode == M_HOP {
+        let k = clamp01(t / HOP_SECONDS)
+        lift = if k < 0.18 { 0.0 } else { HOP_HEIGHT * fsin((k - 0.18) / 0.82 * std.f32.PI) }
+        crouch = if k < 0.18 { 0.9 } else { 0.0 }
+        // Surprised: wide eyes and a big pupil.
+        pupil = 1.0
+        w = 9.0
+    }
+
+    // A slow blink is a kitten's way to say it loves you.
+    if s.slow_blink > 0.0 {
+        s.slow_blink = fmax(s.slow_blink - dt, 0.0)
+        let k = 1.0 - s.slow_blink / SLOW_BLINK_SECONDS
+        lids = fmax(lids, smooth(0.0, 0.35, k) * smooth(0.95, 0.6, k))
+        happy = 1.0
+    }
+
+    s.yaw.step(yaw * size, w * pace, 0.82, dt)
+    s.pitch.step(pitch * size, w * pace, 0.82, dt)
+    s.roll.step(roll * size, w * 0.75 * pace, 0.75, dt)
+    s.lean.step(lean * size, (if mode == M_BAT { 7.0 } else { 2.6 }) * pace, 0.9, dt)
+    s.push_x.step(push_x * size, 4.0 * pace, 0.9, dt)
+    s.push_y.step(push_y * size, 4.0 * pace, 0.9, dt)
+    s.head_drop.step(drop, (if mode == M_BOOP { 16.0 } else { 3.0 }) * pace, 0.85, dt)
+
+    // Blinks come at irregular times.
+    s.blink_in -= dt
+    if s.blink_in <= 0.0 {
+        s.blink_in = 2.2 + s.random() * 4.0
+        if s.random() < 0.18 { s.blink_in = 0.32 }
+        s.blink_time = 0.17
+    }
+    s.blink_time = fmax(s.blink_time - dt, 0.0)
+    s.lids.step(lids, (if mode == M_SLEEP { 2.2 } else { 9.0 }) * pace, 1.0, dt)
+    s.happy.step(happy, 12.0, 1.0, dt)
+    s.pupil.step(pupil, 6.0 * pace, 0.8, dt)
+    s.cross.step(cross, 14.0 * pace, 0.85, dt)
+    s.mouth.step(mouth, 12.0, 1.0, dt)
+    s.crouch.step(crouch * size, 10.0 * pace, 0.8, dt)
+    s.lift.step(lift, 30.0, 0.9, dt)
+    s.purr.step(purr, 3.0, 1.0, dt)
+    s.sway.step(sway * size, 2.0, 1.0, dt)
+    s.whisker.step(whisker, 8.0, 0.7, dt)
+    s.ear_out.step(ears_out, 6.0 * pace, 0.8, dt)
+
+    // Ears turn to the sound of the cursor, and twitch on their own.
+    s.wink_in -= dt
+    if s.wink_in <= 0.0 {
+        s.wink_in = 2.0 + s.random() * 5.0
+        s.twitch = 0.22
+        s.twitch_side = if s.random() < 0.5 { -1.0 } else { 1.0 }
+    }
+    s.twitch = fmax(s.twitch - dt, 0.0)
+    let hearing = if c.present && mode != M_SLEEP { watch_x } else { 0.0 }
+    let flick = fsin(s.twitch / 0.22 * std.f32.PI) * 0.30
+    s.ear_left.step(hearing * 0.34 + (if s.twitch_side < 0.0 { flick } else { 0.0 }), 16.0 * pace, 0.7, dt)
+    s.ear_right.step(hearing * 0.34 - (if s.twitch_side > 0.0 { flick } else { 0.0 }), 16.0 * pace, 0.7, dt)
+
+    s.paws(c, dt, pace)
+
+    // The hand on the coat.
+    let touching = (see.on_head || see.on_body) && !(see.on_nose && s.speed < BOOP_SPEED) && mode != M_BAT
+    if touching {
+        s.hit = if s.brush.x < 0.05 { see.hit } else { s.hit.mix(see.hit, 1.0 - fexp(0.0 - dt * 18.0)) }
+    }
+    s.brush.step(if touching { 1.0 } else { 0.0 }, 9.0, 0.55, dt)
+
+    s.breath_phase += dt * (if mode == M_SLEEP { 1.5 } else if mode == M_BAT { 4.5 } else { 2.3 })
+    s.tail_phase += dt * (if mode == M_BAT { 4.2 } else if mode == M_SLEEP { 0.8 } else { 1.7 }) * pace
+}
+
+/// The batting paw goes to the cursor itself and never through the body.
+fn State.paws(mut s: State, c: Cursor, dt: f32, pace: f32) {
+    let batting = s.mode == M_BAT
+    let side = s.paw_side
+    let goal_x = side * PAW.x
+    let goal_y = PAW.y
+    let goal_z = PAW.z
+    let speed: f32 = 9.0
+    if batting {
+        s.swipe += dt / (SWIPE_SECONDS / pace)
+        let k = std.f32.fract(s.swipe)
+        let reach = smooth(0.0, 0.42, k) * smooth(1.0, 0.60, k)
+        let target = paw_target(c, side)
+        let ready = v3(side * 0.30, 0.66, 0.72)
+        let goal = ready.mix(target, 0.30 + 0.70 * reach)
+        goal_x = goal.x
+        goal_y = goal.y
+        goal_z = goal.z
+        speed = 20.0
+        // Change paws between swipes when the cursor crosses over.
+        let x = c.at(0.80).x
+        if reach < 0.15 && x * side < -0.22 { s.paw_side = 0.0 - side }
+    }
+    let right = side > 0.0
+    s.paw_rx.step(if right { goal_x } else { PAW.x }, speed * pace, 0.85, dt)
+    s.paw_ry.step(if right { goal_y } else { PAW.y }, speed * pace, 0.85, dt)
+    s.paw_rz.step(if right { goal_z } else { PAW.z }, speed * 1.35 * pace, 0.95, dt)
+    s.paw_lx.step(if right { 0.0 - PAW.x } else { goal_x }, speed * pace, 0.85, dt)
+    s.paw_ly.step(if right { PAW.y } else { goal_y }, speed * pace, 0.85, dt)
+    s.paw_lz.step(if right { PAW.z } else { goal_z }, speed * 1.35 * pace, 0.95, dt)
+}
+
+/// The cursor on a plane in front of the chest, within what one short leg reaches without stretching.
+/// The paw never rises above the chin, so it cannot hide the face.
+pub fn paw_target(c: Cursor, side: f32) -> V3 {
+    let spot = c.at(0.80)
+    let x = clamp(spot.x * side, 0.05, 0.75)
+    let goal = v3(x * side, clamp(spot.y, 0.28, 0.68), 0.74)
+    let shoulder = SHOULDER.side(side)
+    let out = goal.sub(shoulder)
+    let length = out.length()
+    if length > PAW_REACH { shoulder.add(out.scale(PAW_REACH / length)) } else { goal }
+}
+
+/// Half shut eyes look cross, so the lids jump between a soft droop and closed.
+fn State.show_lids(mut s: State, dt: f32) {
+    let blink = if s.blink_time > 0.0 { fsin(s.blink_time / 0.17 * std.f32.PI) } else { 0.0 }
+    let wanted = fmax(clamp01(s.lids.x), blink)
+    if s.slow_blink > 0.0 {
+        s.shown_lids = wanted
+        return
+    }
+    // Two thresholds, so that the lids never flutter at the edge.
+    let limit: f32 = if s.shown_lids > 0.6 { 0.35 } else { 0.55 }
+    let goal = if wanted > limit { 1.0 } else { fmin(wanted, 0.20) }
+    s.shown_lids += clamp(goal - s.shown_lids, 0.0 - LID_SPEED * dt, LID_SPEED * dt)
+}
+
+/// Hearts while loved, little letters while asleep.
+fn State.emit(mut s: State, dt: f32) {
+    for i in 0..PARTICLES {
+        let o = i * PARTICLE_SLOTS
+        if s.particles[o + 4] == 0.0 { continue }
+        s.particles[o + 3] += dt
+        s.particles[o + 1] += dt * 0.19
+        if s.particles[o + 3] > 2.6 { s.particles[o + 4] = 0.0 }
+    }
+    let kind: f32 = if s.mode == M_PET && s.mode_time > 0.5 { 1.0 } else if s.mode == M_SLEEP && s.mode_time > 1.5 { 2.0 } else { 0.0 }
+    if kind == 0.0 { return }
+    s.spawn_in -= dt
+    if s.spawn_in > 0.0 { return }
+    s.spawn_in = if kind == 1.0 { 0.75 } else { 1.25 }
+    for i in 0..PARTICLES {
+        let o = i * PARTICLE_SLOTS
+        if s.particles[o + 4] != 0.0 { continue }
+        let side: f32 = if s.random() < 0.5 { -1.0 } else { 1.0 }
+        s.particles[o] = if kind == 1.0 { side * (0.52 + s.random() * 0.22) } else { 0.52 + s.random() * 0.06 }
+        s.particles[o + 1] = if kind == 1.0 { 1.35 + s.random() * 0.25 } else { 1.62 }
+        s.particles[o + 2] = 0.35
+        s.particles[o + 3] = 0.0
+        s.particles[o + 4] = kind
+        s.particles[o + 5] = s.random()
+        break
+    }
+}

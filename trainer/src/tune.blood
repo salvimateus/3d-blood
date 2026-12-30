@@ -1,0 +1,47 @@
+/// Visual and behavior parameters. Colors are linear RGB, lengths are meters.
+namespace trainer
+
+// Grid cell of each polygonized part. Narrow or touch screens multiply it.
+pub const CELL_BODY: f32 = 0.0048
+pub const CELL_CLOTH: f32 = 0.0048
+pub const CELL_HEAD: f32 = 0.0011
+pub const CELL_HAND: f32 = 0.00165
+pub const CELL_SHOE: f32 = 0.0030
+pub const CELL_SMALL_SCALE: f32 = 1.35
+
+pub const SKIN: (f32, f32, f32) = (0.385, 0.190, 0.115)
+pub const BLUSH: (f32, f32, f32) = (0.40, 0.120, 0.085)
+pub const LIP: (f32, f32, f32) = (0.245, 0.105, 0.082)
+pub const HAIR: (f32, f32, f32) = (0.040, 0.020, 0.010)
+pub const BEARD: (f32, f32, f32) = (0.060, 0.031, 0.017)
+pub const SHIRT: (f32, f32, f32) = (0.022, 0.150, 0.175)
+pub const SHORTS: (f32, f32, f32) = (0.024, 0.027, 0.036)
+pub const SOCK: (f32, f32, f32) = (0.72, 0.72, 0.70)
+pub const SHOE: (f32, f32, f32) = (0.085, 0.095, 0.115)
+pub const METAL: (f32, f32, f32) = (0.55, 0.57, 0.60)
+pub const RUBBER: (f32, f32, f32) = (0.018, 0.019, 0.022)
+pub const WHISTLE: (f32, f32, f32) = (0.75, 0.55, 0.08)
+pub const CORD: (f32, f32, f32) = (0.55, 0.040, 0.030)
+
+// Camera.
+pub const FIELD_OF_VIEW: f32 = 0.50
+pub const LOOK_AT_Y: f32 = 0.925
+pub const HALF_HEIGHT: f32 = 1.06
+pub const HALF_WIDTH: f32 = 0.56
+pub const HEAD_Y: f32 = 1.66
+pub const CAMERA_PITCH: f32 = 0.06
+pub const PITCH_MIN: f32 = -0.12
+pub const PITCH_MAX: f32 = 0.75
+pub const ZOOM_MIN: f32 = 0.16
+pub const ZOOM_MAX: f32 = 1.35
+pub const ORBIT_SPEED: f32 = 0.16
+pub const IDLE_BEFORE_ORBIT: f32 = 3.0
+pub const SWAY_ORBIT: f32 = 0.55
+
+// Behavior.
+pub const REDUCED_MOTION: f32 = 0.3
+pub const STEP: f32 = 1.0 / 60.0
+pub const REST_SECONDS: f32 = 3.6
+pub const BLINK_PERIOD: f32 = 3.7
+pub const BREATH_PERIOD: f32 = 4.0
+pub const SHIFT_PERIOD: f32 = 9.0

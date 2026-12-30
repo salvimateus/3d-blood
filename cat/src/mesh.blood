@@ -1,0 +1,426 @@
+/// Builds every mesh once at start: the coat surfaces, the eyes, the cushion and the loose hairs.
+namespace cat
+
+pub const STATIC_FLOATS: u64 = 8
+pub const EYE_FLOATS: u64 = 6
+pub const CUSHION_FLOATS: u64 = 6
+pub const HAIR_FLOATS: u64 = 8
+const NO_VERTEX: u32 = 0xFFFF_FFFF
+
+// Slots of the counts buffer.
+pub const C_VERTICES: u64 = 0
+pub const C_COAT_INDICES: u64 = 1
+pub const C_NOSE_INDICES: u64 = 2
+pub const C_OVERFLOW: u64 = 3
+pub const C_EYE_INDICES: u64 = 4
+pub const C_CUSHION_INDICES: u64 = 5
+pub const C_HAIRS: u64 = 6
+pub const C_EYE_VERTICES: u64 = 7
+pub const C_CUSHION_VERTICES: u64 = 8
+
+@derive(Copy)
+struct Grid {
+    low: V3
+    nx: u64
+    ny: u64
+    nz: u64
+    cell: f32
+}
+
+@inline fn Grid.point(g: Grid, x: u64, y: u64, z: u64) -> V3 {
+    v3(g.low.x + x.to_f32() * g.cell, g.low.y + y.to_f32() * g.cell, g.low.z + z.to_f32() * g.cell)
+}
+
+fn grid(low: V3, high: V3, cell: f32) -> Grid {
+    Grid {
+        low,
+        nx: ((high.x - low.x) / cell).to_u64() + 2,
+        ny: ((high.y - low.y) / cell).to_u64() + 2,
+        nz: ((high.z - low.z) / cell).to_u64() + 2,
+        cell
+    }
+}
+
+fn put_vertex(mut model: [f32], mut statics: [f32], i: u64, part: u32, p: V3, n: V3, ao: f32, info: Coat, t: f32, a: f32, look: V3) {
+    let m = i * MODEL_FLOATS
+    model[m] = p.x
+    model[m + 1] = p.y
+    model[m + 2] = p.z
+    model[m + 3] = part.to_f32()
+    model[m + 4] = n.x
+    model[m + 5] = n.y
+    model[m + 6] = n.z
+    model[m + 7] = ao
+    model[m + 8] = info.comb.x
+    model[m + 9] = info.comb.y
+    model[m + 10] = info.comb.z
+    model[m + 11] = info.length
+    model[m + 12] = info.ear
+    model[m + 13] = info.jaw
+    model[m + 14] = t
+    model[m + 15] = a
+    let s = i * STATIC_FLOATS
+    statics[s] = look.x
+    statics[s + 1] = look.y
+    statics[s + 2] = look.z
+    statics[s + 3] = part.to_f32()
+    statics[s + 4] = n.x
+    statics[s + 5] = n.y
+    statics[s + 6] = n.z
+    statics[s + 7] = info.jaw
+}
+
+/// Where a point of a part sits in the resting cat.
+fn place(part: u32, p: V3) -> V3 {
+    if part == P_HEAD || part == P_NOSE {
+        p.add(HEAD)
+    } else if part == P_PAW_LEFT {
+        p.add(PAW.side(-1.0))
+    } else if part == P_PAW_RIGHT {
+        p.add(PAW)
+    } else {
+        p
+    }
+}
+
+/// Surface nets over the distance field of one part.
+fn polygonize(part: u32, g: Grid, mut model: [f32], mut statics: [f32], mut indices: [u32], mut counts: [u32]) {
+    let values: Vec<f32> = Vec.filled<f32>(g.nx * g.ny * g.nz, 1.0)
+    for z in 0..g.nz {
+        for y in 0..g.ny {
+            for x in 0..g.nx {
+                values[(z * g.ny + y) * g.nx + x] = field(part, g.point(x, y, z))
+            }
+        }
+    }
+    let cx = g.nx - 1
+    let cy = g.ny - 1
+    let cz = g.nz - 1
+    let owner: Vec<u32> = Vec.filled<u32>(cx * cy * cz, NO_VERTEX)
+    let max_verts = model.len() / MODEL_FLOATS
+    let count = counts[C_VERTICES].to_u64()
+    let slot = if part == P_NOSE { C_NOSE_INDICES } else { C_COAT_INDICES }
+    // The nose is the last part, so its indices follow the coat.
+    let used = (counts[C_COAT_INDICES] + counts[C_NOSE_INDICES]).to_u64()
+    let first_used = used
+
+    let offsets: [u64; 8] = [0, 1, g.nx, g.nx + 1, g.nx * g.ny, g.nx * g.ny + 1, g.nx * g.ny + g.nx, g.nx * g.ny + g.nx + 1]
+    for z in 0..cz {
+        for y in 0..cy {
+            for x in 0..cx {
+                let base = (z * g.ny + y) * g.nx + x
+                let mask: u32 = 0
+                for i in 0..8u32 {
+                    if values[base + offsets[i.to_u64()]] < 0.0 { mask |= 1u32 << i }
+                }
+                if mask == 0 || mask == 255 { continue }
+                let sum = v3(0.0, 0.0, 0.0)
+                let crossings: f32 = 0.0
+                for i in 0..8u32 {
+                    for bit in 0..3u32 {
+                        let j = i | (1u32 << bit)
+                        if j == i { continue }
+                        let va = values[base + offsets[i.to_u64()]]
+                        let vb = values[base + offsets[j.to_u64()]]
+                        if (va < 0.0) == (vb < 0.0) { continue }
+                        let t = va / (va - vb)
+                        let a = v3((i & 1).to_f32(), ((i >> 1) & 1).to_f32(), ((i >> 2) & 1).to_f32())
+                        let b = v3((j & 1).to_f32(), ((j >> 1) & 1).to_f32(), ((j >> 2) & 1).to_f32())
+                        sum = sum.add(a.mix(b, t))
+                        crossings += 1.0
+                    }
+                }
+                if count >= max_verts {
+                    counts[C_OVERFLOW] = 1
+                    continue
+                }
+                let rough = g.point(x, y, z).add(sum.scale(g.cell / crossings))
+                let n = normal(part, rough, g.cell * 0.5)
+                let p = rough.sub(n.scale(clamp(field(part, rough), 0.0 - g.cell, g.cell)))
+                let ao = occlusion(place(part, p), n)
+                put_vertex(mut model, mut statics, count, part, p, n, ao, coat(part, p, n), 0.0, 0.0, p)
+                owner[(z * cy + y) * cx + x] = count.to_u32()
+                count += 1
+            }
+        }
+    }
+
+    // One quad for every grid edge that crosses the surface, joining the four cells around it.
+    let strides: [u64; 3] = [1, g.nx, g.nx * g.ny]
+    let cell_strides: [u64; 3] = [1, cx, cx * cy]
+    for z in 1..cz {
+        for y in 1..cy {
+            for x in 1..cx {
+                let base = (z * g.ny + y) * g.nx + x
+                let here = (z * cy + y) * cx + x
+                let inside = values[base] < 0.0
+                for axis in 0..3 {
+                    if (values[base + strides[axis]] < 0.0) == inside { continue }
+                    let du = cell_strides[(axis + 1) % 3]
+                    let dv = cell_strides[(axis + 2) % 3]
+                    let a = owner[here - du - dv]
+                    let b = owner[here - dv]
+                    let c = owner[here]
+                    let d = owner[here - du]
+                    if a == NO_VERTEX || b == NO_VERTEX || c == NO_VERTEX || d == NO_VERTEX { continue }
+                    if used + 6 > indices.len() {
+                        counts[C_OVERFLOW] = 1
+                        continue
+                    }
+                    indices[used] = a
+                    indices[used + 1] = if inside { b } else { d }
+                    indices[used + 2] = c
+                    indices[used + 3] = a
+                    indices[used + 4] = c
+                    indices[used + 5] = if inside { d } else { b }
+                    used += 6
+                }
+            }
+        }
+    }
+    counts[C_VERTICES] = count.to_u32()
+    counts[slot] += (used - first_used).to_u32()
+}
+
+/// A ring mesh for a leg or the tail; the frame moves it along its curve.
+fn tube(part: u32, rings: u64, sides: u64, mut model: [f32], mut statics: [f32], mut indices: [u32], mut counts: [u32]) {
+    let first = counts[C_VERTICES].to_u64()
+    if (first + rings * sides) * MODEL_FLOATS > model.len() {
+        counts[C_OVERFLOW] = 1
+        return
+    }
+    let q = rest_pose()
+    let along: f32 = 0.0
+    let previous = tube_surface(part, q, 0.0, 0.0).p
+    for r in 0..rings {
+        let t = r.to_f32() / (rings - 1).to_f32()
+        let here = tube_surface(part, q, t, 0.0).p
+        along += here.sub(previous).length()
+        previous = here
+        for k in 0..sides {
+            let a = k.to_f32() / sides.to_f32() * std.f32.TAU
+            let s = tube_surface(part, q, t, a)
+            let tail = part == P_TAIL
+            let radius = if tail { tail_radius(t) } else { leg_radius(t) }
+            // Coat coordinates wrap around the tube, so strands and stripes stick to it.
+            let look = v3(fcos(a) * radius, along, fsin(a) * radius)
+            let length = if tail { FUR_TAIL * mixf(0.7, 1.0, smooth(0.0, 0.2, t)) * mixf(1.0, 0.68, smooth(0.80, 1.0, t)) } else { mixf(FUR_LEG * 1.45, FUR_PAW, smooth(0.20, 0.90, t)) }
+            let comb = s.comb.sub(s.n.scale(s.comb.dot(s.n))).unit()
+            let info = Coat { length, comb, ear: 0.0, jaw: 0.0 }
+            let ao: f32 = if tail { mixf(0.65, 1.0, smooth(-0.6, 0.8, s.n.y)) } else { 1.0 }
+            put_vertex(mut model, mut statics, first + r * sides + k, part, s.p, s.n, mixf(1.0, ao, 0.55), info, t, a, look)
+            // The shader wants the normal in coat space, where the tube is straight.
+            let o = (first + r * sides + k) * STATIC_FLOATS
+            statics[o + 4] = fcos(a)
+            statics[o + 5] = 0.0
+            statics[o + 6] = fsin(a)
+            statics[o + 7] = t
+        }
+    }
+    let used = (counts[C_COAT_INDICES] + counts[C_NOSE_INDICES]).to_u64()
+    for r in 0..rings - 1 {
+        for k in 0..sides {
+            if used + 6 > indices.len() {
+                counts[C_OVERFLOW] = 1
+                return
+            }
+            let a = (first + r * sides + k).to_u32()
+            let b = (first + r * sides + (k + 1) % sides).to_u32()
+            let c = (first + (r + 1) * sides + k).to_u32()
+            let d = (first + (r + 1) * sides + (k + 1) % sides).to_u32()
+            indices[used] = a
+            indices[used + 1] = b
+            indices[used + 2] = c
+            indices[used + 3] = b
+            indices[used + 4] = d
+            indices[used + 5] = c
+            used += 6
+            counts[C_COAT_INDICES] += 6
+        }
+    }
+    counts[C_VERTICES] = (first + rings * sides).to_u32()
+}
+
+/// Builds the coat surfaces. The order matters: the nose comes last and has its own index range.
+pub fn build_coat(small: bool, mut model: [f32], mut statics: [f32], mut indices: [u32], mut counts: [u32]) {
+    let k: f32 = if small { CELL_SMALL_SCALE } else { 1.0 }
+    polygonize(P_BODY, grid(v3(-0.58, -0.02, -0.55), v3(0.58, 1.10, 0.45), CELL_BODY * k), mut model, mut statics, mut indices, mut counts)
+    polygonize(P_HEAD, grid(v3(-0.60, -0.42, -0.50), v3(0.60, 0.80, 0.56), CELL_HEAD * k), mut model, mut statics, mut indices, mut counts)
+    let paw_low = v3(-0.16, -0.12, -0.16)
+    let paw_high = v3(0.16, 0.11, 0.17)
+    polygonize(P_PAW_LEFT, grid(paw_low, paw_high, CELL_PAW * k), mut model, mut statics, mut indices, mut counts)
+    polygonize(P_PAW_RIGHT, grid(paw_low, paw_high, CELL_PAW * k), mut model, mut statics, mut indices, mut counts)
+    tube(P_LEG_LEFT, 26, 30, mut model, mut statics, mut indices, mut counts)
+    tube(P_LEG_RIGHT, 26, 30, mut model, mut statics, mut indices, mut counts)
+    tube(P_TAIL, 70, 30, mut model, mut statics, mut indices, mut counts)
+    polygonize(P_NOSE, grid(v3(-0.09, -0.22, 0.43), v3(0.09, -0.08, 0.57), CELL_NOSE * k), mut model, mut statics, mut indices, mut counts)
+}
+
+/// Depth of the face at (x, y), head space.
+fn face_depth(x: f32, y: f32) -> f32 {
+    let z: f32 = 0.80
+    for _ in 0..90 {
+        let d = field(P_HEAD, v3(x, y, z))
+        if d < 0.001 { break }
+        z -= fmax(d * 0.7, 0.002)
+        if z < 0.0 { break }
+    }
+    z
+}
+
+/// Two domed discs that sit on the face, head space: position, disc coordinates and side.
+pub fn build_eyes(mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let rings: u64 = 12
+    let sides: u64 = 40
+    let count: u64 = 0
+    let used: u64 = 0
+    for eye in 0..2u32 {
+        let side: f32 = if eye == 0 { -1.0 } else { 1.0 }
+        let first = count
+        let middle = face_depth(side * EYE_X, EYE_Y)
+        for r in 0..rings + 1 {
+            let radius = r.to_f32() / rings.to_f32()
+            for k in 0..sides {
+                let a = k.to_f32() / sides.to_f32() * std.f32.TAU
+                let u = radius * fcos(a)
+                let v = radius * fsin(a)
+                let x = side * EYE_X + u * EYE_RX
+                let y = EYE_Y + v * EYE_RY
+                // A round dome that never sinks into the face around it.
+                let dome = middle + 0.020 - radius * radius * 0.030 - u * side * 0.016
+                let z = fmax(face_depth(x, y) + 0.004, dome)
+                let o = count * EYE_FLOATS
+                verts[o] = x
+                verts[o + 1] = y
+                verts[o + 2] = z
+                verts[o + 3] = u
+                verts[o + 4] = v
+                verts[o + 5] = side
+                count += 1
+            }
+        }
+        for r in 0..rings {
+            for k in 0..sides {
+                let a = (first + r * sides + k).to_u32()
+                let b = (first + r * sides + (k + 1) % sides).to_u32()
+                let c = (first + (r + 1) * sides + k).to_u32()
+                let d = (first + (r + 1) * sides + (k + 1) % sides).to_u32()
+                indices[used] = a
+                indices[used + 1] = c
+                indices[used + 2] = b
+                indices[used + 3] = b
+                indices[used + 4] = c
+                indices[used + 5] = d
+                used += 6
+            }
+        }
+    }
+    counts[C_EYE_INDICES] = used.to_u32()
+    counts[C_EYE_VERTICES] = count.to_u32()
+}
+
+/// A plump round cushion under the cat: position and normal.
+pub fn build_cushion(mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    let rows: u64 = 40
+    let sides: u64 = 96
+    let thick: f32 = 0.135
+    let count: u64 = 0
+    for r in 0..rows {
+        let s = r.to_f32() / (rows - 1).to_f32()
+        let radius: f32 = 0.0
+        let y: f32 = 0.0
+        let nr: f32 = 0.0
+        let ny: f32 = 1.0
+        if s < 0.5 {
+            let k = s / 0.5
+            radius = k * 1.0
+            // A soft dent where the cat sits, a puffy ring around it.
+            y = 0.042 * smooth(0.62, 0.92, k) - 0.042 * smooth(0.9, 1.05, k) - 0.004
+            nr = 0.0 - 0.28 * fsin(clamp01((k - 0.62) / 0.3) * std.f32.PI)
+        } else {
+            let a = (s - 0.5) / 0.5 * std.f32.PI
+            radius = 1.0 + fsin(a) * thick
+            y = fcos(a) * thick - thick - 0.004
+            nr = fsin(a)
+            ny = fcos(a)
+            if r == rows - 1 { radius = 0.3 }
+        }
+        for k in 0..sides {
+            let a = k.to_f32() / sides.to_f32() * std.f32.TAU
+            let o = count * CUSHION_FLOATS
+            let n = v3(nr * fcos(a), ny, nr * fsin(a)).unit()
+            verts[o] = radius * fcos(a) * 1.02
+            verts[o + 1] = y
+            verts[o + 2] = radius * fsin(a) * 0.86 + 0.05
+            verts[o + 3] = n.x
+            verts[o + 4] = n.y
+            verts[o + 5] = n.z
+            count += 1
+        }
+    }
+    let used: u64 = 0
+    for r in 0..rows - 1 {
+        for k in 0..sides {
+            let a = (r * sides + k).to_u32()
+            let b = (r * sides + (k + 1) % sides).to_u32()
+            let c = ((r + 1) * sides + k).to_u32()
+            let d = ((r + 1) * sides + (k + 1) % sides).to_u32()
+            indices[used] = a
+            indices[used + 1] = b
+            indices[used + 2] = c
+            indices[used + 3] = b
+            indices[used + 4] = d
+            indices[used + 5] = c
+            used += 6
+        }
+    }
+    counts[C_CUSHION_INDICES] = used.to_u32()
+    counts[C_CUSHION_VERTICES] = count.to_u32()
+}
+
+fn corner(model: [f32], i: u32) -> V3 {
+    let m = i.to_u64() * MODEL_FLOATS
+    let p = v3(model[m], model[m + 1], model[m + 2])
+    place(model[m + 3].to_u32(), p)
+}
+
+fn area(model: [f32], indices: [u32], t: u64) -> f32 {
+    let a = corner(model, indices[t * 3])
+    let b = corner(model, indices[t * 3 + 1])
+    let c = corner(model, indices[t * 3 + 2])
+    let length = model[indices[t * 3].to_u64() * MODEL_FLOATS + 11]
+    // Longer fur gets more loose hairs; bare spots get none.
+    if length < 0.024 { 0.0 } else { b.sub(a).cross(c.sub(a)).length() * (0.35 + length * 9.0) }
+}
+
+/// Loose hairs spread evenly over the coat: three vertices, two weights and a seed.
+pub fn build_hairs(model: [f32], indices: [u32], mut hairs: [f32], mut counts: [u32]) {
+    let triangles = counts[C_COAT_INDICES].to_u64() / 3
+    let wanted = hairs.len() / HAIR_FLOATS
+    let total: f32 = 0.0
+    for t in 0..triangles { total += area(model, indices, t) }
+    let step = total / wanted.to_f32()
+    let next = step * 0.5
+    let sum: f32 = 0.0
+    let count: u64 = 0
+    for t in 0..triangles {
+        sum += area(model, indices, t)
+        while next < sum && count < wanted {
+            let n = count.to_u32()
+            let r = std.f32.sqrt(hash2(n, 1))
+            let k = hash2(n, 2)
+            let o = count * HAIR_FLOATS
+            hairs[o] = indices[t * 3].to_f32()
+            hairs[o + 1] = indices[t * 3 + 1].to_f32()
+            hairs[o + 2] = indices[t * 3 + 2].to_f32()
+            hairs[o + 3] = r * (1.0 - k)
+            hairs[o + 4] = r * k
+            hairs[o + 5] = hash2(n, 3)
+            hairs[o + 6] = hash2(n, 4)
+            hairs[o + 7] = 0.0
+            count += 1
+            next += step
+        }
+    }
+    counts[C_HAIRS] = count.to_u32()
+}

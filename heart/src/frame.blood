@@ -1,0 +1,193 @@
+/// Camera, clock and the block of uniforms that the shaders read each frame.
+namespace heart
+
+pub const STEP: f32 = 1.0 / 60.0
+/// Number of vec4 entries in the uniform block.
+pub const UNIFORMS: u64 = 30
+const TARGET: V3 = V3 { x: 0.05, y: 0.36, z: -0.05 }
+const NEAR: f32 = 0.2
+const FAR: f32 = 40.0
+
+// Slots of the state buffer.
+const S_TIME: u64 = 0
+const S_PENDING: u64 = 1
+const S_YAW: u64 = 2
+const S_PITCH: u64 = 3
+const S_ZOOM_GOAL: u64 = 4
+const S_YAW_SPEED: u64 = 5
+const S_PITCH_SPEED: u64 = 6
+const S_IDLE: u64 = 7
+const S_ORBIT: u64 = 8
+const S_READY: u64 = 9
+const S_ZOOM: u64 = 10
+
+// Slots of the input buffer.
+const I_DRAG_X: u64 = 0
+const I_DRAG_Y: u64 = 1
+const I_ZOOM: u64 = 2
+const I_DRAGGING: u64 = 3
+const I_ASPECT: u64 = 4
+const I_FREEZE: u64 = 5
+const I_REDUCED: u64 = 6
+const I_YAW: u64 = 7
+const I_DT: u64 = 8
+
+fn start(mut state: [f32], input: [f32], field: [f32], mut particles: [f32], cells: u64) {
+    seed_particles(mut particles, field, cells)
+    let frozen = input[I_FREEZE]
+    let energy: f32 = if input[I_REDUCED] > 0.5 { REDUCED_MOTION_AMPLITUDE } else { 1.0 }
+    // A frozen scene replays the same fixed steps; a live one starts with the flow already formed.
+    let until = if frozen >= 0.0 { std.f32.min(frozen, 120.0) } else { 4.0 }
+    let steps = (until / STEP).to_u64()
+    for i in 0..steps {
+        move_particles(mut particles, field, i.to_f32() * STEP, STEP, energy)
+    }
+    state[S_TIME] = until
+    state[S_PENDING] = 0.0
+    state[S_YAW] = 0.0
+    state[S_PITCH] = 0.0
+    state[S_ZOOM_GOAL] = 1.0
+    state[S_ZOOM] = 1.0
+    state[S_YAW_SPEED] = 0.0
+    state[S_PITCH_SPEED] = 0.0
+    state[S_IDLE] = IDLE_SECONDS
+    state[S_ORBIT] = if frozen > 0.0 && input[I_REDUCED] < 0.5 { frozen * ORBIT_SPEED } else { 0.0 }
+    state[S_READY] = 1.0
+}
+
+fn steer(mut state: [f32], input: [f32], dt: f32) {
+    let dx = input[I_DRAG_X]
+    let dy = input[I_DRAG_Y]
+    if input[I_DRAGGING] > 0.5 {
+        state[S_IDLE] = 0.0
+        state[S_YAW] -= dx * 3.4
+        state[S_PITCH] += dy * 2.6
+        if dt > 0.0 {
+            state[S_YAW_SPEED] = std.f32.clamp(0.0 - dx * 3.4 / dt, -5.0, 5.0)
+            state[S_PITCH_SPEED] = std.f32.clamp(dy * 2.6 / dt, -3.0, 3.0)
+        }
+    } else {
+        state[S_YAW] += state[S_YAW_SPEED] * dt
+        state[S_PITCH] += state[S_PITCH_SPEED] * dt
+        let damp = std.f32.exp(0.0 - dt * 3.5)
+        state[S_YAW_SPEED] *= damp
+        state[S_PITCH_SPEED] *= damp
+        state[S_IDLE] += dt
+    }
+    state[S_PITCH] = std.f32.clamp(state[S_PITCH], -0.85, 0.95)
+    if input[I_ZOOM] != 1.0 {
+        state[S_IDLE] = 0.0
+        state[S_ZOOM_GOAL] = std.f32.clamp(state[S_ZOOM_GOAL] * input[I_ZOOM], ZOOM_MIN, ZOOM_MAX)
+    }
+    state[S_ZOOM] += (state[S_ZOOM_GOAL] - state[S_ZOOM]) * (1.0 - std.f32.exp(0.0 - dt * 10.0))
+}
+
+fn put(mut u: [f32], at: u64, x: f32, y: f32, z: f32, w: f32) {
+    let o = at * 4
+    u[o] = x
+    u[o + 1] = y
+    u[o + 2] = z
+    u[o + 3] = w
+}
+
+fn put_v(mut u: [f32], at: u64, v: V3, w: f32) { put(mut u, at, v.x, v.y, v.z, w) }
+
+fn put_color(mut u: [f32], at: u64, c: (f32, f32, f32), w: f32) { put(mut u, at, c.0, c.1, c.2, w) }
+
+/// Writes projection times view, column by column, for a camera with the given basis.
+fn put_camera(mut u: [f32], at: u64, eye: V3, right: V3, up: V3, forward: V3, sx: f32, sy: f32, a: f32, b: f32, w_scale: f32, w_bias: f32) {
+    // clip.x = sx * (right . (p - eye)); clip.y = sy * (up . (p - eye));
+    // clip.z = a * depth + b; clip.w = w_scale * depth + w_bias, where depth = forward . (p - eye).
+    let tx = 0.0 - right.dot(eye)
+    let ty = 0.0 - up.dot(eye)
+    let tz = 0.0 - forward.dot(eye)
+    put(mut u, at, right.x * sx, up.x * sy, forward.x * a, forward.x * w_scale)
+    put(mut u, at + 1, right.y * sx, up.y * sy, forward.y * a, forward.y * w_scale)
+    put(mut u, at + 2, right.z * sx, up.z * sy, forward.z * a, forward.z * w_scale)
+    put(mut u, at + 3, tx * sx, ty * sy, tz * a + b, tz * w_scale + w_bias)
+}
+
+/// Advances the scene by the elapsed time and writes the instances and uniforms of one frame.
+pub fn advance(mut state: [f32], input: [f32], field: [f32], mut particles: [f32], mut instances: [f32], mut u: [f32], cells: u64) {
+    let fresh = state[S_READY] < 0.5
+    if fresh { start(mut state, input, field, mut particles, cells) }
+    let dt = std.f32.clamp(input[I_DT], 0.0, 0.1)
+    let reduced = input[I_REDUCED] > 0.5
+    let frozen = input[I_FREEZE] >= 0.0
+    let energy: f32 = if reduced { REDUCED_MOTION_AMPLITUDE } else { 1.0 }
+
+    if !frozen {
+        state[S_PENDING] += dt
+        while state[S_PENDING] >= STEP {
+            move_particles(mut particles, field, state[S_TIME], STEP, energy)
+            state[S_TIME] += STEP
+            state[S_PENDING] -= STEP
+        }
+    }
+    steer(mut state, input, dt)
+    if !frozen && !reduced {
+        state[S_ORBIT] += ORBIT_SPEED * smooth(IDLE_SECONDS * 0.5, IDLE_SECONDS, state[S_IDLE]) * dt
+    }
+    write_instances(particles, mut instances)
+
+    let time = if frozen { state[S_TIME] } else { state[S_TIME] + state[S_PENDING] }
+    let beat = if reduced { calm_beat_at(time) } else { beat_at(time) }
+    let yaw = input[I_YAW] - 0.12 + state[S_ORBIT] + state[S_YAW]
+    let drift = if reduced { 0.0 } else { DRIFT_PITCH * std.f32.sin(state[S_ORBIT] * 0.7) }
+    let pitch = std.f32.clamp(0.07 + drift + state[S_PITCH], -0.9, 1.05)
+
+    let aspect = std.f32.max(input[I_ASPECT], 0.1)
+    let tan_y = std.f32.tan(FIELD_OF_VIEW * 0.5)
+    // Far enough that the whole heart fits, both in landscape and in a narrow portrait.
+    let fit = std.f32.max(2.2 / tan_y, 1.5 / (tan_y * aspect)) + 0.5
+    let distance = fit * state[S_ZOOM]
+
+    let back = v3(std.f32.sin(yaw) * std.f32.cos(pitch), std.f32.sin(pitch), std.f32.cos(yaw) * std.f32.cos(pitch))
+    let forward = back.scale(-1.0)
+    let right = forward.cross(v3(0.0, 1.0, 0.0)).unit()
+    let up = right.cross(forward)
+    // Each pulse nudges the camera down a little.
+    let jolt = if reduced { 0.0 } else { beat.kick * CAMERA_IMPULSE }
+    let eye = TARGET.add(back.scale(distance)).add(up.scale(jolt))
+
+    let sy = 1.0 / tan_y
+    put_camera(mut u, 0, eye, right, up, forward, sy / aspect, sy, (FAR + NEAR) / (FAR - NEAR), 0.0 - 2.0 * FAR * NEAR / (FAR - NEAR), 1.0, 0.0)
+
+    // The key light travels with the camera, like a studio lamp above and to the left.
+    let light = right.scale(-0.58).add(up.scale(0.66)).add(back.scale(0.48)).unit()
+    let light_forward = light.scale(-1.0)
+    let light_right = light_forward.cross(v3(0.0, 1.0, 0.0)).unit()
+    let light_up = light_right.cross(light_forward)
+    put_camera(mut u, 4, TARGET.add(light.scale(5.0)), light_right, light_up, light_forward, 1.0 / 2.3, 1.0 / 2.3, 2.0 / 6.0, -10.0 / 6.0 , 0.0, 1.0)
+
+    let amp = energy
+    put_v(mut u, 8, eye, time)
+    put(mut u, 9, beat.atrial * amp, beat.ventricle * amp, beat.vessel_near * amp, beat.vessel_far * amp)
+    put(mut u, 10, beat.kick * amp, EXPOSURE, BLOOM, VIGNETTE)
+    put_v(mut u, 11, light, APERTURE)
+    put_color(mut u, 12, MUSCLE_DEEP, 0.0)
+    put_color(mut u, 13, MUSCLE_LIGHT, 0.0)
+    put_color(mut u, 14, FAT, 0.0)
+    put_color(mut u, 15, ARTERY, 0.0)
+    put_color(mut u, 16, VEIN, 0.0)
+    put_color(mut u, 17, FOG, FOG_DENSITY)
+    put(mut u, 18, distance - 0.7, NEAR, FAR, tan_y)
+    if reduced {
+        put(mut u, 19, CALM_SQUEEZE, CALM_SHORTEN, CALM_TWIST, CALM_ATRIUM_SQUEEZE)
+        put(mut u, 20, CALM_SWELL, aspect, distance, FRONT_CELL_SCALE)
+    } else {
+        put(mut u, 19, VENTRICLE_SQUEEZE, VENTRICLE_SHORTEN, VENTRICLE_TWIST, ATRIUM_SQUEEZE)
+        put(mut u, 20, VESSEL_SWELL, aspect, distance, FRONT_CELL_SCALE)
+    }
+    put_color(mut u, 21, RED_CELL, 0.0)
+    put_color(mut u, 22, BACKGROUND_GLOW, 0.0)
+    put_v(mut u, 23, right, 0.0)
+    put_v(mut u, 24, up, 0.0)
+    put_v(mut u, 25, forward, 0.0)
+    // Long axis of the ventricles (apex, base) and the centers of the atria.
+    // Their spare components carry the apex lift and the strength of the background pulse.
+    put(mut u, 26, 0.74, -1.35, 0.22, if reduced { 0.0 } else { APEX_LIFT })
+    put(mut u, 27, -0.02, 0.32, 0.02, if reduced { CALM_GLOW } else { BEAT_GLOW })
+    put(mut u, 28, -0.62, 0.45, -0.02, if reduced { 0.0 } else { 1.0 })
+    put(mut u, 29, 0.14, 0.62, -0.4, 0.0)
+}

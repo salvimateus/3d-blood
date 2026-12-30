@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Espada de brinquedo encantada em 3D</title>
+<meta name="description" content="Uma espada medieval de desenho animado, cravada numa pedra, em 3D.">
+<link rel="icon" href="data:,">
+<style>
+  @layer base {
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #a9dcf2; }
+    body { font: 1rem/1.4 system-ui, sans-serif; color: #241a3a; }
+    canvas { display: block; width: 100%; height: 100dvh; touch-action: none; user-select: none; -webkit-tap-highlight-color: transparent; cursor: grab; }
+    canvas:active { cursor: grabbing; }
+    canvas:focus-visible { outline: 3px solid #3b2a68; outline-offset: -5px; }
+    h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .status { position: fixed; inset: 0; margin: 0; display: grid; place-items: center; padding: 1.5rem; text-align: center; pointer-events: none; }
+    [hidden] { display: none !important; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Espada de brinquedo encantada em 3D</h1>
+  <canvas tabindex="0" role="img" aria-label="Espada medieval de desenho animado em 3D, com lâmina de aço, guarda dourada e uma gema vermelha, cravada numa pedra com grama. Arraste para girar, role ou faça pinça para aproximar, e clique, toque ou pressione Enter para balançar a espada."></canvas>
+  <p class="status" role="status">Forjando a espada…</p>
+</main>
+<!--SCRIPT-->
+</body>
+</html>

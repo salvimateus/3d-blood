@@ -1,0 +1,8 @@
+/// A personal trainer: Blood owns geometry, skeleton, animation and camera; the browser only draws.
+Package {
+    name: "trainer"
+    toolchain: "0.0.26"
+    entry: "trainer.root"
+    caps: []
+    ffi: Ffi { symbols: ["trainer_*"] }
+}

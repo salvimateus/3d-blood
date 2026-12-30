@@ -1,0 +1,49 @@
+/// Every visual parameter of the scene. Colors of materials are sRGB, painted as seen.
+namespace sword
+
+// Palette.
+pub const STEEL: V3 = V3 { x: 0.66, y: 0.76, z: 0.88 }
+pub const GOLD: V3 = V3 { x: 1.0, y: 0.70, z: 0.13 }
+pub const GEM: V3 = V3 { x: 0.90, y: 0.06, z: 0.30 }
+pub const LEATHER: V3 = V3 { x: 0.55, y: 0.27, z: 0.12 }
+pub const LEATHER_DARK: V3 = V3 { x: 0.27, y: 0.12, z: 0.08 }
+pub const ROCK: V3 = V3 { x: 0.58, y: 0.55, z: 0.66 }
+pub const GRASS: V3 = V3 { x: 0.38, y: 0.72, z: 0.14 }
+
+// Proportions of the sword, in its own space: the tip is the origin and the blade goes up.
+pub const BLADE_TOP: f32 = 2.50
+pub const BLADE_THICKNESS: f32 = 0.205
+pub const BLADE_BEVEL: f32 = 0.14
+pub const GUARD_Y: f32 = 2.57
+pub const GUARD_HALF: f32 = 1.05
+pub const GUARD_DROOP: f32 = 0.24
+pub const POMMEL_Y: f32 = 3.97
+
+// Placement.
+/// Height of the sword, from its tip, where it enters the rock.
+pub const ENTRY: f32 = 0.27
+pub const ENTRY_Y: f32 = 0.74
+pub const TILT: f32 = 0.12
+
+// Camera.
+pub const FOV_HALF_TAN: f32 = 0.2679
+pub const TARGET_Y: f32 = 2.36
+pub const HALF_HEIGHT: f32 = 2.58
+pub const HALF_WIDTH: f32 = 1.62
+pub const PITCH: f32 = 0.17
+pub const PITCH_MIN: f32 = -0.04
+pub const PITCH_MAX: f32 = 0.62
+pub const ZOOM_MIN: f32 = 0.55
+pub const ZOOM_MAX: f32 = 1.45
+pub const ORBIT_SECONDS: f32 = 26.0
+pub const ORBIT_START: f32 = -0.30
+pub const IDLE_SECONDS: f32 = 2.5
+
+// Animation.
+pub const WOBBLE_ANGLE: f32 = 0.17
+pub const WOBBLE_DECAY: f32 = 3.6
+pub const WOBBLE_RATE: f32 = 17.0
+pub const WOBBLE_END: f32 = 2.0
+pub const GLINT_PERIOD: f32 = 4.6
+pub const GLINT_SECONDS: f32 = 0.75
+pub const SPARKLES: u64 = 16

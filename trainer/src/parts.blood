@@ -1,0 +1,425 @@
+/// What each part is: its field, where it is trimmed, its color and how it follows the bones.
+namespace trainer
+
+pub const PT_BODY: u32 = 0
+pub const PT_HAND: u32 = 2
+pub const PT_SHIRT: u32 = 3
+pub const PT_SHORTS: u32 = 4
+pub const PT_SOCK: u32 = 5
+pub const PT_SHOE: u32 = 6
+
+pub const M_SKIN: u32 = 0
+pub const M_LIP: u32 = 1
+pub const M_SHIRT: u32 = 2
+pub const M_SHORTS: u32 = 3
+pub const M_SOCK: u32 = 4
+pub const M_SHOE: u32 = 5
+pub const M_HAIR: u32 = 7
+pub const M_BEARD: u32 = 8
+pub const M_EYE: u32 = 9
+pub const M_METAL: u32 = 10
+pub const M_RUBBER: u32 = 11
+pub const M_PLASTIC: u32 = 12
+pub const M_CORD: u32 = 13
+pub const M_BROW: u32 = 14
+pub const M_NAIL: u32 = 15
+/// The wet edge of the lower lid.
+pub const M_WET: u32 = 16
+
+/// The shoulder strap ends here: the arm opening of the tank top, as a half width per height.
+fn arm_opening(y: f32) -> f32 {
+    if y < 1.235 {
+        0.30
+    } else if y < 1.29 {
+        mixf(0.205, 0.168, (y - 1.235) / 0.055)
+    } else if y < 1.36 {
+        mixf(0.168, 0.142, (y - 1.29) / 0.07)
+    } else if y < 1.44 {
+        mixf(0.142, 0.126, (y - 1.36) / 0.08)
+    } else {
+        mixf(0.126, 0.118, clamp01((y - 1.44) / 0.11))
+    }
+}
+
+fn shirt_region(p: V3) -> f32 {
+    let x = fabs(p.x)
+    let front = p.z > -0.01
+    let rx: f32 = if front { 0.074 } else { 0.064 }
+    let ry: f32 = if front { 0.100 } else { 0.050 }
+    let dx = x / rx
+    let dy = fmax(1.540 - p.y, 0.0) / ry
+    let neck = (1.0 - sqrtf(dx * dx + dy * dy)) * rx
+    // Above the shoulders the straps stay clear of the neck.
+    let radial = sqrtf(x * x + (p.z + 0.018) * (p.z + 0.018))
+    let collar = fmin(0.083 - radial, p.y - 1.508)
+    fmax(fmax(fmax(1.030 - p.y, neck), x - arm_opening(p.y)), collar)
+}
+
+fn shirt_field(s: Shapes, p: V3) -> f32 {
+    let trunk = trunk_field(s, p)
+    let hang = Prim { a: v3(0.0, 1.150, -0.002), b: v3(0.0, 1.0, 0.0), c: v3(1.0, 0.0, 0.0), r: v3(0.140, 0.190, 0.098), round: true, bone: 0, group: 0 }
+    let x = fabs(p.x)
+    // Cloth bridges the hollow under the collar bone.
+    let bridge = Prim { a: v3(0.088, 1.482, 0.012), b: v3(0.100, 1.385, 0.052), r: v3(0.030, 0.036, 0.0), bone: 0, group: 0 }
+    let d = smin(smin(trunk, hang.distance(p), 0.045), bridge.distance(v3(x, p.y, p.z)), 0.030)
+    let loose = smooth(1.31, 1.12, p.y)
+    // Irregular bunching above the waistband only.
+    let bunch = smooth(1.20, 1.07, p.y) * (0.55 + 0.45 * fsin(p.x * 31.0 + p.z * 23.0))
+    let folds = bunch * 0.0021 * fsin(p.y * 118.0 + 3.4 * fsin(p.x * 19.0 + p.z * 29.0))
+    let drape = smooth(1.38, 1.27, p.y) * smooth(1.12, 1.22, p.y) * smooth(0.075, 0.13, x) * 0.0022 * fsin((p.y + x * 0.9) * 170.0)
+    d - (0.0070 + 0.0085 * loose + 0.0030 * smooth(1.45, 1.52, p.y) + folds + drape)
+}
+
+fn shorts_region(p: V3) -> f32 { fmax(fmax(0.628 - p.y, p.y - 1.052), fabs(p.x) - 0.27) }
+
+fn shorts_field(s: Shapes, p: V3) -> f32 {
+    let x = fabs(p.x)
+    let loose = smooth(0.92, 0.66, p.y)
+    let crease = bump(p.y, 0.845, 0.040) * smooth(0.11, 0.04, x) * 0.0022 * fsin((p.y - x * 0.75) * 175.0)
+    let side = smooth(0.82, 0.66, p.y) * 0.0034 * fsin(std.f32.atan2(p.z, x - 0.10) * 5.0 + p.y * 14.0)
+    let d = lower_field(s, p) - (0.0085 + 0.0165 * loose + crease + side)
+    // The legs stay apart below the crotch.
+    if p.y < 0.82 { d = fmax(d, 0.0060 - x) }
+    // The waistband closes over the tank top.
+    if p.y > 0.990 { d = mixf(d, shirt_field(s, p) - 0.0034, smooth(0.992, 1.022, p.y)) }
+    d
+}
+
+fn sock_field(s: Shapes, p: V3) -> f32 { lower_field(s, p) - 0.0030 }
+
+/// Foot space: x across, z toward the toes, turned a little outward.
+fn foot_local(p: V3) -> V3 {
+    let x = fabs(p.x) - ANKLE.x
+    let z = p.z - ANKLE.z
+    let c: f32 = 0.9925
+    let k: f32 = 0.1219
+    v3(x * c - z * k, p.y, x * k + z * c)
+}
+
+fn shoe_field(p: V3) -> f32 {
+    let q = foot_local(p)
+    let lift = smooth(0.085, 0.185, q.z) * 0.014
+    let y = q.y - lift
+    let heel = Prim { a: v3(0.0, 0.0, -0.034), b: v3(0.0, 0.0, 0.062), r: v3(0.040, 0.046, 0.0), bone: 0, group: 0 }
+    let toe = Prim { a: v3(0.0, 0.0, 0.062), b: v3(-0.004, 0.0, 0.140), r: v3(0.046, 0.038, 0.0), bone: 0, group: 0 }
+    let flat = v3(q.x, 0.0, q.z)
+    let outline = fmin(heel.distance(flat), toe.distance(flat))
+    let sole = smax(outline, fabs(y - 0.016) - 0.016, 0.009)
+    let upper_toe = Prim { a: v3(-0.003, 0.043, 0.140), b: v3(0.0, 0.064, 0.048), r: v3(0.028, 0.040, 0.0), bone: 0, group: 0 }
+    let back = Prim { a: v3(0.0, 0.070, -0.026), b: v3(0.0, 1.0, 0.0), c: v3(1.0, 0.0, 0.0), r: v3(0.042, 0.058, 0.052), round: true, bone: 0, group: 0 }
+    let mid = Prim { a: v3(0.0, 0.058, 0.034), b: v3(0.0, 1.0, 0.0), c: v3(1.0, 0.0, 0.0), r: v3(0.043, 0.045, 0.078), round: true, bone: 0, group: 0 }
+    let collar = Prim { a: v3(0.0, 0.108, -0.006), b: v3(0.0, 1.0, 0.0), c: v3(1.0, 0.0, 0.0), r: v3(0.045, 0.034, 0.052), round: true, bone: 0, group: 0 }
+    let at = v3(q.x, y, q.z)
+    let upper = smin(smin(upper_toe.distance(at), back.distance(at), 0.02), smin(mid.distance(at), collar.distance(at), 0.014), 0.022)
+    smin(fmax(upper, 0.025 - y), sole, 0.003)
+}
+
+fn shoe_region(p: V3) -> f32 {
+    let q = foot_local(p)
+    let radial = sqrtf(q.x * q.x + (q.z + 0.002) * (q.z + 0.002))
+    fmax(p.y - 0.138, fmin(p.y - 0.106, 0.0405 - radial))
+}
+
+pub fn azimuth(p: V3) -> f32 { std.f32.atan2(fabs(p.x), p.z) }
+
+pub fn curve(table: [(f32, f32)], x: f32) -> f32 {
+    let n = table.len()
+    if x <= table[0].0 { return table[0].1 }
+    for i in 1..n {
+        if x <= table[i].0 {
+            let a = table[i - 1]
+            let b = table[i]
+            return mixf(a.1, b.1, (x - a.0) / (b.0 - a.0))
+        }
+    }
+    table[n - 1].1
+}
+
+fn beard_line(a: f32) -> f32 {
+    let table: [(f32, f32); 8] = [(0.0, 1.6550), (0.25, 1.6525), (0.45, 1.6400), (0.65, 1.6320), (0.95, 1.6380), (1.2, 1.6650), (1.38, 1.6950), (1.6, 1.6950)]
+    curve(table, a)
+}
+
+/// Negative inside the outer edge of the beard.
+pub fn beard_edge(p: V3) -> f32 {
+    let a = azimuth(p)
+    let below = mixf(1.586, 1.668, smooth(0.062, -0.002, p.z)) - p.y
+    fmax(fmax(p.y - beard_line(a), below), (a - 1.47) * 0.06)
+}
+
+pub fn beard_region(s: Shapes, p: V3) -> f32 {
+    let a = azimuth(p)
+    let lips = lip_amount(p.x, p.y) - 0.08
+    // The jaw line rises toward the ear, and nothing grows down the neck.
+    let below = mixf(1.586, 1.668, smooth(0.062, -0.002, p.z)) - p.y
+    fmax(fmax(p.y - beard_line(a), below), fmax(lips, (a - 1.47) * 0.06))
+}
+
+pub fn field(s: Shapes, part: u32, p: V3) -> f32 {
+    if part == PT_BODY {
+        body_field(s, p)
+    } else if part == PT_HAND {
+        hand_field(s, p)
+    } else if part == PT_SHIRT {
+        shirt_field(s, p)
+    } else if part == PT_SHORTS {
+        shorts_field(s, p)
+    } else if part == PT_SOCK {
+        sock_field(s, p)
+    } else {
+        shoe_field(p)
+    }
+}
+
+/// Distance along the forearm to the plane where the hand mesh takes over.
+fn wrist_side(p: V3) -> f32 {
+    let q = v3(fabs(p.x), p.y, p.z)
+    if q.x < 0.30 || q.y > 1.12 { return -1.0 }
+    let e = WRIST.sub(ELBOW)
+    let length = e.length()
+    q.sub(ELBOW).dot(e.scale(1.0 / length)) - (length - 0.040)
+}
+
+/// Negative where the surface of a part exists.
+pub fn trim(s: Shapes, part: u32, p: V3) -> f32 {
+    if part == PT_BODY {
+        let keep = fmax(fmax(p.y - NECK_CUT, wrist_side(p)), 0.200 - p.y)
+        if keep > 0.03 { return keep }
+        // Skin that the clothes hide is not built, so it can never show through them.
+        if p.y > 0.60 && p.y < 1.60 && fabs(p.x) < 0.30 {
+            let under_shirt = fmax(shirt_region(p) + 0.060, trunk_field(s, p) - 0.004)
+            let under_shorts = fmax(shorts_region(p) + 0.022, lower_field(s, p) - 0.004)
+            return fmax(keep, fmax(0.0 - under_shirt, 0.0 - under_shorts))
+        }
+        keep
+    } else if part == PT_HAND {
+        0.0 - wrist_side(p)
+    } else if part == PT_SHIRT {
+        shirt_region(p)
+    } else if part == PT_SHORTS {
+        shorts_region(p)
+    } else if part == PT_SOCK {
+        fmax(0.085 - p.y, p.y - 0.232)
+    } else {
+        shoe_region(p)
+    }
+}
+
+pub fn hem_depth(part: u32) -> f32 {
+    if part == PT_SHIRT || part == PT_SHORTS {
+        0.0042
+    } else if part == PT_SOCK {
+        0.0016
+    } else if part == PT_SHOE {
+        0.0050
+    } else {
+        0.0
+    }
+}
+
+@derive(Copy)
+pub struct Paint {
+    color: V3
+    mat: u32
+}
+
+fn spot(p: V3, center: V3, radius: f32) -> f32 {
+    let q = v3(fabs(p.x), p.y, p.z).sub(center)
+    fexp(0.0 - q.dot(q) / (radius * radius))
+}
+
+pub fn skin_color(p: V3) -> V3 {
+    let c = rgb(SKIN)
+    let warm = rgb(BLUSH)
+    let joints = spot(p, ELBOW.add(v3(0.01, 0.0, -0.035)), 0.030) * 0.55 + spot(p, KNEE.add(v3(0.0, 0.0, 0.055)), 0.038) * 0.45
+    let ears = spot(p, v3(0.080, 1.685, -0.008), 0.022) * 0.3
+    c.mix(warm, clamp01(joints + ears))
+}
+
+fn hand_paint(p: V3, n: V3) -> Paint {
+    let q = v3(fabs(p.x), p.y, p.z)
+    let out = v3(if p.x < 0.0 { 0.0 - n.x } else { n.x }, n.y, n.z)
+    let m = hand_frame()
+    let back = 0.0 - out.dot(m.n)
+    let knuckles: f32 = 0.0
+    for i in 0..5u32 {
+        let fg = finger(i)
+        let a = finger_joint(i, 2)
+        let along = q.sub(a).dot(fg.dir)
+        let off = q.sub(a).sub(fg.dir.scale(along))
+        let nail_back = if i == 0 { 0.0 - out.dot(m.n.scale(0.5).sub(m.f.scale(0.85)).unit()) } else { back }
+        if along > fg.lengths.z * 0.30 && along < fg.lengths.z * 0.97 && off.length() < fg.radius * 1.1 && nail_back > 0.62 {
+            return Paint { color: skin_color(q).mix(v3(0.72, 0.36, 0.30), 0.55), mat: M_NAIL }
+        }
+        let k = q.sub(finger_joint(i, 0)).length()
+        let j = q.sub(finger_joint(i, 1)).length()
+        knuckles = fmax(knuckles, bump(k, 0.0, 0.013) + bump(j, 0.0, 0.011))
+    }
+    let c = skin_color(q)
+    let toned = c.mix(rgb(BLUSH), clamp01(knuckles) * clamp01(back) * 0.45)
+    let palm = clamp01(0.0 - back) * smooth(0.0, 0.05, q.sub(WRIST).dot(m.u))
+    Paint { color: toned.mix(v3(0.62, 0.34, 0.24), palm * 0.55), mat: M_SKIN }
+}
+
+pub fn paint_at(s: Shapes, part: u32, p: V3, n: V3) -> Paint {
+    if part == PT_BODY {
+        Paint { color: skin_color(p), mat: M_SKIN }
+    } else if part == PT_HAND {
+        hand_paint(p, n)
+    } else if part == PT_SHIRT {
+        Paint { color: rgb(SHIRT), mat: M_SHIRT }
+    } else if part == PT_SHORTS {
+        Paint { color: rgb(SHORTS), mat: M_SHORTS }
+    } else if part == PT_SOCK {
+        Paint { color: rgb(SOCK), mat: M_SOCK }
+    } else {
+        // The sole and the panels are drawn by the shader, with sharp edges.
+        Paint { color: rgb(SHOE), mat: M_SHOE }
+    }
+}
+
+/// The biceps of each arm.
+pub fn flex_mask(p: V3) -> f32 {
+    let x = fabs(p.x)
+    if x < 0.21 { return 0.0 }
+    let d = ELBOW.sub(SHOULDER).unit()
+    let c = SHOULDER.add(d.scale(0.175)).add(v3(0.0, 0.0, 0.035))
+    let q = v3(x, p.y, p.z).sub(c)
+    fexp(0.0 - q.dot(q) / 0.0032)
+}
+
+pub fn breath_mask(part: u32, p: V3) -> f32 {
+    if part == PT_HAND { return 0.0 }
+    bump(p.y, 1.305, 0.095) * smooth(-0.03, 0.07, p.z) * smooth(0.21, 0.10, fabs(p.x))
+}
+
+const SKIN_SIGMA: f32 = 0.0125
+
+/// The weight of each bone near `p`, from the distance to the primitives that belong to it.
+fn skin_from(list: [Prim], p: V3, groups: u32, sigma: f32, finger_chain: i32) -> Skin {
+    let distance: [f32; 53] = [10.0; 53]
+    let nearest: f32 = 10.0
+    let q = v3(fabs(p.x), p.y, p.z)
+    for part in list {
+        if part.cut || (part.group & groups) == 0 { continue }
+        let owner = finger_of(part.bone)
+        if owner >= 0 && owner != finger_chain { continue }
+        if part.bone < B_CLAVICLE {
+            let d = part.distance(q)
+            let b = part.bone.to_u64()
+            distance[b] = fmin(distance[b], d)
+            nearest = fmin(nearest, d)
+        } else {
+            for side in 0..2u32 {
+                let d = part.distance(if side == 0 { p } else { p.mirror() })
+                let b = (part.bone + side * B_SIDE).to_u64()
+                distance[b] = fmin(distance[b], d)
+                nearest = fmin(nearest, d)
+            }
+        }
+    }
+    let bones: [u32; 4] = [0; 4]
+    let weights: [f32; 4] = [0.0; 4]
+    for b in 0..53u64 {
+        if distance[b] - nearest > sigma * 6.0 { continue }
+        let w = fexp(0.0 - (distance[b] - nearest) / sigma)
+        let low: u64 = 0
+        for k in 1..4u64 { if weights[k] < weights[low] { low = k } }
+        if w > weights[low] {
+            weights[low] = w
+            bones[low] = b.to_u32()
+        }
+    }
+    let total = 1.0 / fmax(weights[0] + weights[1] + weights[2] + weights[3], 0.000001)
+    Skin {
+        b0: bones[0], b1: bones[1], b2: bones[2], b3: bones[3],
+        w0: weights[0] * total, w1: weights[1] * total, w2: weights[2] * total, w3: weights[3] * total
+    }
+}
+
+/// Two sets of weights in one, keeping the four largest.
+fn mix_skin(a: Skin, b: Skin, t: f32) -> Skin {
+    let bones: [u32; 8] = [a.b0, a.b1, a.b2, a.b3, b.b0, b.b1, b.b2, b.b3]
+    let weights: [f32; 8] = [a.w0 * (1.0 - t), a.w1 * (1.0 - t), a.w2 * (1.0 - t), a.w3 * (1.0 - t), b.w0 * t, b.w1 * t, b.w2 * t, b.w3 * t]
+    for i in 4..8u64 {
+        for k in 0..4u64 {
+            if bones[k] == bones[i] {
+                weights[k] += weights[i]
+                weights[i] = 0.0
+            }
+        }
+    }
+    let best: [u32; 4] = [0; 4]
+    let top: [f32; 4] = [0.0; 4]
+    for i in 0..8u64 {
+        let low: u64 = 0
+        for k in 1..4u64 { if top[k] < top[low] { low = k } }
+        if weights[i] > top[low] {
+            top[low] = weights[i]
+            best[low] = bones[i]
+        }
+    }
+    let n = 1.0 / fmax(top[0] + top[1] + top[2] + top[3], 0.000001)
+    Skin { b0: best[0], b1: best[1], b2: best[2], b3: best[3], w0: top[0] * n, w1: top[1] * n, w2: top[2] * n, w3: top[3] * n }
+}
+
+/// The weights that the neck shares between the body mesh and the head mesh.
+pub fn head_skin(s: Shapes, p: V3) -> Skin {
+    let up = smooth(1.556, 1.618, p.y + p.z * 0.45)
+    if up >= 0.999 { return rigid(B_HEAD) }
+    let under = skin_from(s.body, p, G_TRUNK, SKIN_SIGMA, -1)
+    if up <= 0.001 { return under }
+    // The smallest of the four makes room for the head.
+    let rest = 1.0 - up
+    let total = under.w0 + under.w1 + under.w2
+    let k = rest / fmax(total, 0.000001)
+    Skin { b0: under.b0, b1: under.b1, b2: under.b2, b3: B_HEAD, w0: under.w0 * k, w1: under.w1 * k, w2: under.w2 * k, w3: up }
+}
+
+fn hand_skin(s: Shapes, p: V3) -> Skin {
+    let q = v3(fabs(p.x), p.y, p.z)
+    let best: f32 = 10.0
+    let chain: i32 = -1
+    for part in s.hand {
+        let owner = finger_of(part.bone)
+        if owner < 0 { continue }
+        let d = part.distance(q)
+        if d < best {
+            best = d
+            chain = owner
+        }
+    }
+    let skin = skin_from(s.hand, q, G_HAND, 0.0038, chain)
+    let beyond = q.sub(WRIST).dot(hand_frame().u)
+    if beyond > 0.012 { return skin }
+    skin_from(s.body, q, G_ARM, SKIN_SIGMA, -1)
+}
+
+pub fn skin_at(s: Shapes, part: u32, p: V3) -> Skin {
+    if part == PT_BODY {
+        // A wide blend at the shoulder spreads the bend of a raised arm.
+        let shoulder = v3(fabs(p.x), p.y, p.z).sub(SHOULDER).length()
+        let arm = mixf(if fabs(p.x) > 0.24 && p.y > 0.90 { 0.0095 } else { SKIN_SIGMA }, 0.030, smooth(0.150, 0.065, shoulder))
+        let skin = skin_from(s.body, p, G_BODY, arm, -1)
+        if p.y < 1.02 || shirt_region(p) > -0.004 { return skin }
+        // Skin under the tank top moves as the cloth does, so it cannot come through.
+        let covered = smooth(0.012, 0.001, trunk_field(s, p)) * smooth(-0.004, -0.030, shirt_region(p))
+        if covered <= 0.001 { return skin }
+        mix_skin(skin, skin_from(s.body, p, G_TRUNK, 0.030, -1), covered)
+    } else if part == PT_HAND {
+        hand_skin(s, p)
+    } else if part == PT_SHIRT {
+        skin_from(s.body, p, G_TRUNK, 0.030, -1)
+    } else if part == PT_SHORTS {
+        // The waistband moves with the tank top that it closes over.
+        let legs = skin_from(s.body, p, G_TRUNK | G_LEG, 0.024, -1)
+        if p.y < 0.950 { return legs }
+        mix_skin(legs, skin_from(s.body, p, G_TRUNK, 0.030, -1), smooth(0.950, 1.020, p.y))
+    } else if part == PT_SOCK {
+        skin_from(s.body, p, G_LEG, SKIN_SIGMA, -1)
+    } else if part == PT_SHOE {
+        rigid(B_FOOT)
+    } else {
+        rigid(B_HEAD)
+    }
+}

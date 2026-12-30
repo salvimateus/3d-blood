@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Personal trainer em 3D</title>
+<meta name="description" content="Um personal trainer em 3D, feito só com código, que treina com halteres: rosca, desenvolvimento, elevação lateral e agachamento.">
+<link rel="icon" href="data:,">
+<style>
+  @layer base {
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #8d8f91; }
+    body { font: 0.9375rem/1.4 system-ui, sans-serif; color: #10151a; }
+    canvas { display: block; width: 100%; height: 100dvh; touch-action: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+    canvas:focus-visible { outline: 3px solid #fff; outline-offset: -5px; }
+    h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .status { position: fixed; inset: 0; margin: 0; display: grid; place-items: center; padding: 1.5rem; text-align: center; pointer-events: none; }
+    .exercise { position: fixed; left: 50%; bottom: max(0.6rem, env(safe-area-inset-bottom)); translate: -50% 0; margin: 0; padding: 0.3rem 0.8rem; border-radius: 1rem; background: rgb(255 255 255 / 0.82); font-size: 0.8125rem; white-space: nowrap; pointer-events: none; }
+    .exercise:empty { display: none; }
+    [hidden] { display: none !important; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Personal trainer em 3D</h1>
+  <canvas tabindex="0" role="img" aria-label="Personal trainer em 3D, de regata e bermuda, treinando com um halter em cada mão num estúdio. Arraste para girar, use a roda ou dois dedos para aproximar. Clique, toque ou tecle Enter para o próximo exercício, ou tecle de 1 a 4 para escolher."></canvas>
+  <p class="exercise" aria-live="polite"></p>
+  <p class="status" role="status">Preparando o treino…</p>
+</main>
+<!--SCRIPT-->
+</body>
+</html>

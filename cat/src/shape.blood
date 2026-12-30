@@ -1,0 +1,214 @@
+/// The kitten as signed distance fields, plus the fur length, comb direction and weights of each point.
+namespace cat
+
+pub const P_BODY: u32 = 0
+pub const P_HEAD: u32 = 1
+pub const P_PAW_LEFT: u32 = 2
+pub const P_PAW_RIGHT: u32 = 3
+pub const P_LEG_LEFT: u32 = 4
+pub const P_LEG_RIGHT: u32 = 5
+pub const P_TAIL: u32 = 6
+pub const P_NOSE: u32 = 7
+
+/// Rest position of the head center; head parts are relative to it.
+pub const HEAD: V3 = V3 { x: 0.0, y: 1.19, z: 0.10 }
+/// The head turns about this point.
+pub const NECK: V3 = V3 { x: 0.0, y: 0.88, z: 0.02 }
+/// Eye center (right side of the screen), head-local.
+pub const EYE_X: f32 = 0.205
+pub const EYE_Y: f32 = -0.025
+pub const EYE_RX: f32 = 0.132
+pub const EYE_RY: f32 = 0.134
+pub const NOSE: V3 = V3 { x: 0.0, y: -0.145, z: 0.515 }
+/// Mouth joint below the nose, head-local.
+pub const MOUTH_Y: f32 = -0.225
+pub const EAR_BASE: V3 = V3 { x: 0.205, y: 0.315, z: -0.03 }
+pub const EAR_TIP: V3 = V3 { x: 0.418, y: 0.645, z: -0.05 }
+/// Paw center at rest (right side).
+pub const PAW: V3 = V3 { x: 0.150, y: 0.082, z: 0.435 }
+pub const SHOULDER: V3 = V3 { x: 0.160, y: 0.66, z: 0.17 }
+
+@inline fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = clamp01(0.5 + 0.5 * (b - a) / k)
+    mixf(b, a, h) - k * h * (1.0 - h)
+}
+
+@inline fn ball(p: V3, c: V3, r: f32) -> f32 { p.sub(c).length() - r }
+
+fn oval(p: V3, c: V3, rx: f32, ry: f32, rz: f32) -> f32 {
+    let q = p.sub(c)
+    let k0 = v3(q.x / rx, q.y / ry, q.z / rz).length()
+    let k1 = v3(q.x / (rx * rx), q.y / (ry * ry), q.z / (rz * rz)).length()
+    if k1 < 0.000001 { 0.0 - fmin(rx, fmin(ry, rz)) } else { k0 * (k0 - 1.0) / k1 }
+}
+
+/// A capsule whose radius changes from `ra` at `a` to `rb` at `b`.
+fn cone(p: V3, a: V3, b: V3, ra: f32, rb: f32) -> f32 {
+    let ab = b.sub(a)
+    let t = clamp01(p.sub(a).dot(ab) / ab.dot(ab))
+    p.sub(a.add(ab.scale(t))).length() - mixf(ra, rb, t)
+}
+
+fn body_field(p: V3) -> f32 {
+    let m = v3(fabs(p.x), p.y, p.z)
+    let trunk = cone(p, v3(0.0, 0.33, -0.12), v3(0.0, 0.80, 0.0), 0.385, 0.282)
+    let chest = oval(p, v3(0.0, 0.66, 0.08), 0.27, 0.28, 0.23)
+    let haunch = oval(m, v3(0.27, 0.27, -0.09), 0.23, 0.27, 0.31)
+    let foot = oval(m, v3(0.385, 0.072, 0.20), 0.125, 0.082, 0.185)
+    let d = smin(trunk, chest, 0.12)
+    d = smin(d, haunch, 0.09)
+    d = smin(d, foot, 0.045)
+    // A flat base to sit on.
+    fmax(d, 0.0 - p.y)
+}
+
+/// One ear, flattened front to back and hollowed in front.
+fn ear_field(m: V3) -> f32 {
+    let flat = v3(m.x, m.y, (m.z - EAR_BASE.z) * 2.1 + EAR_BASE.z)
+    let outer = cone(flat, EAR_BASE, EAR_TIP, 0.186, 0.054) / 1.5
+    let hollow = cone(v3(m.x, m.y, (m.z - 0.075) * 1.9 + 0.075), v3(0.236, 0.365, 0.070), v3(0.376, 0.572, 0.050), 0.102, 0.022) / 1.4
+    fmax(outer, 0.0 - hollow)
+}
+
+fn head_field(p: V3) -> f32 {
+    let m = v3(fabs(p.x), p.y, p.z)
+    let skull = oval(p, v3(0.0, 0.035, -0.01), 0.418, 0.432, 0.430)
+    let cheek = oval(m, v3(0.232, -0.130, 0.132), 0.292, 0.222, 0.255)
+    let muzzle = oval(m, v3(0.062, -0.190, 0.405), 0.108, 0.085, 0.100)
+    let chin = oval(p, v3(0.0, -0.292, 0.302), 0.090, 0.072, 0.088)
+    let bridge = cone(p, v3(0.0, 0.03, 0.38), v3(0.0, -0.12, 0.475), 0.060, 0.042)
+    let d = smin(skull, cheek, 0.15)
+    d = smin(d, muzzle, 0.050)
+    d = smin(d, chin, 0.045)
+    d = smin(d, bridge, 0.070)
+    smin(d, ear_field(m), 0.055)
+}
+
+/// Paw in its own space: the ground side is -y and the toes point to +z.
+fn paw_field(p: V3) -> f32 {
+    let pad = oval(p, v3(0.0, 0.0, -0.005), 0.118, 0.080, 0.128)
+    let d = pad
+    for i in 0..4u32 {
+        let x = (i.to_f32() - 1.5) * 0.055
+        let z = 0.095 - fabs(i.to_f32() - 1.5) * 0.020
+        d = smin(d, ball(p, v3(x, -0.022, z), 0.046), 0.022)
+    }
+    // Toe beans stand a little proud of the fur below.
+    for i in 0..4u32 {
+        d = smin(d, ball(p, bean(i), 0.022), 0.008)
+    }
+    smin(d, oval(p, v3(0.0, -0.077, -0.018), 0.050, 0.020, 0.040), 0.010)
+}
+
+/// Centers of the four small beans, paw space. The shader repeats these numbers.
+pub fn bean(i: u32) -> V3 {
+    let x = (i.to_f32() - 1.5) * 0.052
+    v3(x, -0.066, 0.078 - fabs(i.to_f32() - 1.5) * 0.020)
+}
+
+fn nose_field(p: V3) -> f32 {
+    let q = p.sub(NOSE).scale(0.86)
+    let m = v3(fabs(q.x), q.y, q.z)
+    let top = cone(m, v3(0.034, 0.012, -0.004), v3(0.0, 0.012, 0.004), 0.020, 0.026)
+    let tip = cone(m, v3(0.030, 0.008, -0.006), v3(0.0, -0.026, 0.0), 0.018, 0.015)
+    let d = smin(top, tip, 0.022)
+    smin(d, ball(m, v3(0.0, 0.0, -0.022), 0.034), 0.016)
+}
+
+pub fn field(part: u32, p: V3) -> f32 {
+    if part == P_BODY { body_field(p) } else if part == P_HEAD { head_field(p) } else if part == P_NOSE { nose_field(p) } else { paw_field(p) }
+}
+
+pub fn normal(part: u32, p: V3, e: f32) -> V3 {
+    let a = field(part, p.add(v3(e, 0.0 - e, 0.0 - e)))
+    let b = field(part, p.add(v3(0.0 - e, 0.0 - e, e)))
+    let c = field(part, p.add(v3(0.0 - e, e, 0.0 - e)))
+    let d = field(part, p.add(v3(e, e, e)))
+    v3(a - b - c + d, 0.0 - a - b + c + d, 0.0 - a + b - c + d).unit()
+}
+
+/// The whole cat at rest, for occlusion where one part touches another.
+fn whole(p: V3) -> f32 {
+    let d = fmin(body_field(p), head_field(p.sub(HEAD)))
+    let m = v3(fabs(p.x), p.y, p.z)
+    let paw = paw_field(m.sub(PAW))
+    let leg = cone(m, SHOULDER, v3(PAW.x, 0.12, 0.38), 0.10, 0.085)
+    fmin(d, fmin(paw, leg))
+}
+
+pub fn occlusion(p: V3, n: V3) -> f32 {
+    let total: f32 = 0.0
+    let step: f32 = 0.045
+    let weight: f32 = 1.0
+    for _ in 0..4 {
+        total += fmax(step - whole(p.add(n.scale(step))), 0.0) / step * weight
+        step = step * 1.9
+        weight = weight * 0.75
+    }
+    clamp01(1.0 - total * 0.30)
+}
+
+@derive(Copy)
+pub struct Coat {
+    length: f32
+    comb: V3
+    /// Signed weight of the ear motion (negative on the left ear).
+    ear: f32
+    /// Weight of the lower jaw.
+    jaw: f32
+}
+
+/// Fur length, comb direction and motion weights of a surface point in the space of its part.
+pub fn coat(part: u32, p: V3, n: V3) -> Coat {
+    let m = v3(fabs(p.x), p.y, p.z)
+    let side: f32 = if p.x < 0.0 { -1.0 } else { 1.0 }
+    let flow = v3(0.0, -1.0, 0.0)
+    let length = FUR_BODY
+    let ear: f32 = 0.0
+    let jaw: f32 = 0.0
+    if part == P_HEAD {
+        // The face combs away from the nose.
+        flow = p.sub(v3(0.0, -0.13, 0.62)).unit().add(v3(0.0, -0.22, -0.25))
+        length = mixf(FUR_FACE, FUR_CROWN, smooth(0.08, 0.34, p.y))
+        let cheek = smooth(0.24, 0.47, m.x) * smooth(0.14, -0.10, p.y)
+        // Shorter underneath, so that the outline stays round and not flat.
+        length = mixf(length, FUR_CHEEK * mixf(1.0, 0.60, smooth(-0.16, -0.31, p.y)), cheek)
+        flow = flow.add(v3(side * cheek * 0.8, 0.0 - cheek * 0.20, 0.0))
+        let muzzle = smooth(0.19, 0.09, v3(m.x * 0.85, p.y + 0.20, (p.z - 0.47) * 0.8).length())
+        length = mixf(length, FUR_MUZZLE, muzzle)
+        // Short around the eyes, so that they stay clear.
+        let around = v3((m.x - EYE_X) / EYE_RX, (p.y - EYE_Y) / EYE_RY, 0.0).length()
+        if p.z > 0.2 { length = length * mixf(0.22, 1.0, smooth(1.05, 1.75, around)) }
+        let ab = EAR_TIP.sub(EAR_BASE)
+        let along = m.sub(EAR_BASE).dot(ab) / ab.dot(ab)
+        let off = m.sub(EAR_BASE.add(ab.scale(clamp01(along))))
+        let is_ear = smooth(0.0, 0.35, along) * smooth(0.23, 0.14, off.length())
+        if is_ear > 0.0 {
+            let tuft = smooth(0.72, 1.0, along)
+            length = mixf(length, mixf(FUR_EAR, FUR_EAR_TUFT, tuft), is_ear)
+            flow = flow.mix(ab.side(side).unit(), is_ear)
+        }
+        ear = side * smooth(-0.12, 0.38, along) * smooth(0.25, 0.15, off.length())
+        let ruff = smooth(-0.215, -0.305, p.y) * smooth(0.43, 0.33, p.z)
+        length = mixf(length, FUR_RUFF, ruff)
+        flow = flow.mix(v3(p.x * 0.9, -1.0, 0.10), ruff)
+        jaw = smooth(-0.215, -0.265, p.y) * smooth(0.22, 0.36, p.z) * smooth(0.24, 0.12, m.x)
+    } else if part == P_BODY {
+        flow = v3(p.x * 0.35, -1.0, p.z * 0.25)
+        let ruff = smooth(0.34, 0.66, p.y) * smooth(0.02, 0.26, p.z) * smooth(0.34, 0.14, m.x)
+        length = mixf(FUR_BODY, FUR_CHEST, ruff)
+        // Hind feet are short and neat.
+        let foot = smooth(0.19, 0.08, p.y) * smooth(0.13, 0.27, p.z)
+        length = mixf(length, FUR_PAW, foot)
+        flow = flow.mix(v3(0.0, -0.2, 1.0), foot)
+        length = length * mixf(0.35, 1.0, smooth(0.0, 0.09, p.y))
+    } else if part == P_NOSE {
+        length = 0.0
+    } else {
+        flow = v3(p.x * 1.2, -0.35, 1.0)
+        length = FUR_PAW
+        if p.y < -0.035 && p.z > -0.07 { length = FUR_PAW * 0.30 }
+    }
+    let tangent = flow.sub(n.scale(flow.dot(n)))
+    Coat { length, comb: tangent.unit().scale(clamp01(tangent.length() * 2.5)), ear, jaw }
+}

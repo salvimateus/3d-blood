@@ -1,0 +1,83 @@
+/// Every visual parameter lives here.
+namespace heart
+
+pub const BEATS_PER_MINUTE: f32 = 60.0
+pub const REDUCED_MOTION_AMPLITUDE: f32 = 0.35
+
+// Heart deformation at the peak of the first pulse.
+pub const VENTRICLE_SQUEEZE: f32 = 0.3
+pub const VENTRICLE_SHORTEN: f32 = 0.17
+pub const VENTRICLE_TWIST: f32 = 0.46
+pub const APEX_LIFT: f32 = 0.16
+pub const ATRIUM_SQUEEZE: f32 = 0.16
+pub const VESSEL_SWELL: f32 = 0.05
+
+// Strength of the second pulse, and of the elastic rebound, relative to the first pulse.
+pub const DUB_STRENGTH: f32 = 0.5
+pub const OVERSHOOT: f32 = 0.085
+// Seconds of a cycle that the pressure wave needs to reach the far end of a vessel.
+pub const WAVE_DELAY: f32 = 0.11
+
+// How the scene answers: background glow and a camera nudge, in world units.
+pub const BEAT_GLOW: f32 = 1.25
+pub const CAMERA_IMPULSE: f32 = 0.028
+
+// Extra room that cells keep from the resting heart while it beats this strongly.
+pub const STRONG_BERTH: f32 = 0.08
+
+// The gentle beat for people who prefer reduced motion.
+pub const CALM_SQUEEZE: f32 = 0.155
+pub const CALM_SHORTEN: f32 = 0.11
+pub const CALM_TWIST: f32 = 0.22
+pub const CALM_ATRIUM_SQUEEZE: f32 = 0.13
+pub const CALM_SWELL: f32 = 0.028
+pub const CALM_GLOW: f32 = 0.55
+pub const CALM_PUSH: f32 = 2.6
+
+// Mesh resolution (grid cell size; smaller is finer).
+pub const CELL_FINE: f32 = 0.018
+pub const CELL_COARSE: f32 = 0.025
+
+// Blood particles. The mobile counts apply on small or touch screens.
+pub const RED_CELLS: u64 = 560
+pub const DROPLETS: u64 = 2200
+pub const RED_CELLS_SMALL: u64 = 220
+pub const DROPLETS_SMALL: u64 = 700
+pub const CELL_SIZE_MIN: f32 = 0.042
+pub const CELL_SIZE_MAX: f32 = 0.085
+pub const DROPLET_SIZE_MIN: f32 = 0.005
+pub const DROPLET_SIZE_MAX: f32 = 0.017
+pub const FLOW_SPEED: f32 = 0.34
+pub const TURBULENCE: f32 = 0.22
+pub const BEAT_PUSH: f32 = 5.2
+pub const SHELL_MIN: f32 = 1.75
+pub const SHELL_MAX: f32 = 3.9
+pub const SEED: u32 = 0x00B1_00D5
+
+// Size of a cell that passes between the camera and the heart, so that it never hides it.
+pub const FRONT_CELL_SCALE: f32 = 0.5
+
+// Camera.
+pub const FIELD_OF_VIEW: f32 = 0.62
+pub const ORBIT_SPEED: f32 = 0.16
+pub const DRIFT_PITCH: f32 = 0.1
+pub const IDLE_SECONDS: f32 = 3.0
+pub const ZOOM_MIN: f32 = 0.55
+pub const ZOOM_MAX: f32 = 1.6
+
+// Light and post-processing.
+pub const EXPOSURE: f32 = 1.0
+pub const BLOOM: f32 = 0.55
+pub const VIGNETTE: f32 = 0.95
+pub const APERTURE: f32 = 26.0
+pub const FOG_DENSITY: f32 = 0.24
+
+// Linear RGB colors.
+pub const MUSCLE_DEEP: (f32, f32, f32) = (0.070, 0.004, 0.005)
+pub const MUSCLE_LIGHT: (f32, f32, f32) = (0.27, 0.022, 0.017)
+pub const FAT: (f32, f32, f32) = (0.39, 0.22, 0.135)
+pub const ARTERY: (f32, f32, f32) = (0.29, 0.038, 0.028)
+pub const VEIN: (f32, f32, f32) = (0.048, 0.022, 0.066)
+pub const RED_CELL: (f32, f32, f32) = (0.21, 0.004, 0.005)
+pub const FOG: (f32, f32, f32) = (0.016, 0.0015, 0.0025)
+pub const BACKGROUND_GLOW: (f32, f32, f32) = (0.085, 0.004, 0.006)

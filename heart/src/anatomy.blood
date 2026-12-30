@@ -1,0 +1,480 @@
+/// The heart as a signed distance field. +x is the viewer's right, +y up, +z the front.
+namespace heart
+
+pub const KIND_AORTA: u32 = 0
+pub const KIND_PULMONARY: u32 = 1
+pub const KIND_VEIN: u32 = 2
+
+const SPLINE_STEPS: u64 = 5
+const WALL_BORE: f32 = 0.68
+
+pub struct Tube {
+    points: Vec<V3>
+    radii: Vec<f32>
+    kind: u32
+    open_end: bool
+    center: V3
+    reach: f32
+    // A bounding sphere for each run of segments, to skip the ones that are too far.
+    chunk_centers: Vec<V3>
+    chunk_reaches: Vec<f32>
+}
+
+const CHUNK: u64 = 4
+
+@derive(Copy)
+pub struct Seg {
+    a: V3
+    b: V3
+    ra: f32
+    rb: f32
+    vein: bool
+    trunk: bool
+}
+
+/// Distances to each anatomical group, so that materials and motion can blend them.
+@derive(Copy)
+pub struct Parts {
+    vent: f32
+    ra: f32
+    la: f32
+    aorta: f32
+    pulmonary: f32
+    vein: f32
+    lumen: bool
+}
+
+/// What the coronary tree does to one point of the surface.
+@derive(Copy)
+pub struct Near {
+    relief: f32 = 0.0
+    artery: f32 = 0.0
+    vein: f32 = 0.0
+    groove: f32 = 9.0
+}
+
+pub struct Heart {
+    tubes: Vec<Tube>
+    segs: Vec<Seg>
+    buckets: Vec<Vec<u32>>
+}
+
+pub const LOW: V3 = V3 { x: -1.34, y: -1.54, z: -1.68 }
+pub const HIGH: V3 = V3 { x: 1.34, y: 2.38, z: 1.04 }
+const BUCKET: f32 = 0.22
+const BUCKETS_X: u64 = 15
+const BUCKETS_Y: u64 = 19
+const BUCKETS_Z: u64 = 14
+
+@inline fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = std.f32.max(k - std.f32.abs(a - b), 0.0) / k
+    std.f32.min(a, b) - h * h * k * 0.25
+}
+
+@inline fn round_cone(p: V3, a: V3, b: V3, ra: f32, rb: f32) -> f32 {
+    let ab = b.sub(a)
+    let t = clamp01(p.sub(a).dot(ab) / std.f32.max(ab.dot(ab), 0.000001))
+    p.sub(a.add(ab.scale(t))).length() - (ra + (rb - ra) * t)
+}
+
+/// Ellipsoid rotated around z by the angle whose sine and cosine are given.
+@inline fn ellipsoid(p: V3, center: V3, radii: V3, s: f32, c: f32) -> f32 {
+    let q = p.sub(center)
+    let x = c * q.x + s * q.y
+    let y = c * q.y - s * q.x
+    let k0 = v3(x / radii.x, y / radii.y, q.z / radii.z).length()
+    let k1 = v3(x / (radii.x * radii.x), y / (radii.y * radii.y), q.z / (radii.z * radii.z)).length()
+    if k1 < 0.00001 { 0.0 - radii.y } else { k0 * (k0 - 1.0) / k1 }
+}
+
+fn spline(ctrl: [V3], steps: u64) -> Vec<V3> {
+    let out: Vec<V3> = []
+    let n = ctrl.len()
+    for i in 0..n - 1 {
+        let p0 = ctrl[if i == 0 { 0 } else { i - 1 }]
+        let p1 = ctrl[i]
+        let p2 = ctrl[i + 1]
+        let p3 = ctrl[if i + 2 < n { i + 2 } else { n - 1 }]
+        for s in 0..steps {
+            let t = s.to_f32() / steps.to_f32()
+            let t2 = t * t
+            let t3 = t2 * t
+            let q = p1.scale(2.0)
+                .add(p2.sub(p0).scale(t))
+                .add(p0.scale(2.0).sub(p1.scale(5.0)).add(p2.scale(4.0)).sub(p3).scale(t2))
+                .add(p1.scale(3.0).sub(p0).sub(p2.scale(3.0)).add(p3).scale(t3))
+            out.push(q.scale(0.5))
+        }
+    }
+    out.push(ctrl[n - 1])
+    out
+}
+
+fn tube(ctrl: [V3], r0: f32, r1: f32, kind: u32, open_end: bool) -> Tube {
+    let points = spline(ctrl, SPLINE_STEPS)
+    let radii: Vec<f32> = []
+    let n = points.len()
+    let sum = v3(0.0, 0.0, 0.0)
+    for i in 0..n {
+        radii.push(std.f32.lerp(r0, r1, i.to_f32() / (n - 1).to_f32()))
+        sum = sum.add(points[i])
+    }
+    let center = sum.scale(1.0 / n.to_f32())
+    let reach: f32 = 0.0
+    for i in 0..n {
+        reach = std.f32.max(reach, points[i].sub(center).length() + radii[i])
+    }
+    let chunk_centers: Vec<V3> = []
+    let chunk_reaches: Vec<f32> = []
+    for k in 0..(n - 1 + CHUNK - 1) / CHUNK {
+        let first = k * CHUNK
+        let last = std.num.min(first + CHUNK, n - 1)
+        let middle = points[first].add(points[last]).scale(0.5)
+        let span: f32 = 0.0
+        for i in first..=last {
+            span = std.f32.max(span, points[i].sub(middle).length() + radii[i])
+        }
+        chunk_centers.push(middle)
+        chunk_reaches.push(span)
+    }
+    Tube { points, radii, kind, open_end, center, reach, chunk_centers, chunk_reaches }
+}
+
+/// Distance to one vessel, with a flat cut and a hollow mouth at an open end.
+fn tube_distance(t: Tube, p: V3, mut lumen: bool) -> f32 {
+    let n = t.points.len()
+    let d: f32 = 9.0
+    for k in 0..t.chunk_centers.len() {
+        let gap = d + t.chunk_reaches[k]
+        let away = p.sub(t.chunk_centers[k])
+        if gap > 0.0 && away.dot(away) >= gap * gap { continue }
+        for i in k * CHUNK..std.num.min(k * CHUNK + CHUNK, n - 1) {
+            d = std.f32.min(d, round_cone(p, t.points[i], t.points[i + 1], t.radii[i], t.radii[i + 1]))
+        }
+    }
+    if t.open_end {
+        let tip = t.points[n - 1]
+        let r = t.radii[n - 1]
+        let out = tip.sub(t.points[n - 4]).unit()
+        let rel = p.sub(tip)
+        if rel.length() < r * 3.0 {
+            d = std.f32.max(d, rel.dot(out))
+            // The wall never gets thinner than the coarse grid can hold.
+            let hole = std.f32.min(r * WALL_BORE, r - 0.038)
+            let bore = round_cone(p, tip.sub(out.scale(r * 1.8)), tip.add(out.scale(r)), hole, hole)
+            if 0.0 - bore > d - 0.012 && d < 0.05 { lumen = true }
+            d = std.f32.max(d, 0.0 - bore)
+        }
+    }
+    d
+}
+
+fn great_vessels() -> Vec<Tube> {
+    let v: Vec<Tube> = []
+    let aorta: [V3; 10] = [v3(-0.04, 0.3, 0.0), v3(-0.2, 0.85, 0.1), v3(-0.2, 1.4, 0.06), v3(0.06, 1.7, -0.12), v3(0.4, 1.64, -0.36), v3(0.56, 1.22, -0.64), v3(0.56, 0.66, -0.98), v3(0.53, 0.08, -1.12), v3(0.49, -0.42, -1.22), v3(0.46, -0.66, -1.46)]
+    v.push(tube(aorta, 0.255, 0.165, KIND_AORTA, true))
+    let brachiocephalic: [V3; 4] = [v3(-0.14, 1.55, 0.03), v3(-0.3, 1.86, 0.06), v3(-0.42, 2.06, 0.05), v3(-0.46, 2.26, 0.04)]
+    v.push(tube(brachiocephalic, 0.13, 0.11, KIND_AORTA, true))
+    let carotid: [V3; 3] = [v3(0.08, 1.68, -0.13), v3(0.07, 1.98, -0.1), v3(0.02, 2.3, -0.08)]
+    v.push(tube(carotid, 0.095, 0.08, KIND_AORTA, true))
+    let subclavian: [V3; 3] = [v3(0.35, 1.66, -0.32), v3(0.48, 1.92, -0.32), v3(0.62, 2.18, -0.34)]
+    v.push(tube(subclavian, 0.1, 0.085, KIND_AORTA, true))
+
+    let trunk: [V3; 4] = [v3(-0.02, 0.4, 0.43), v3(0.1, 0.82, 0.42), v3(0.25, 1.13, 0.2), v3(0.3, 1.24, -0.08)]
+    v.push(tube(trunk, 0.255, 0.21, KIND_PULMONARY, false))
+    let left: [V3; 4] = [v3(0.28, 1.2, -0.02), v3(0.62, 1.3, -0.12), v3(0.86, 1.31, -0.25), v3(1.07, 1.28, -0.36)]
+    v.push(tube(left, 0.16, 0.12, KIND_PULMONARY, true))
+    let right: [V3; 4] = [v3(0.3, 1.2, -0.08), v3(-0.05, 1.18, -0.38), v3(-0.55, 1.2, -0.45), v3(-1.0, 1.2, -0.4)]
+    v.push(tube(right, 0.16, 0.12, KIND_PULMONARY, true))
+
+    let superior: [V3; 4] = [v3(-0.7, 0.62, -0.08), v3(-0.72, 1.1, -0.08), v3(-0.69, 1.55, -0.11), v3(-0.67, 1.86, -0.13)]
+    v.push(tube(superior, 0.195, 0.165, KIND_VEIN, true))
+    // A wide root that funnels into the right atrium, then turns down and back.
+    let inferior: [V3; 4] = [v3(-0.67, 0.22, -0.18), v3(-0.69, -0.15, -0.4), v3(-0.73, -0.45, -0.66), v3(-0.82, -0.6, -0.98)]
+    v.push(tube(inferior, 0.29, 0.165, KIND_VEIN, true))
+
+    let p1: [V3; 3] = [v3(0.3, 0.76, -0.62), v3(0.66, 0.84, -0.72), v3(0.91, 0.9, -0.74)]
+    v.push(tube(p1, 0.115, 0.09, KIND_VEIN, true))
+    let p2: [V3; 3] = [v3(0.32, 0.52, -0.62), v3(0.65, 0.47, -0.75), v3(0.87, 0.41, -0.8)]
+    v.push(tube(p2, 0.11, 0.085, KIND_VEIN, true))
+    let p3: [V3; 3] = [v3(-0.1, 0.72, -0.68), v3(-0.46, 0.83, -0.79), v3(-0.8, 0.87, -0.79)]
+    v.push(tube(p3, 0.11, 0.085, KIND_VEIN, true))
+    let p4: [V3; 3] = [v3(-0.1, 0.5, -0.68), v3(-0.45, 0.45, -0.8), v3(-0.75, 0.38, -0.83)]
+    v.push(tube(p4, 0.105, 0.082, KIND_VEIN, true))
+    v
+}
+
+/// Chambers only: the surface that the coronary vessels run on.
+fn chambers(p: V3) -> (f32, f32, f32) {
+    // Left ventricle: the muscular cone that ends in the rounded apex.
+    // Each wall has a fuller middle, so that the outline is convex.
+    let lv = smin(
+        smin(
+            round_cone(p, v3(0.16, 0.08, -0.14), v3(0.48, -0.7, 0.04), 0.66, 0.5),
+            round_cone(p, v3(0.48, -0.7, 0.04), v3(0.6, -1.1, 0.18), 0.5, 0.23),
+            0.1),
+        ellipsoid(p, v3(0.22, -0.18, -0.08), v3(0.72, 0.68, 0.6), 0.3, 0.955),
+        0.18)
+    // Right ventricle: flatter, in front, with the outflow cone up to the pulmonary trunk.
+    let rv = smin(
+        smin(
+            round_cone(p, v3(-0.34, -0.04, 0.2), v3(0.06, -0.68, 0.26), 0.56, 0.48),
+            round_cone(p, v3(0.06, -0.68, 0.26), v3(0.46, -1.06, 0.22), 0.5, 0.27),
+            0.1),
+        round_cone(p, v3(-0.22, 0.02, 0.28), v3(-0.02, 0.55, 0.42), 0.44, 0.23),
+        0.2)
+    // The two ventricles merge fully toward the tip, to leave a single apex.
+    let vent = smin(lv, rv, 0.09 + 0.07 * smooth(-0.55, -1.1, p.y))
+    let ra = smin(
+        ellipsoid(p, v3(-0.68, 0.36, -0.06), v3(0.45, 0.58, 0.47), 0.17, 0.985),
+        ellipsoid(p, v3(-0.4, 0.66, 0.34), v3(0.34, 0.19, 0.2), 0.48, 0.877),
+        0.14)
+    let la = smin(
+        ellipsoid(p, v3(0.08, 0.63, -0.5), v3(0.58, 0.4, 0.38), 0.0, 1.0),
+        smin(
+            round_cone(p, v3(0.45, 0.62, -0.28), v3(0.68, 0.55, 0.14), 0.19, 0.13),
+            round_cone(p, v3(0.68, 0.55, 0.14), v3(0.5, 0.43, 0.38), 0.13, 0.065),
+            0.08),
+        0.1)
+    (vent, ra, la)
+}
+
+fn muscle(p: V3) -> f32 {
+    let c = chambers(p)
+    smin(smin(c.0, c.1, 0.06), c.2, 0.05)
+}
+
+fn surface_normal_of_muscle(p: V3) -> V3 {
+    let e: f32 = 0.01
+    v3(
+        muscle(v3(p.x + e, p.y, p.z)) - muscle(v3(p.x - e, p.y, p.z)),
+        muscle(v3(p.x, p.y + e, p.z)) - muscle(v3(p.x, p.y - e, p.z)),
+        muscle(v3(p.x, p.y, p.z + e)) - muscle(v3(p.x, p.y, p.z - e))
+    ).unit()
+}
+
+fn onto_muscle(start: V3) -> V3 {
+    let p = start
+    for _ in 0..7 {
+        p = p.sub(surface_normal_of_muscle(p).scale(muscle(p)))
+    }
+    p
+}
+
+/// Lays a vessel path on the muscle and grows side branches from it.
+fn coronary(mut segs: Vec<Seg>, ctrl: [V3], r0: f32, r1: f32, vein: bool, branches: bool, seed: u32) {
+    let rough = spline(ctrl, 9)
+    let n = rough.len()
+    let path: Vec<V3> = []
+    for i in 0..n {
+        let q = onto_muscle(rough[i])
+        let wobble = v3(noise(q.scale(9.0)), noise(q.scale(9.0).add(v3(7.1, 3.3, 1.7))), noise(q.scale(9.0).add(v3(2.9, 8.2, 5.5))))
+        path.push(onto_muscle(q.add(wobble.scale(0.028))))
+    }
+    for i in 0..n - 1 {
+        let t0 = i.to_f32() / (n - 1).to_f32()
+        let t1 = (i + 1).to_f32() / (n - 1).to_f32()
+        segs.push(Seg { a: path[i], b: path[i + 1], ra: std.f32.lerp(r0, r1, t0), rb: std.f32.lerp(r0, r1, t1), vein, trunk: true })
+    }
+    if !branches { return }
+    let i: u64 = 3
+    let side: f32 = 1.0
+    let k: u32 = 0
+    while i < n - 2 {
+        let tangent = path[i + 1].sub(path[i - 1]).unit()
+        let normal = surface_normal_of_muscle(path[i])
+        let out = normal.cross(tangent).unit().scale(side)
+        let dir = out.add(tangent.scale(0.55 + hash3(k, seed, 1) * 0.5)).unit()
+        let radius = std.f32.lerp(r0, r1, i.to_f32() / n.to_f32()) * 0.62
+        let steps = 6 + (hash3(k, seed, 2) * 7.0).to_u32()
+        twig(mut segs, path[i], dir, radius, steps, vein, seed + k * 31, true)
+        side = 0.0 - side
+        k += 1
+        i += 3
+    }
+}
+
+fn twig(mut segs: Vec<Seg>, from_point: V3, heading: V3, radius: f32, steps: u32, vein: bool, seed: u32, fork: bool) {
+    let p = from_point
+    let dir = heading
+    let r = radius
+    for s in 0..steps {
+        let jitter = v3(hash3(s, seed, 3) - 0.5, hash3(s, seed, 4) - 0.6, hash3(s, seed, 5) - 0.5)
+        dir = dir.add(jitter.scale(0.8)).unit()
+        let next = onto_muscle(p.add(dir.scale(0.075)))
+        let r_next = r * 0.87
+        segs.push(Seg { a: p, b: next, ra: r, rb: r_next, vein, trunk: false })
+        dir = next.sub(p).unit()
+        p = next
+        r = r_next
+        if fork && s == 3 {
+            let normal = surface_normal_of_muscle(p)
+            let side: f32 = if hash3(seed, s, 6) > 0.5 { 1.0 } else { -1.0 }
+            let other = dir.add(normal.cross(dir).scale(side)).unit()
+            twig_leaf(mut segs, p, other, r * 0.75, vein, seed + 977)
+        }
+    }
+}
+
+fn twig_leaf(mut segs: Vec<Seg>, from_point: V3, heading: V3, radius: f32, vein: bool, seed: u32) {
+    let p = from_point
+    let dir = heading
+    let r = radius
+    for s in 0..5u32 {
+        let jitter = v3(hash3(s, seed, 7) - 0.5, hash3(s, seed, 8) - 0.6, hash3(s, seed, 9) - 0.5)
+        dir = dir.add(jitter.scale(0.9)).unit()
+        let next = onto_muscle(p.add(dir.scale(0.065)))
+        segs.push(Seg { a: p, b: next, ra: r, rb: r * 0.84, vein, trunk: false })
+        p = next
+        r = r * 0.84
+    }
+}
+
+fn coronary_tree() -> Vec<Seg> {
+    let s: Vec<Seg> = []
+    // Right coronary artery in the right atrioventricular groove.
+    let right: [V3; 6] = [v3(-0.14, 0.5, 0.36), v3(-0.4, 0.3, 0.6), v3(-0.62, 0.02, 0.56), v3(-0.74, -0.2, 0.3), v3(-0.6, -0.34, -0.1), v3(-0.3, -0.34, -0.5)]
+    coronary(mut s, right, 0.056, 0.032, false, true, 11)
+    // Anterior interventricular artery down the front sulcus to the apex.
+    let anterior: [V3; 6] = [v3(0.22, 0.46, 0.34), v3(0.24, 0.14, 0.62), v3(0.34, -0.25, 0.75), v3(0.43, -0.6, 0.72), v3(0.53, -0.86, 0.63), v3(0.62, -1.08, 0.5)]
+    coronary(mut s, anterior, 0.058, 0.016, false, true, 23)
+    // Great cardiac vein beside it.
+    let great: [V3; 6] = [v3(0.66, -0.98, 0.58), v3(0.55, -0.65, 0.73), v3(0.45, -0.28, 0.77), v3(0.37, 0.1, 0.68), v3(0.52, 0.3, 0.4), v3(0.8, 0.32, 0.0)]
+    coronary(mut s, great, 0.022, 0.052, true, false, 31)
+    // Circumflex artery around the left border.
+    let circumflex: [V3; 5] = [v3(0.24, 0.42, 0.34), v3(0.62, 0.35, 0.25), v3(0.88, 0.2, -0.12), v3(0.66, 0.1, -0.55), v3(0.2, 0.12, -0.75)]
+    coronary(mut s, circumflex, 0.048, 0.03, false, true, 41)
+    let marginal: [V3; 4] = [v3(0.8, 0.28, 0.05), v3(0.96, -0.15, 0.08), v3(0.92, -0.62, 0.14), v3(0.82, -1.05, 0.2)]
+    coronary(mut s, marginal, 0.038, 0.016, false, true, 53)
+    let posterior: [V3; 5] = [v3(-0.3, -0.34, -0.5), v3(-0.05, -0.45, -0.62), v3(0.16, -0.66, -0.58), v3(0.34, -0.86, -0.45), v3(0.5, -1.06, -0.26)]
+    coronary(mut s, posterior, 0.042, 0.008, false, true, 61)
+    let middle: [V3; 4] = [v3(0.52, -1.02, -0.3), v3(0.3, -0.72, -0.57), v3(0.1, -0.25, -0.72), v3(0.05, 0.15, -0.76)]
+    coronary(mut s, middle, 0.008, 0.048, true, true, 71)
+    let diagonal: [V3; 4] = [v3(0.3, -0.05, 0.7), v3(0.6, -0.3, 0.6), v3(0.82, -0.62, 0.42), v3(0.88, -0.95, 0.24)]
+    coronary(mut s, diagonal, 0.032, 0.014, false, true, 83)
+    let acute: [V3; 4] = [v3(-0.62, 0.0, 0.54), v3(-0.3, -0.34, 0.68), v3(0.05, -0.65, 0.68), v3(0.34, -0.92, 0.6)]
+    coronary(mut s, acute, 0.032, 0.012, false, true, 97)
+    s
+}
+
+fn bucket_axis(x: f32, low: f32, count: u64) -> u64 {
+    std.num.min(std.f32.max((x - low) / BUCKET, 0.0).to_u64(), count - 1)
+}
+
+pub fn build_heart() -> Heart {
+    let segs = coronary_tree()
+    let buckets: Vec<Vec<u32>> = []
+    for _ in 0..BUCKETS_X * BUCKETS_Y * BUCKETS_Z {
+        let empty: Vec<u32> = []
+        buckets.push(move empty)
+    }
+    for i in 0..segs.len() {
+        let s = segs[i]
+        let pad: f32 = 0.2
+        let x0 = bucket_axis(std.f32.min(s.a.x, s.b.x) - pad, LOW.x, BUCKETS_X)
+        let x1 = bucket_axis(std.f32.max(s.a.x, s.b.x) + pad, LOW.x, BUCKETS_X)
+        let y0 = bucket_axis(std.f32.min(s.a.y, s.b.y) - pad, LOW.y, BUCKETS_Y)
+        let y1 = bucket_axis(std.f32.max(s.a.y, s.b.y) + pad, LOW.y, BUCKETS_Y)
+        let z0 = bucket_axis(std.f32.min(s.a.z, s.b.z) - pad, LOW.z, BUCKETS_Z)
+        let z1 = bucket_axis(std.f32.max(s.a.z, s.b.z) + pad, LOW.z, BUCKETS_Z)
+        for z in z0..=z1 {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    buckets[(z * BUCKETS_Y + y) * BUCKETS_X + x].push(i.to_u32())
+                }
+            }
+        }
+    }
+    Heart { tubes: great_vessels(), segs, buckets }
+}
+
+pub fn Heart.coronaries(h: Heart, p: V3) -> Near {
+    let near = Near {}
+    let at = (bucket_axis(p.z, LOW.z, BUCKETS_Z) * BUCKETS_Y + bucket_axis(p.y, LOW.y, BUCKETS_Y)) * BUCKETS_X + bucket_axis(p.x, LOW.x, BUCKETS_X)
+    let count = h.buckets[at].len()
+    for k in 0..count {
+        let s = h.segs[h.buckets[at][k].to_u64()]
+        let ab = s.b.sub(s.a)
+        let t = clamp01(p.sub(s.a).dot(ab) / std.f32.max(ab.dot(ab), 0.000001))
+        let dist = p.sub(s.a.add(ab.scale(t))).length()
+        let r = s.ra + (s.rb - s.ra) * t
+        if s.trunk { near.groove = std.f32.min(near.groove, dist) }
+        // A twig thinner than the mesh grid would come out as a saw edge: keep it wide and low.
+        let width = std.f32.max(r * 1.45, 0.03)
+        if dist < width {
+            let x = dist / width
+            // Thick vessels have a round section; twigs fade into the wall.
+            let dome = 1.0 - x * x
+            let profile = std.f32.lerp(dome, std.f32.sqrt(dome), smooth(0.018, 0.034, r))
+            near.relief = std.f32.max(near.relief, r * 0.9 * profile)
+        }
+        let cover = smooth(std.f32.max(r * 1.5, 0.028), r * 0.7, dist) * smooth(0.004, 0.016, r)
+        if s.vein {
+            near.vein = std.f32.max(near.vein, cover)
+        } else {
+            near.artery = std.f32.max(near.artery, cover)
+        }
+    }
+    // Every vessel sinks into the muscle before it reaches the tip.
+    let fade = smooth(-1.27, -1.02, p.y)
+    near.relief *= fade
+    near.artery *= fade
+    near.vein *= fade
+    near.groove += (1.0 - fade) * 0.3
+    near
+}
+
+pub fn Heart.parts(h: Heart, p: V3) -> Parts {
+    let c = chambers(p)
+    let out = Parts { vent: c.0, ra: c.1, la: c.2, aorta: 9.0, pulmonary: 9.0, vein: 9.0, lumen: false }
+    let lumen = false
+    for t in h.tubes {
+        let bound = p.sub(t.center).length() - t.reach
+        if bound > 0.3 { continue }
+        let d = tube_distance(t, p, mut lumen)
+        if t.kind == KIND_AORTA {
+            out.aorta = smin(out.aorta, d, 0.05)
+        } else if t.kind == KIND_PULMONARY {
+            out.pulmonary = smin(out.pulmonary, d, 0.06)
+        } else {
+            out.vein = smin(out.vein, d, 0.05)
+        }
+    }
+    out.lumen = lumen
+    out
+}
+
+/// Combined distance of chambers and great vessels, without surface detail.
+pub fn Heart.body(h: Heart, parts: Parts) -> f32 {
+    let flesh = smin(smin(parts.vent, parts.ra, 0.06), parts.la, 0.05)
+    let arteries = std.f32.min(parts.aorta, parts.pulmonary)
+    if parts.lumen { return std.f32.min(flesh, std.f32.min(arteries, parts.vein)) }
+    // Veins open into the atria with a wider, softer junction than the arteries.
+    std.f32.min(smin(flesh, arteries, 0.075), smin(flesh, parts.vein, 0.13))
+}
+
+/// Full distance: body, muscle unevenness, grooves and coronary relief.
+pub fn Heart.distance(h: Heart, p: V3) -> f32 {
+    let parts = h.parts(p)
+    let d = h.body(parts)
+    if d > 0.16 || d < -0.16 { return d }
+    // Vessel walls are never perfect cylinders.
+    if !parts.lumen { d += noise(p.scale(6.5)) * 0.009 }
+    let flesh = std.f32.min(std.f32.min(parts.vent, parts.ra), parts.la)
+    let vessels = std.f32.min(std.f32.min(parts.aorta, parts.pulmonary), parts.vein)
+    let on_flesh = smooth(-0.02, 0.07, vessels - flesh)
+    if on_flesh <= 0.0 { return d }
+    let auricle = smooth(0.0, -0.06, std.f32.min(parts.ra, parts.la) - parts.vent)
+    let bumps = noise(p.scale(4.5)) * 0.014 + noise(p.scale(11.0)) * (0.004 + auricle * 0.017)
+    let near = h.coronaries(p)
+    let sulcus = smooth(0.17, 0.02, near.groove) * 0.026
+    d + on_flesh * (bumps + sulcus - near.relief)
+}
+
+pub fn Heart.normal(h: Heart, p: V3, e: f32) -> V3 {
+    let a = h.distance(v3(p.x + e, p.y - e, p.z - e))
+    let b = h.distance(v3(p.x - e, p.y - e, p.z + e))
+    let c = h.distance(v3(p.x - e, p.y + e, p.z - e))
+    let d = h.distance(v3(p.x + e, p.y + e, p.z + e))
+    v3(a - b - c + d, 0.0 - a - b + c + d, 0.0 - a + b - c + d).unit()
+}

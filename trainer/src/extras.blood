@@ -1,0 +1,313 @@
+/// The parts that are not distance fields (eyes, lids, brows, accessories) and the full build.
+namespace trainer
+
+/// An eyeball with its pole on the gaze. The color holds the direction from the center.
+fn eye(mut m: Mesh, side: f32) {
+    let rings: u32 = 48
+    let sides: u32 = 48
+    let center = v3(EYE.x * side, EYE.y, EYE.z)
+    let first = m.count().to_u32()
+    for r in 0..rings + 1 {
+        let a = r.to_f32() / rings.to_f32() * std.f32.PI
+        for k in 0..sides {
+            let b = k.to_f32() / sides.to_f32() * std.f32.TAU
+            let n = v3(fsin(a) * fcos(b), fsin(a) * fsin(b), fcos(a))
+            let dome = fmax(1.0 - (a / 0.52) * (a / 0.52), 0.0)
+            let slope = -2.0 * 0.0011 * a / (0.52 * 0.52) * (if dome > 0.0 { 1.0 } else { 0.0 })
+            let tangent = v3(fcos(a) * fcos(b), fcos(a) * fsin(b), 0.0 - fsin(a))
+            let normal = n.sub(tangent.scale(slope / EYE_RADIUS)).unit()
+            let p = center.add(n.scale(EYE_RADIUS + 0.0011 * dome * dome))
+            m.vertex(Vertex { p, n: normal, color: n, mat: M_EYE, skin: rigid(B_HEAD) })
+        }
+    }
+    for r in 0..rings {
+        for k in 0..sides {
+            let a = first + r * sides + k
+            let b = first + r * sides + (k + 1) % sides
+            let c = first + (r + 1) * sides + (k + 1) % sides
+            let d = first + (r + 1) * sides + k
+            m.triangle(a, b, c)
+            m.triangle(a, c, d)
+        }
+    }
+}
+
+/// How high the edge of an open lid is at each angle. The top peaks toward the nose.
+pub fn lid_edge(az: f32, upper: bool) -> f32 {
+    let open = fmax(1.0 - (az / 1.38) * (az / 1.38), 0.0)
+    let tilt = az * 0.035
+    if upper { tilt + 0.012 + 0.345 * open - 0.050 * fsin(az) * open } else { tilt - 0.012 - 0.365 * open + 0.045 * fsin(az) * open }
+}
+
+fn catmull(a: V3, b: V3, c: V3, d: V3, t: f32) -> V3 {
+    let t2 = t * t
+    let t3 = t2 * t
+    b.scale(2.0).add(c.sub(a).scale(t))
+        .add(a.scale(2.0).sub(b.scale(5.0)).add(c.scale(4.0)).sub(d).scale(t2))
+        .add(b.scale(3.0).sub(a).sub(c.scale(3.0)).add(d).scale(t3))
+        .scale(0.5)
+}
+
+pub fn spline(way: [V3], steps: u32) -> Vec<V3> {
+    let out: Vec<V3> = []
+    let n = way.len()
+    for i in 0..n - 1 {
+        let a = way[if i == 0 { 0 } else { i - 1 }]
+        let d = way[if i + 2 < n { i + 2 } else { n - 1 }]
+        for k in 0..steps { out.push(catmull(a, way[i], way[i + 1], d, k.to_f32() / steps.to_f32())) }
+    }
+    out.push(way[n - 1])
+    out
+}
+
+/// Rings of a tube along a path, with the radius scaled from end to end.
+fn sweep(path: [V3], sides: u32, ra: f32, rb: f32, mid: f32, flat: V3, squash: f32) -> Vec<V3> {
+    let ring: Vec<V3> = []
+    let n = path.len()
+    for i in 0..n {
+        let t = i.to_f32() / (n - 1).to_f32()
+        let ahead = path[if i + 1 < n { i + 1 } else { i }]
+        let behind = path[if i > 0 { i - 1 } else { i }]
+        let axis = ahead.sub(behind).unit()
+        let e1 = axis.cross(flat).unit()
+        let e2 = axis.cross(e1).unit()
+        let radius = mixf(ra, rb, t) + mid * fsin(t * std.f32.PI)
+        for k in 0..sides {
+            let a = k.to_f32() / sides.to_f32() * std.f32.TAU
+            ring.push(path[i].add(e1.scale(fcos(a) * radius)).add(e2.scale(fsin(a) * radius * squash)))
+        }
+    }
+    ring
+}
+
+/// Rings around an axis, one for each (distance, radius) of the profile.
+fn lathe(mut m: Mesh, center: V3, axis: V3, profile: [(f32, f32)], sides: u32, color: V3, mat: u32, skin: Skin, hard: bool) {
+    let a = axis.unit()
+    let e1 = a.cross(if fabs(a.y) < 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) }).unit()
+    let e2 = a.cross(e1)
+    let ring: Vec<V3> = []
+    for step in profile {
+        for k in 0..sides {
+            let turn = k.to_f32() / sides.to_f32() * std.f32.TAU
+            ring.push(center.add(a.scale(step.0)).add(e1.scale(fcos(turn) * step.1)).add(e2.scale(fsin(turn) * step.1)))
+        }
+    }
+    loft(mut m, ring, sides.to_u64(), color, mat, skin, hard)
+}
+
+/// The dumbbell sits where the fingers of the right hand close.
+fn dumbbell(mut m: Mesh, side: u32) {
+    let at = hand_point(0.0835, -0.001, 0.0290)
+    let center = if side == 0 { at } else { at.mirror() }
+    let axis = if side == 0 { hand_frame().f } else { hand_frame().f.mirror() }
+    let skin = rigid(B_HAND + side * B_SIDE)
+    let bar: [(f32, f32); 6] = [(-0.060, 0.0145), (-0.040, 0.0158), (-0.020, 0.0150), (0.020, 0.0150), (0.040, 0.0158), (0.060, 0.0145)]
+    lathe(mut m, center, axis, bar, 24, rgb(METAL), M_METAL, skin, false)
+    for end in 0..2u32 {
+        let way = if end == 0 { axis } else { axis.scale(-1.0) }
+        let collar: [(f32, f32); 4] = [(0.046, 0.0150), (0.049, 0.0230), (0.057, 0.0230), (0.058, 0.0150)]
+        lathe(mut m, center, way, collar, 24, rgb(METAL), M_METAL, skin, true)
+        let plate: [(f32, f32); 6] = [(0.056, 0.001), (0.056, 0.040), (0.064, 0.050), (0.096, 0.050), (0.104, 0.040), (0.104, 0.001)]
+        lathe(mut m, center, way, plate, 6, rgb(RUBBER), M_RUBBER, skin, true)
+        let cap: [(f32, f32); 4] = [(0.104, 0.019), (0.108, 0.018), (0.109, 0.012), (0.1092, 0.0002)]
+        lathe(mut m, center, way, cap, 24, rgb(METAL), M_METAL, skin, true)
+    }
+}
+
+/// How far the skin of the left forearm is from its axis.
+fn arm_radius(s: Shapes, center: V3, dir: V3) -> f32 {
+    let r: f32 = 0.005
+    while r < 0.06 && hand_field(s, center.add(dir.scale(r))) < 0.0 { r += 0.0004 }
+    r
+}
+
+fn watch(mut m: Mesh, s: Shapes) {
+    let e = WRIST.sub(ELBOW).unit()
+    let center = WRIST.sub(e.scale(0.030))
+    let frame = hand_frame()
+    let e1 = e.cross(frame.f).unit()
+    let e2 = e.cross(e1)
+    let sides: u32 = 48
+    let radii: Vec<f32> = []
+    for k in 0..sides {
+        let a = k.to_f32() / sides.to_f32() * std.f32.TAU
+        radii.push(arm_radius(s, center, e1.scale(fcos(a)).add(e2.scale(fsin(a)))))
+    }
+    let profile: [(f32, f32); 5] = [(-0.0125, -0.0006), (-0.0105, 0.0026), (0.0, 0.0030), (0.0105, 0.0026), (0.0125, -0.0006)]
+    let ring: Vec<V3> = []
+    for step in profile {
+        for k in 0..sides {
+            let a = k.to_f32() / sides.to_f32() * std.f32.TAU
+            let dir = e1.scale(fcos(a)).add(e2.scale(fsin(a)))
+            ring.push(center.add(e.scale(step.0)).add(dir.scale(radii[k.to_u64()] + step.1)))
+        }
+    }
+    loft(mut m, ring, sides.to_u64(), rgb(RUBBER).scale(1.4), M_RUBBER, rigid(B_TWIST), false)
+    let back = frame.n.scale(-1.0)
+    let top = center.add(back.scale(arm_radius(s, center, back) + 0.0015))
+    let body: [(f32, f32); 5] = [(-0.002, 0.0195), (0.0065, 0.0195), (0.0085, 0.0175), (0.0086, 0.0158), (0.0080, 0.0155)]
+    lathe(mut m, top, back, body, 40, rgb(METAL), M_METAL, rigid(B_TWIST), true)
+    let glass: [(f32, f32); 3] = [(0.0080, 0.0156), (0.0090, 0.0100), (0.0093, 0.0002)]
+    lathe(mut m, top, back, glass, 40, v3(0.006, 0.012, 0.020), M_METAL, rigid(B_TWIST), false)
+    let hour: [(f32, f32); 2] = [(0.0, 0.0010), (1.0, 0.0010)]
+    for hand in 0..2u32 {
+        let way = if hand == 0 { frame.f } else { frame.f.scale(0.4).add(e.scale(-1.0)).unit() }
+        let length: f32 = if hand == 0 { 0.011 } else { 0.0075 }
+        let start = top.add(back.scale(0.0100))
+        lathe(mut m, start, way, [(hour[0].0, hour[0].1), (hour[1].0 * length, hour[1].1)], 6, v3(0.35, 0.9, 0.8), M_PLASTIC, rigid(B_TWIST), true)
+    }
+}
+
+/// The surface that the cord and the whistle rest on: the skin, or the shirt over it.
+fn chest_field(s: Shapes, p: V3) -> f32 {
+    let skin = trunk_field(s, p)
+    if trim(s, PT_SHIRT, p) < 0.008 { fmin(skin, field(s, PT_SHIRT, p)) } else { skin }
+}
+
+fn rest_on_chest(s: Shapes, p: V3, lift: f32) -> V3 {
+    let q = p
+    let e: f32 = 0.002
+    for _ in 0..24 {
+        let d = chest_field(s, q)
+        let g = v3(
+            chest_field(s, q.add(v3(e, 0.0, 0.0))) - d,
+            chest_field(s, q.add(v3(0.0, e, 0.0))) - d,
+            chest_field(s, q.add(v3(0.0, 0.0, e))) - d
+        ).unit()
+        q = q.sub(g.scale((d - lift) * 0.6))
+    }
+    q
+}
+
+/// Pushes a smoothed point back out where it sank into the chest.
+fn lifted(s: Shapes, p: V3, lift: f32) -> V3 {
+    if chest_field(s, p) >= lift { p } else { rest_on_chest(s, p, lift) }
+}
+
+fn whistle(mut m: Mesh, s: Shapes) {
+    let way: [V3; 8] = [
+        v3(0.0, 1.565, -0.085), v3(0.048, 1.557, -0.055), v3(0.068, 1.532, 0.0), v3(0.062, 1.500, 0.055),
+        v3(0.048, 1.455, 0.100), v3(0.030, 1.400, 0.135), v3(0.012, 1.345, 0.140), v3(0.0, 1.318, 0.142)
+    ]
+    let path = spline(way, 9)
+    for i in 0..path.len() { path[i] = rest_on_chest(s, path[i], 0.0040) }
+    for _ in 0..6 {
+        for i in 1..path.len() - 1 { path[i] = path[i - 1].add(path[i].scale(2.0)).add(path[i + 1]).scale(0.25) }
+    }
+    for i in 1..path.len() { path[i] = lifted(s, path[i], 0.0034) }
+    for side in 0..2u32 {
+        let line: Vec<V3> = []
+        for p in path { line.push(if side == 0 { p } else { p.mirror() }) }
+        let ring = sweep(line, 8, 0.0028, 0.0028, 0.0, v3(0.0, 0.0, 1.0), 1.0)
+        let first = m.count()
+        loft(mut m, ring, 8, rgb(CORD), M_CORD, rigid(B_CHEST), false)
+        cling(mut m, s, first)
+    }
+    let knot = path[path.len() - 1]
+    // The whistle hangs clear of the cloth under it.
+    let under = rest_on_chest(s, v3(0.0, knot.y - 0.030, knot.z + 0.012), 0.0145)
+    let at = v3(0.0, knot.y - 0.030, fmax(under.z, knot.z + 0.008) + 0.002)
+    let first = m.count()
+    let ring_way: [V3; 5] = [knot, knot.add(v3(0.007, -0.008, 0.005)), at.add(v3(0.0, 0.012, 0.0)), knot.add(v3(-0.007, -0.008, 0.005)), knot]
+    loft(mut m, sweep(spline(ring_way, 5), 6, 0.0016, 0.0016, 0.0, v3(0.0, 0.0, 1.0), 1.0), 6, rgb(METAL), M_METAL, rigid(B_CHEST), false)
+    let drum: [(f32, f32); 6] = [(-0.0115, 0.0004), (-0.0115, 0.0100), (-0.0095, 0.0118), (0.0095, 0.0118), (0.0115, 0.0100), (0.0115, 0.0004)]
+    lathe(mut m, at, v3(1.0, 0.0, 0.0), drum, 28, rgb(WHISTLE), M_PLASTIC, rigid(B_CHEST), false)
+    let spout: [(f32, f32); 4] = [(0.0, 0.0062), (0.026, 0.0050), (0.028, 0.0036), (0.0282, 0.0002)]
+    lathe(mut m, at.add(v3(0.004, 0.0052, 0.0)), v3(1.0, 0.0, 0.0), spout, 16, rgb(WHISTLE), M_PLASTIC, rigid(B_CHEST), false)
+    cling(mut m, s, first)
+}
+
+/// Gives the vertices from `first` on the weights and the breath of the chest under them.
+fn cling(mut m: Mesh, s: Shapes, first: u64) {
+    for i in first..m.count() {
+        let o = i * STRIDE
+        let p = v3(m.verts[o], m.verts[o + 1], m.verts[o + 2])
+        let skin = skin_at(s, PT_SHIRT, p)
+        m.verts[o + 12] = breath_mask(PT_SHIRT, p)
+        m.verts[o + 13] = skin.b0.to_f32()
+        m.verts[o + 14] = skin.b1.to_f32()
+        m.verts[o + 15] = skin.b2.to_f32()
+        m.verts[o + 16] = skin.b3.to_f32()
+        m.verts[o + 17] = skin.w0
+        m.verts[o + 18] = skin.w1
+        m.verts[o + 19] = skin.w2
+        m.verts[o + 20] = skin.w3
+    }
+}
+
+/// Laces across the top of the left shoe.
+fn laces(mut m: Mesh) {
+    for row in 0..5u32 {
+        let z0 = 0.022 + row.to_f32() * 0.017
+        for cross in 0..2u32 {
+            let sign: f32 = if cross == 0 { 1.0 } else { -1.0 }
+            let way: Vec<V3> = []
+            for k in 0..7u32 {
+                let t = k.to_f32() / 6.0
+                let x = (t * 2.0 - 1.0) * 0.019 * sign
+                let z = z0 + t * 0.012
+                way.push(shoe_top(x, z))
+            }
+            loft(mut m, sweep(way, 6, 0.0026, 0.0026, 0.0, v3(0.0, 1.0, 0.0), 0.6), 6, v3(0.80, 0.80, 0.78), M_SOCK, rigid(B_FOOT), false)
+        }
+    }
+}
+
+/// The top of the left shoe above a point in foot space.
+fn shoe_top(x: f32, z: f32) -> V3 {
+    let c: f32 = 0.9925
+    let k: f32 = 0.1219
+    let wx = ANKLE.x + x * c + z * k
+    let wz = ANKLE.z - x * k + z * c
+    let y: f32 = 0.19
+    let none = shapes_none()
+    while y > 0.03 && field(none, PT_SHOE, v3(wx, y, wz)) > 0.0 { y -= 0.0008 }
+    v3(wx, y + 0.0016, wz)
+}
+
+fn shapes_none() -> Shapes { Shapes { body: [], hand: [] } }
+
+/// Returns the range of indices of the head, where the hair grows.
+pub fn build_model(mut m: Mesh, coarse: f32) -> (u64, u64) {
+    let s = shapes()
+    polygonize(mut m, s, PT_BODY, v3(-0.50, 0.18, -0.17), v3(0.50, 1.56, 0.17), CELL_BODY * coarse)
+    let head_first = m.indices.len()
+    build_head_mesh(mut m, s)
+    let head_last = m.indices.len()
+    polygonize(mut m, s, PT_SHIRT, v3(-0.23, 1.015, -0.165), v3(0.23, 1.605, 0.175), CELL_CLOTH * coarse)
+    polygonize(mut m, s, PT_SHORTS, v3(-0.23, 0.61, -0.175), v3(0.23, 1.065, 0.160), CELL_CLOTH * coarse)
+    polygonize(mut m, s, PT_SOCK, v3(-0.20, 0.075, -0.075), v3(0.20, 0.245, 0.055), CELL_SHOE * coarse)
+    watch(mut m, s)
+    whistle(mut m, s)
+    dumbbell(mut m, 0)
+    dumbbell(mut m, 1)
+
+    // Everything from here on is built for the left side and mirrored.
+    let first_vertex = m.count()
+    let first_index = m.indices.len()
+    polygonize(mut m, s, PT_HAND, hand_low(), hand_high(), CELL_HAND * coarse)
+    polygonize(mut m, s, PT_SHOE, v3(0.06, -0.004, -0.095), v3(0.25, 0.15, 0.20), CELL_SHOE * coarse)
+    laces(mut m)
+    build_ear(mut m)
+    mirror_tail(mut m, first_vertex, first_index)
+    eye(mut m, 1.0)
+    eye(mut m, -1.0)
+    (head_first, head_last)
+}
+
+fn hand_corner(upper: bool) -> V3 {
+    let low = v3(10.0, 10.0, 10.0)
+    let high = v3(-10.0, -10.0, -10.0)
+    let marks: [V3; 9] = [
+        hand_point(-0.045, 0.0, 0.0), finger_joint(0, 3), finger_joint(1, 3), finger_joint(2, 3), finger_joint(3, 3),
+        finger_joint(4, 3), hand_point(0.0, 0.036, 0.0), hand_point(0.0, -0.036, 0.0), hand_point(0.09, -0.04, 0.0)
+    ]
+    for p in marks {
+        low = v3(fmin(low.x, p.x), fmin(low.y, p.y), fmin(low.z, p.z))
+        high = v3(fmax(high.x, p.x), fmax(high.y, p.y), fmax(high.z, p.z))
+    }
+    if upper { high.add(v3(0.028, 0.028, 0.028)) } else { low.sub(v3(0.028, 0.028, 0.028)) }
+}
+
+fn hand_low() -> V3 { hand_corner(false) }
+fn hand_high() -> V3 { hand_corner(true) }

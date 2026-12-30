@@ -1,0 +1,79 @@
+namespace cat
+
+@repr(C)
+@derive(Copy)
+pub struct V3 {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+}
+
+@inline pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline pub fn V3.add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+@inline pub fn V3.sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+@inline pub fn V3.scale(a: V3, s: f32) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+@inline pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn V3.length(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+@inline pub fn V3.cross(a: V3, b: V3) -> V3 {
+    V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+@inline pub fn V3.unit(a: V3) -> V3 {
+    let m = a.length()
+    if m < 0.000001 { v3(0.0, 1.0, 0.0) } else { a.scale(1.0 / m) }
+}
+@inline pub fn V3.mix(a: V3, b: V3, t: f32) -> V3 { a.add(b.sub(a).scale(t)) }
+/// The same point mirrored to the side given by `side` (+1 right of the screen, -1 left).
+@inline pub fn V3.side(a: V3, side: f32) -> V3 { V3 { x: a.x * side, y: a.y, z: a.z } }
+
+@inline pub fn fmin(a: f32, b: f32) -> f32 { std.f32.min(a, b) }
+@inline pub fn fmax(a: f32, b: f32) -> f32 { std.f32.max(a, b) }
+@inline pub fn fabs(a: f32) -> f32 { std.f32.abs(a) }
+@inline pub fn fsin(a: f32) -> f32 { std.f32.sin(a) }
+@inline pub fn fcos(a: f32) -> f32 { std.f32.cos(a) }
+@inline pub fn fexp(a: f32) -> f32 { std.f32.exp(a) }
+@inline pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 { fmin(fmax(x, lo), hi) }
+@inline pub fn clamp01(x: f32) -> f32 { clamp(x, 0.0, 1.0) }
+@inline pub fn mixf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+@inline pub fn smooth(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = clamp01((x - edge0) / (edge1 - edge0))
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Deterministic hash of two integers to [0, 1).
+@overflow(wrap)
+pub fn hash2(a: u32, b: u32) -> f32 {
+    let h: u32 = a * 374_761_393 + b * 668_265_263 + 2_147_483_647
+    h = (h ^ (h >> 13)) * 1_274_126_177
+    h = (h ^ (h >> 16)) * 2_246_822_519
+    h = h ^ (h >> 13)
+    (h >> 8).to_f32() / 16_777_216.0
+}
+
+/// A rotation (three basis columns) followed by a translation.
+@derive(Copy)
+pub struct Xf {
+    x: V3
+    y: V3
+    z: V3
+    t: V3
+}
+
+@inline pub fn Xf.turn(m: Xf, p: V3) -> V3 {
+    v3(m.x.x * p.x + m.y.x * p.y + m.z.x * p.z, m.x.y * p.x + m.y.y * p.y + m.z.y * p.z, m.x.z * p.x + m.y.z * p.y + m.z.z * p.z)
+}
+@inline pub fn Xf.apply(m: Xf, p: V3) -> V3 { m.turn(p).add(m.t) }
+
+/// Yaw about y, then pitch about x (positive looks down), then roll about z, applied roll first.
+pub fn rotation(yaw: f32, pitch: f32, roll: f32) -> Xf {
+    let cy = fcos(yaw)
+    let sy = fsin(yaw)
+    let cp = fcos(pitch)
+    let sp = fsin(pitch)
+    let cr = fcos(roll)
+    let sr = fsin(roll)
+    let x = v3(cy * cr + sy * sp * sr, cp * sr, 0.0 - sy * cr + cy * sp * sr)
+    let y = v3(0.0 - cy * sr + sy * sp * cr, cp * cr, sy * sr + cy * sp * cr)
+    let z = v3(sy * cp, 0.0 - sp, cy * cp)
+    Xf { x, y, z, t: v3(0.0, 0.0, 0.0) }
+}

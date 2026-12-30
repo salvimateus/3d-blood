@@ -1,0 +1,30 @@
+namespace sword
+
+fn fits(p: V3, camera: Camera, aspect: f32) -> bool {
+    let q = camera.project(p, aspect)
+    q.z > 0.0 && fabs(q.x) < 1.0 && fabs(q.y) < 1.0
+}
+
+test "the whole model stays in the frame from every angle, on a phone and on a desktop" {
+    let m = Mesh { verts: [], indices: [] }
+    build_sword(mut m)
+    let pose = sword_pose(0.0, 0.0, 0.0)
+    let aspects: [f32; 2] = [0.5634, 1.7778]
+    for aspect in aspects {
+        for k in 0..24 {
+            let camera = orbit_camera(k.to_f32() / 24.0 * std.f32.TAU, PITCH, frame_distance(aspect))
+            for i in 0..m.verts.len() / VERTEX_FLOATS {
+                let o = i * VERTEX_FLOATS
+                assert fits(pose.apply(v3(m.verts[o], m.verts[o + 1], m.verts[o + 2])), camera, aspect)
+            }
+        }
+    }
+}
+
+test "a hit makes the sword wobble and then come to rest" {
+    assert wobble(0.09) > 0.6
+    assert wobble(0.27) < -0.2
+    assert fabs(wobble(1.5)) < 0.01
+    assert wobble(WOBBLE_END) == 0.0
+    assert wobble(-1.0) == 0.0
+}

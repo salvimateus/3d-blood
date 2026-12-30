@@ -1,0 +1,340 @@
+/// One frame: fixed time steps, camera, the workout, the pose, the hair and the values the shaders read.
+namespace trainer
+
+pub const STATE_FLOATS: u64 = 24
+pub const INPUT_FLOATS: u64 = 16
+/// Thirteen vec4, see common.glsl.
+pub const UNIFORM_FLOATS: u64 = 68
+
+// Slots of the state.
+const S_TIME: u64 = 0
+const S_YAW: u64 = 1
+const S_SPIN: u64 = 2
+const S_PITCH: u64 = 3
+const S_TILT: u64 = 4
+const S_ZOOM: u64 = 5
+const S_SEEN_ZOOM: u64 = 6
+const S_IDLE: u64 = 7
+const S_ORIGIN: u64 = 8
+const S_FADE_AT: u64 = 9
+const S_FADE_EX: u64 = 10
+const S_FADE_X: u64 = 11
+const S_STARTED: u64 = 12
+const S_REST: u64 = 13
+const S_WIDTH: u64 = 14
+const S_FADING: u64 = 15
+const S_TALL: u64 = 16
+
+// Slots of the input.
+const I_DT: u64 = 0
+const I_DRAG_X: u64 = 1
+const I_DRAG_Y: u64 = 2
+const I_ZOOM: u64 = 3
+const I_DOWN: u64 = 4
+const I_CLICK: u64 = 5
+const I_ASPECT: u64 = 6
+const I_REDUCED: u64 = 7
+const I_FROZEN: u64 = 8
+const I_YAW: u64 = 9
+/// A forced exercise plus one, for the screenshots, at the phase in another slot.
+const I_FORCE: u64 = 10
+const I_ZOOM_START: u64 = 11
+const I_FOCUS: u64 = 12
+const I_PHASE: u64 = 13
+const I_SELECT: u64 = 14
+const I_BLINK: u64 = 15
+
+fn camera(mut uniforms: [f32], state: [f32], input: [f32], yaw: f32, pitch: f32, zoom: f32) {
+    let t = std.f32.tan(FIELD_OF_VIEW * 0.5)
+    let aspect = input[I_ASPECT]
+    let distance = fmax((HALF_HEIGHT + state[S_TALL]) / t, state[S_WIDTH] / (t * aspect)) * zoom
+    // A close zoom climbs to the face.
+    let focus = if input[I_FOCUS] > 0.0 { input[I_FOCUS] } else { mixf(LOOK_AT_Y + state[S_TALL], HEAD_Y, smooth(0.95, 0.28, zoom)) }
+    let target = v3(0.0, focus, 0.0)
+    let back = v3(fsin(yaw) * fcos(pitch), fsin(pitch), fcos(yaw) * fcos(pitch))
+    let eye = target.add(back.scale(distance))
+    let right = v3(fcos(yaw), 0.0, 0.0 - fsin(yaw))
+    let up = back.cross(right)
+    let near: f32 = 0.05
+    let far: f32 = 40.0
+    let fy = 1.0 / t
+    let fx = fy / aspect
+    let a = (far + near) / (near - far)
+    let b = 2.0 * far * near / (near - far)
+    matrix_row(mut uniforms, 0, right.scale(fx), 0.0 - right.dot(eye) * fx)
+    matrix_row(mut uniforms, 1, up.scale(fy), 0.0 - up.dot(eye) * fy)
+    matrix_row(mut uniforms, 2, back.scale(a), 0.0 - back.dot(eye) * a + b)
+    matrix_row(mut uniforms, 3, back.scale(-1.0), back.dot(eye))
+    uniforms[32] = eye.x
+    uniforms[33] = eye.y
+    uniforms[34] = eye.z
+    uniforms[35] = state[S_TIME]
+}
+
+fn matrix_row(mut uniforms: [f32], row: u64, v: V3, w: f32) {
+    uniforms[row] = v.x
+    uniforms[4 + row] = v.y
+    uniforms[8 + row] = v.z
+    uniforms[12 + row] = w
+}
+
+/// The key light turns with the camera, so the studio looks the same from each side.
+fn light(mut uniforms: [f32], yaw: f32) {
+    let turn = qy(yaw)
+    let key = turn.turn(v3(-0.44, 0.62, 0.65).unit())
+    let rim = turn.turn(v3(0.55, 0.45, -0.70).unit())
+    let right = v3(0.0, 1.0, 0.0).cross(key).unit()
+    let up = key.cross(right)
+    let center = v3(0.0, 1.0, 0.0)
+    let s: f32 = 1.0 / 1.35
+    let depth: f32 = -1.0 / 2.5
+    let vectors: [V3; 3] = [right.scale(s), up.scale(s), key.scale(depth)]
+    for row in 0..3u64 {
+        let v = vectors[row]
+        uniforms[16 + row] = v.x
+        uniforms[20 + row] = v.y
+        uniforms[24 + row] = v.z
+        uniforms[28 + row] = 0.0 - v.dot(center)
+    }
+    uniforms[19] = 0.0
+    uniforms[23] = 0.0
+    uniforms[27] = 0.0
+    uniforms[31] = 1.0
+    uniforms[40] = key.x
+    uniforms[41] = key.y
+    uniforms[42] = key.z
+    uniforms[44] = rim.x
+    uniforms[45] = rim.y
+    uniforms[46] = rim.z
+}
+
+/// A small shadow map that follows the head, for the shade that the hair casts.
+fn head_light(mut uniforms: [f32], head: [f32; 8]) {
+    let turn = Quat { x: head[0], y: head[1], z: head[2], w: head[3] }
+    let back = Quat { x: 0.0 - turn.x, y: 0.0 - turn.y, z: 0.0 - turn.z, w: turn.w }
+    let dual = Quat { x: head[4], y: head[5], z: head[6], w: head[7] }
+    let t = dual.mul(back)
+    let center = turn.turn(v3(0.0, 1.72, 0.0)).add(v3(t.x * 2.0, t.y * 2.0, t.z * 2.0))
+    let key = v3(uniforms[40], uniforms[41], uniforms[42])
+    let right = v3(0.0, 1.0, 0.0).cross(key).unit()
+    let up = key.cross(right)
+    let vectors: [V3; 3] = [right.scale(1.0 / 0.17), up.scale(1.0 / 0.17), key.scale(-1.0 / 0.30)]
+    for row in 0..3u64 {
+        let v = vectors[row]
+        uniforms[52 + row] = v.x
+        uniforms[56 + row] = v.y
+        uniforms[60 + row] = v.z
+        uniforms[64 + row] = 0.0 - v.dot(center)
+    }
+    uniforms[55] = 0.0
+    uniforms[59] = 0.0
+    uniforms[63] = 0.0
+    uniforms[67] = 1.0
+}
+
+/// Which block of the workout runs, and how far into it.
+@derive(Copy)
+struct Now {
+    exercise: u32
+    x: f32
+}
+
+fn locate(s: f32) -> Now {
+    let total = block_start(EXERCISES)
+    let x = s - std.f32.floor(s / total) * total
+    for e in 0..EXERCISES {
+        if x < block_start(e) + block_seconds(e) { return Now { exercise: e, x: x - block_start(e) } }
+    }
+    Now { exercise: 0, x: 0.0 }
+}
+
+/// The workout at time `t`, with the soft change after a click or a key.
+fn moves_now(state: [f32], input: [f32], t: f32) -> Moves {
+    let forced = input[I_FORCE].to_u32()
+    if forced > 0 { return moves_phase(forced - 1, input[I_PHASE]) }
+    let now = locate(t - state[S_ORIGIN])
+    let moves = moves_at(now.exercise, now.x)
+    let w = smooth(0.0, 1.3, t - state[S_FADE_AT])
+    if state[S_FADING] < 0.5 || w >= 1.0 { return moves }
+    moves_at(state[S_FADE_EX].to_u32(), state[S_FADE_X]).blend(moves, w)
+}
+
+/// The pose at time `t`.
+fn pose_at(input: [f32], t: f32, moves: Moves, yaw: f32) -> Pose {
+    let calm: f32 = if input[I_REDUCED] > 0.5 { REDUCED_MOTION } else { 1.0 }
+    let breath = (0.5 - 0.5 * fcos(t / BREATH_PERIOD * std.f32.TAU)) * calm
+    let sway = fsin(t / SHIFT_PERIOD * std.f32.TAU) * calm
+    let pose = rest_pose()
+    let q = moves.squat
+    let lean = 0.55 * q
+    let roll = 0.010 * sway * (1.0 - q)
+    let shift = v3(0.012 * sway * (1.0 - q), -0.004 - 0.300 * q, -0.150 * q)
+    set_legs(mut pose, qx(lean * 0.55).mul(qz(roll)), shift)
+    pose.local[B_SPINE.to_u64()] = qx(lean * 0.28).mul(qz(-1.5 * roll))
+    // The chest opens with the breath, and lifts against the weight.
+    let brace = 0.03 * moves.effort
+    pose.local[B_CHEST.to_u64()] = qx(lean * 0.17 - 0.016 * breath - brace).mul(qz(0.4 * roll))
+
+    // The head stays friendly: it follows the camera a little while the camera is in front.
+    let around = std.f32.atan2(fsin(yaw), fcos(yaw))
+    let follow = clamp(around, -0.7, 0.7) * smooth(1.7, 0.8, fabs(around))
+    let turn = follow * 0.22 + 0.05 * fsin(t * 0.43) * calm
+    let nod = 0.020 * fsin(t * 0.29) * calm - lean * 0.80 - moves.look_up * 0.35 + 0.030 * moves.effort
+    pose.local[B_NECK.to_u64()] = qy(turn * 0.4).mul(qx(nod * 0.45))
+    pose.local[B_HEAD.to_u64()] = qy(turn * 0.6).mul(qx(nod * 0.55)).mul(qz(0.010 * sway))
+
+    let x = t - std.f32.floor(t / BLINK_PERIOD) * BLINK_PERIOD
+    let blink = if input[I_BLINK] == 1.0 || input[I_BLINK] == 3.0 { 1.0 } else { bump(x, 0.16, 0.065) }
+    // Effort narrows the eyes a little.
+    // The lids rest a little low, which keeps the look calm.
+    let lid = fmin(0.085 + 0.65 * blink + 0.08 * moves.effort, 0.73)
+    pose.local[B_LID_LEFT.to_u64()] = qx(lid)
+    pose.local[B_LID_RIGHT.to_u64()] = qx(lid)
+
+    // Arm directions are given upright; the lean of the trunk must not tip the dumbbells.
+    let upright = qx(0.0 - lean)
+    let left = moves.left
+    let right = moves.right
+    left.upper = upright.turn(left.upper)
+    left.fore = upright.turn(left.fore)
+    left.thumb = upright.turn(left.thumb)
+    right.upper = upright.turn(right.upper)
+    right.fore = upright.turn(right.fore)
+    right.thumb = upright.turn(right.thumb)
+    set_arm(mut pose, 0, left)
+    set_arm(mut pose, 1, right)
+    pose
+}
+
+fn head_of(bones: [f32]) -> [f32; 8] {
+    let o = B_HEAD.to_u64() * 8
+    [bones[o], bones[o + 1], bones[o + 2], bones[o + 3], bones[o + 4], bones[o + 5], bones[o + 6], bones[o + 7]]
+}
+
+pub fn frame(
+    mut state: [f32],
+    input: [f32],
+    mut uniforms: [f32],
+    mut bones: [f32],
+    guides: [f32],
+    mut hair: [f32],
+    mut memory: [f32]
+) {
+    let dt = input[I_DT]
+    let first = state[S_STARTED] < 0.5
+    if first {
+        state[S_STARTED] = 1.0
+        state[S_ZOOM] = clamp(input[I_ZOOM_START], ZOOM_MIN, ZOOM_MAX)
+        state[S_SEEN_ZOOM] = state[S_ZOOM]
+        state[S_IDLE] = 0.0
+        state[S_WIDTH] = HALF_WIDTH
+    }
+
+    // A click moves to the next exercise, a key selects one.
+    let select = input[I_SELECT].to_i32()
+    if select > 0 || input[I_CLICK] > 0.5 {
+        let t = state[S_TIME]
+        let now = locate(t - state[S_ORIGIN])
+        let next = if select > 0 { (select - 1).to_u32() } else { (now.exercise + 1) % EXERCISES }
+        state[S_FADE_EX] = now.exercise.to_f32()
+        state[S_FADE_X] = now.x
+        state[S_FADE_AT] = t
+        state[S_FADING] = 1.0
+        state[S_ORIGIN] = t - block_start(next)
+    }
+
+    // Camera: drag with inertia, then the slow orbit after a while without input.
+    let held = input[I_DOWN] > 0.5
+    if held {
+        state[S_YAW] += input[I_DRAG_X]
+        state[S_PITCH] += input[I_DRAG_Y]
+        let rate = 1.0 / fmax(dt, 0.008)
+        state[S_SPIN] = mixf(state[S_SPIN], clamp(input[I_DRAG_X] * rate, -6.0, 6.0), 0.5)
+        state[S_TILT] = mixf(state[S_TILT], clamp(input[I_DRAG_Y] * rate, -3.0, 3.0), 0.5)
+        state[S_IDLE] = 0.0
+    } else {
+        state[S_YAW] += state[S_SPIN] * dt
+        state[S_PITCH] += state[S_TILT] * dt
+        let keep = fexp(0.0 - dt * 4.0)
+        state[S_SPIN] *= keep
+        state[S_TILT] *= keep
+        state[S_IDLE] += dt
+    }
+    if input[I_ZOOM] != 1.0 {
+        state[S_ZOOM] = clamp(state[S_ZOOM] * input[I_ZOOM], ZOOM_MIN, ZOOM_MAX)
+        state[S_IDLE] = 0.0
+    }
+    state[S_SEEN_ZOOM] += (state[S_ZOOM] - state[S_SEEN_ZOOM]) * (1.0 - fexp(0.0 - dt * 10.0))
+    state[S_PITCH] = clamp(state[S_PITCH], PITCH_MIN - CAMERA_PITCH, PITCH_MAX - CAMERA_PITCH)
+    let frozen = input[I_FROZEN] >= 0.0
+    if input[I_REDUCED] < 0.5 && !frozen {
+        state[S_YAW] += ORBIT_SPEED * smooth(IDLE_BEFORE_ORBIT, IDLE_BEFORE_ORBIT + 2.0, state[S_IDLE]) * dt
+    }
+    let yaw = input[I_YAW] + state[S_YAW]
+
+    // The body and the hair advance in fixed steps.
+    let steps: u32 = 0
+    if frozen {
+        if first {
+            // Replays the last seconds, so that a still picture shows the hair as it moves.
+            let end = input[I_FROZEN]
+            let warm: u32 = 150
+            let forced = input[I_FORCE].to_u32()
+            for i in 0..warm + 1 {
+                let back = (warm - i).to_f32() * STEP
+                let t = end - back
+                let moves = if forced > 0 {
+                    moves_phase(forced - 1, input[I_PHASE] - back / rep_seconds(forced - 1))
+                } else {
+                    moves_now(state, input, t)
+                }
+                solve(pose_at(input, t, moves, yaw), mut bones)
+                let head = head_of(bones)
+                simulate(guides, head, mut hair, mut memory, i == 0)
+            }
+            state[S_TIME] = end
+        }
+    } else {
+        state[S_REST] = fmin(state[S_REST] + dt, STEP * 6.0)
+        while state[S_REST] >= STEP || (first && steps == 0) {
+            state[S_REST] = fmax(state[S_REST] - STEP, 0.0)
+            state[S_TIME] += STEP
+            let t = state[S_TIME]
+            solve(pose_at(input, t, moves_now(state, input, t), yaw), mut bones)
+            let head = head_of(bones)
+            simulate(guides, head, mut hair, mut memory, first)
+            steps += 1
+        }
+    }
+
+    let t = state[S_TIME]
+    let moves = moves_now(state, input, t)
+    let exercise = if input[I_FORCE] > 0.0 { input[I_FORCE].to_u32() - 1 } else { locate(t - state[S_ORIGIN]).exercise }
+    // The lateral raise needs more room on a narrow screen.
+    let width: f32 = if exercise == EX_RAISE { 1.00 } else if exercise == EX_PRESS { 0.66 } else { HALF_WIDTH }
+    state[S_WIDTH] = if first { width } else { state[S_WIDTH] + (width - state[S_WIDTH]) * (1.0 - fexp(0.0 - dt * 2.5)) }
+    // The press reaches well above the head.
+    let tall: f32 = if exercise == EX_PRESS { 0.18 } else { 0.0 }
+    state[S_TALL] = if first { tall } else { state[S_TALL] + (tall - state[S_TALL]) * (1.0 - fexp(0.0 - dt * 2.5)) }
+    camera(mut uniforms, state, input, yaw, CAMERA_PITCH + state[S_PITCH], state[S_SEEN_ZOOM])
+    light(mut uniforms, yaw)
+
+    head_light(mut uniforms, head_of(bones))
+
+    // The biceps swells as the elbow closes.
+    uniforms[36] = clamp01((0.75 - moves.left.upper.dot(moves.left.fore)) / 1.3)
+    uniforms[37] = 0.5 - 0.5 * fcos(t / BREATH_PERIOD * std.f32.TAU)
+    uniforms[38] = input[I_ASPECT]
+    uniforms[39] = clamp01((0.75 - moves.right.upper.dot(moves.right.fore)) / 1.3)
+    uniforms[43] = moves.effort
+    uniforms[47] = exercise.to_f32()
+    // The eyes rest on the viewer, with small quiet movements.
+    let around = std.f32.atan2(fsin(yaw), fcos(yaw))
+    let toward = clamp(around * 0.55, -0.22, 0.22) * smooth(1.8, 0.9, fabs(around))
+    let beat = std.f32.floor(t / 1.7).to_u32()
+    uniforms[48] = toward + (hash2(beat, 91) - 0.5) * 0.05
+    uniforms[49] = (hash2(beat, 92) - 0.5) * 0.025
+    // Sweat shows after a while.
+    uniforms[50] = smooth(12.0, 80.0, t)
+    uniforms[51] = if input[I_BLINK] > 1.5 { 1.0 } else { 0.0 }
+}

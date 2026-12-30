@@ -1,0 +1,224 @@
+/// The skeleton, arm and leg solvers, and the dual quaternion of each bone.
+namespace trainer
+
+/// One arm, written for the left side: where the upper arm and the forearm point,
+/// and where the thumb side of the closed hand points, which is the axis of the dumbbell.
+@derive(Copy)
+pub struct Arm {
+    upper: V3
+    fore: V3
+    thumb: V3
+    shrug: f32 = 0.0
+}
+
+/// Between two directions, bowing out to the front and the side, so that a long
+/// swing goes around the body and never through it.
+fn swing(a: V3, b: V3, t: f32) -> V3 {
+    let apart = clamp01((1.0 - a.dot(b)) * 0.6)
+    let bow = v3(0.55, 0.0, 0.85).scale(apart * 4.0 * t * (1.0 - t))
+    a.mix(b, t).add(bow).unit()
+}
+
+pub fn Arm.blend(a: Arm, b: Arm, t: f32) -> Arm {
+    Arm {
+        upper: swing(a.upper, b.upper, t), fore: swing(a.fore, b.fore, t),
+        thumb: a.thumb.mix(b.thumb, t).unit(), shrug: mixf(a.shrug, b.shrug, t)
+    }
+}
+
+pub struct Pose {
+    local: Vec<Quat>
+    shift: V3
+}
+
+pub fn rest_pose() -> Pose { Pose { local: Vec.filled<Quat>(53, Quat {}), shift: v3(0.0, 0.0, 0.0) } }
+
+fn put(mut pose: Pose, bone: u32, side: u32, q: Quat) {
+    pose.local[(bone + side * B_SIDE).to_u64()] = if side == 0 { q } else { q.mirror() }
+}
+
+fn inverse(q: Quat) -> Quat { Quat { x: 0.0 - q.x, y: 0.0 - q.y, z: 0.0 - q.z, w: q.w } }
+
+/// The shortest rotation from direction `a` to direction `b`.
+fn arc(a: V3, b: V3) -> Quat {
+    let c = a.cross(b)
+    let w = 1.0 + a.dot(b)
+    if w < 0.0001 { return axis_angle(a.cross(v3(0.0, 0.0, 1.0)), std.f32.PI) }
+    let n = 1.0 / sqrtf(c.dot(c) + w * w)
+    Quat { x: c.x * n, y: c.y * n, z: c.z * n, w: w * n }
+}
+
+/// The angle that turns `from` onto `to` around `axis`.
+fn angle_about(axis: V3, from: V3, to: V3) -> f32 {
+    let a = from.sub(axis.scale(axis.dot(from)))
+    let b = to.sub(axis.scale(axis.dot(to)))
+    std.f32.atan2(axis.dot(a.cross(b)), a.dot(b))
+}
+
+/// Solves one arm. The directions are in the space of the chest.
+pub fn set_arm(mut pose: Pose, side: u32, a: Arm) {
+    let d = ELBOW.sub(SHOULDER).unit()
+    let e = WRIST.sub(ELBOW).unit()
+    let front = v3(0.0, 0.0, 1.0)
+    // The collar bone takes a share of a high reach, so the shoulder does not stretch alone.
+    let share = 0.23 * smooth(-0.55, 0.85, a.upper.y)
+    let clavicle = Quat {}.blend(arc(d, a.upper), share).mul(qz(a.shrug))
+    put(mut pose, B_CLAVICLE, side, clavicle)
+    let upper = inverse(clavicle).turn(a.upper)
+    let fore = inverse(clavicle).turn(a.fore)
+    // The elbow is a hinge: aim the upper arm, then roll it until the hinge agrees with the forearm.
+    let hinge = d.cross(front).unit()
+    let bent = upper.cross(fore)
+    let fallback = upper.cross(front)
+    let wanted = if bent.length() > 0.20 { bent.unit() } else { fallback.mix(bent, clamp01(bent.length() * 5.0)).unit() }
+    let aim = arc(d, upper)
+    let roll = axis_angle(upper, angle_about(upper, aim.turn(hinge), wanted))
+    let shoulder = roll.mul(aim)
+    put(mut pose, B_UPPER_ARM, side, shoulder)
+    let flex = std.f32.acos(clamp(upper.dot(fore), -1.0, 1.0))
+    let elbow = axis_angle(hinge, flex - std.f32.acos(clamp(d.dot(e), -1.0, 1.0)))
+    put(mut pose, B_FOREARM, side, elbow)
+    // What is left is the turn of the forearm, shared by two bones.
+    let so_far = shoulder.mul(elbow)
+    let m = hand_frame()
+    let now = so_far.turn(m.f)
+    let axis = so_far.turn(e)
+    let twist = angle_about(axis, now, inverse(clavicle).turn(a.thumb))
+    put(mut pose, B_TWIST, side, axis_angle(e, twist * 0.55))
+    put(mut pose, B_HAND, side, axis_angle(e, twist * 0.45))
+    grip(mut pose, side)
+}
+
+/// The fingers close around the handle.
+fn grip(mut pose: Pose, side: u32) {
+    let m = hand_frame()
+    for i in 0..5u32 {
+        let g = finger(i)
+        let base = B_FINGER + i * 3
+        if i == 0 {
+            let axis = g.dir.cross(m.n.scale(0.75).sub(m.f.scale(0.66)))
+            put(mut pose, base, side, axis_angle(axis, 0.50))
+            put(mut pose, base + 1, side, axis_angle(axis, 0.55))
+            put(mut pose, base + 2, side, axis_angle(axis, 0.55))
+        } else {
+            let axis = g.dir.cross(m.n)
+            put(mut pose, base, side, axis_angle(axis, 1.30))
+            put(mut pose, base + 1, side, axis_angle(axis, 1.50))
+            put(mut pose, base + 2, side, axis_angle(axis, 1.02))
+        }
+    }
+}
+
+/// Places the pelvis and solves both legs so that the feet stay where they are.
+pub fn set_legs(mut pose: Pose, pelvis: Quat, shift: V3) {
+    pose.shift = shift
+    pose.local[B_PELVIS.to_u64()] = pelvis
+    let thigh = KNEE.sub(HIP)
+    let shin = ANKLE.sub(KNEE)
+    let l1 = thigh.length()
+    let l2 = shin.length()
+    let pivot = v3(0.0, 0.96, -0.005)
+    for side in 0..2u32 {
+        let way: f32 = if side == 0 { 1.0 } else { -1.0 }
+        let rest_hip = v3(HIP.x * way, HIP.y, HIP.z)
+        let hip = pivot.add(shift).add(pelvis.turn(rest_hip.sub(pivot)))
+        let ankle = v3(ANKLE.x * way, ANKLE.y, ANKLE.z)
+        let to = ankle.sub(hip)
+        let reach = clamp(to.length(), 0.2, l1 + l2 - 0.0005)
+        let dir = to.unit()
+        // The knees track over the toes.
+        let pole = v3(0.16 * way, 0.0, 1.0)
+        let out = pole.sub(dir.scale(pole.dot(dir))).unit()
+        let a = (l1 * l1 - l2 * l2 + reach * reach) / (2.0 * reach)
+        let h = sqrtf(fmax(l1 * l1 - a * a, 0.0))
+        let knee = hip.add(dir.scale(a)).add(out.scale(h))
+        let rest_thigh = v3(thigh.x * way, thigh.y, thigh.z).unit()
+        let rest_shin = v3(shin.x * way, shin.y, shin.z).unit()
+        let upper = arc(rest_thigh, knee.sub(hip).unit())
+        let lower = arc(rest_shin, ankle.sub(knee).unit())
+        pose.local[(B_THIGH + side * B_SIDE).to_u64()] = inverse(pelvis).mul(upper)
+        pose.local[(B_SHIN + side * B_SIDE).to_u64()] = inverse(upper).mul(lower)
+        pose.local[(B_FOOT + side * B_SIDE).to_u64()] = inverse(lower)
+    }
+}
+
+fn parent_of(bone: u32) -> i32 {
+    let side = if bone >= B_CLAVICLE + B_SIDE { B_SIDE } else { 0 }
+    let b = bone - side
+    let left: u32 = if b == B_PELVIS { return -1 }
+        else if b == B_SPINE { B_PELVIS }
+        else if b == B_CHEST { B_SPINE }
+        else if b == B_NECK { B_CHEST }
+        else if b == B_HEAD { B_NECK }
+        else if b == B_LID_LEFT || b == B_LID_RIGHT { B_HEAD }
+        else if b == B_CLAVICLE { B_CHEST }
+        else if b == B_THIGH { B_PELVIS }
+        else if b < B_FINGER { b - 1 + side }
+        else if (b - B_FINGER) % 3 == 0 { B_HAND + side }
+        else { b - 1 + side }
+    left.to_i32()
+}
+
+fn joint_of(bone: u32) -> V3 {
+    if bone == B_PELVIS { return v3(0.0, 0.96, -0.005) }
+    if bone == B_SPINE { return v3(0.0, 1.07, -0.012) }
+    if bone == B_CHEST { return v3(0.0, 1.21, -0.020) }
+    if bone == B_NECK { return v3(0.0, 1.50, -0.022) }
+    if bone == B_HEAD { return v3(0.0, 1.615, -0.012) }
+    if bone == B_LID_LEFT { return EYE }
+    if bone == B_LID_RIGHT { return EYE.mirror() }
+    let right = bone >= B_CLAVICLE + B_SIDE
+    let b = if right { bone - B_SIDE } else { bone }
+    let p = if b == B_CLAVICLE {
+        v3(0.035, 1.455, -0.005)
+    } else if b == B_UPPER_ARM {
+        SHOULDER
+    } else if b == B_FOREARM {
+        ELBOW
+    } else if b == B_TWIST {
+        ELBOW.mix(WRIST, 0.5)
+    } else if b == B_HAND {
+        WRIST
+    } else if b == B_THIGH {
+        HIP
+    } else if b == B_SHIN {
+        KNEE
+    } else if b == B_FOOT {
+        ANKLE
+    } else {
+        finger_joint((b - B_FINGER) / 3, (b - B_FINGER) % 3)
+    }
+    if right { p.mirror() } else { p }
+}
+
+/// Parent, child order: writes 8 floats per bone, the real and the dual part.
+pub fn solve(pose: Pose, mut out: [f32]) {
+    let turns: Vec<Quat> = Vec.filled<Quat>(53, Quat {})
+    let moves: Vec<V3> = Vec.filled<V3>(53, v3(0.0, 0.0, 0.0))
+    for bone in 0..BONES {
+        let k = bone.to_u64()
+        let joint = joint_of(bone)
+        let parent = parent_of(bone)
+        let turn = pose.local[k]
+        let at = joint.add(pose.shift)
+        if parent >= 0 {
+            let p = parent.to_u64()
+            turn = turns[p].mul(pose.local[k])
+            at = turns[p].turn(joint).add(moves[p])
+        }
+        // The bone maps x to turn(x) + moves.
+        let offset = at.sub(turn.turn(joint))
+        turns[k] = turn
+        moves[k] = offset
+        let dual = Quat { x: offset.x, y: offset.y, z: offset.z, w: 0.0 }.mul(turn)
+        let o = k * 8
+        out[o] = turn.x
+        out[o + 1] = turn.y
+        out[o + 2] = turn.z
+        out[o + 3] = turn.w
+        out[o + 4] = dual.x * 0.5
+        out[o + 5] = dual.y * 0.5
+        out[o + 6] = dual.z * 0.5
+        out[o + 7] = dual.w * 0.5
+    }
+}

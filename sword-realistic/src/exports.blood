@@ -1,0 +1,50 @@
+/// The functions that JavaScript calls. JavaScript owns every buffer and lends it on each call.
+namespace sword
+
+/// Sizes that JavaScript needs to allocate its buffers.
+@export("sword_sizes")
+pub fn sword_sizes(mut out: [u32]) {
+    if out.len() < 4 { return }
+    out[0] = VERTEX_FLOATS.to_u32()
+    out[1] = 170_000
+    out[2] = 900_000
+    out[3] = UNIFORMS.to_u32()
+}
+
+/// `counts` receives vertices, indices, indices of the sword alone and an overflow flag.
+@export("sword_mesh")
+pub fn sword_mesh(mut verts: [f32], mut indices: [u32], mut counts: [u32]) {
+    if counts.len() < 4 { return }
+    let cur = Cursor {}
+    build_blade(mut cur, mut verts, mut indices)
+    build_hilt(mut cur, mut verts, mut indices)
+    counts[2] = cur.indices.to_u32()
+    build_floor(mut cur, mut verts, mut indices)
+    counts[0] = cur.verts.to_u32()
+    counts[1] = cur.indices.to_u32()
+    counts[3] = if cur.overflow { 1 } else { 0 }
+}
+
+@export("sword_frame")
+pub fn sword_frame(mut state: [f32], input: [f32], mut uniforms: [f32]) {
+    advance(mut state, input, mut uniforms)
+}
+
+/// Anchor: the compiler only keeps in the .wasm what the root can reach.
+@export("sword_root")
+pub fn root(connect: u32) -> u32 {
+    if connect == 0x424c_4431 {
+        let sizes: [u32; 4] = [0; 4]
+        let counts: [u32; 4] = [0; 4]
+        let verts: [f32; 28] = [0.0; 28]
+        let indices: [u32; 6] = [0; 6]
+        let state: [f32; 12] = [0.0; 12]
+        let input: [f32; 12] = [0.0; 12]
+        let uniforms: [f32; 80] = [0.0; 80]
+        sword_sizes(mut sizes)
+        sword_mesh(mut verts, mut indices, mut counts)
+        sword_frame(mut state, input, mut uniforms)
+        return sizes[0] + counts[0]
+    }
+    0
+}
