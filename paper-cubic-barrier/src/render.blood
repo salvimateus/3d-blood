@@ -1,0 +1,505 @@
+namespace cloth
+
+pub const FLOOR: f64 = -0.95
+const THICKNESS: f64 = 0.0032
+const EXPOSURE: f64 = 1.05
+
+@overflow(wrap)
+pub fn mix_bits(x: u64) -> u64 {
+    let z = x + 0x9e37_79b9_7f4a_7c15
+    z = (z ^ (z >> 30)) * 0xbf58_476d_1ce4_e5b9
+    z = (z ^ (z >> 27)) * 0x94d0_49bb_1331_11eb
+    z ^ (z >> 31)
+}
+
+@derive(Copy)
+pub struct Rng {
+    state: u64
+}
+
+@overflow(wrap)
+pub fn Rng.next(mut r: Rng) -> f64 {
+    r.state = r.state * 6_364_136_223_846_793_005 + 1_442_695_040_888_963_407
+    let x = r.state ^ (r.state >> 33)
+    (x >> 11).to_f64() * (1.0 / 9_007_199_254_740_992.0)
+}
+
+/// Rectangular soft box: center, half axes, radiance.
+@derive(Copy)
+pub struct Light {
+    c: V3
+    u: V3
+    v: V3
+    le: V3
+}
+
+pub fn soft_box(c: V3, w: f64, h: f64, color: V3, power: f64) -> Light {
+    let n = c.scale(-1.0).unit()
+    let u = n.cross(v3(0.0, 1.0, 0.0)).unit()
+    let v = u.cross(n)
+    // Radiance from the wanted irradiance at the subject.
+    let solid = 4.0 * w * h / c.dot(c)
+    Light { c, u: u.scale(w), v: v.scale(h), le: color.scale(power / solid) }
+}
+
+/// The key, rim and fill soft boxes. Only the requested one is built, because this runs at every path vertex.
+pub fn light(i: u64) -> Light {
+    if i == 0 {
+        soft_box(v3(-1.9, 2.1, 1.9), 0.55, 0.55, v3(1.0, 0.94, 0.86), 2.5)
+    } else if i == 1 {
+        soft_box(v3(1.4, 1.3, -2.2), 1.1, 0.22, v3(0.72, 0.82, 1.0), 2.1)
+    } else {
+        soft_box(v3(2.6, 0.5, 1.2), 0.4, 0.9, v3(1.0, 0.82, 0.72), 0.7)
+    }
+}
+
+/// Studio sweep: dark below and behind, with a soft glow above.
+pub fn sky(d: V3) -> V3 {
+    let up = std.f64.clamp(d.y * 0.5 + 0.5, 0.0, 1.0)
+    let base = v3(0.010, 0.012, 0.018).mad(v3(0.12, 0.135, 0.17), up * up * up)
+    let glow = std.f64.max(0.0, d.dot(v3(-0.25, 0.12, -0.96).unit()))
+    base.mad(v3(0.045, 0.040, 0.048), std.f64.pow(glow, 6.0))
+}
+
+pub fn ribbon_color(id: u32) -> V3 {
+    if id == 0 { v3(0.50, 0.006, 0.035) }
+    else if id == 1 { v3(0.80, 0.13, 0.012) }
+    else if id == 2 { v3(0.85, 0.48, 0.015) }
+    else if id == 3 { v3(0.82, 0.74, 0.58) }
+    else if id == 4 { v3(0.006, 0.26, 0.11) }
+    else if id == 5 { v3(0.004, 0.24, 0.33) }
+    else if id == 6 { v3(0.012, 0.038, 0.26) }
+    else { v3(0.17, 0.012, 0.16) }
+}
+
+@derive(Copy)
+pub struct Surface {
+    n: V3
+    t: V3
+    b: V3
+    diffuse: V3
+    spec: V3
+    ax: f64
+    ay: f64
+    sheen: V3
+}
+
+fn lattice_value(i: i64, j: i64) -> f64 {
+    let h = mix_bits(std.num.max(i + 100_000, 0).to_u64() * 7_368_787 + std.num.max(j + 100_000, 0).to_u64())
+    (h >> 40).to_f64() / 16_777_216.0
+}
+
+pub fn noise2(x: f64, y: f64) -> f64 {
+    let fx = std.f64.floor(x)
+    let fy = std.f64.floor(y)
+    let i = fx.to_i64()
+    let j = fy.to_i64()
+    let tx = x - fx
+    let ty = y - fy
+    let sx = tx * tx * (3.0 - 2.0 * tx)
+    let sy = ty * ty * (3.0 - 2.0 * ty)
+    let a = lattice_value(i, j) * (1.0 - sx) + lattice_value(i + 1, j) * sx
+    let b = lattice_value(i, j + 1) * (1.0 - sx) + lattice_value(i + 1, j + 1) * sx
+    a * (1.0 - sy) + b * sy
+}
+
+/// Silk with slubs along the warp, a fine weave and a woven gold band near each selvedge.
+pub fn silk(id: u32, uv: V3, n: V3, warp: V3) -> Surface {
+    let t = warp.mad(n, 0.0 - warp.dot(n)).unit()
+    let b = n.cross(t)
+    let slub = noise2(uv.x * 7.0 + id.to_f64() * 17.0, uv.y * 260.0) - 0.5
+    let cloud = noise2(uv.x * 2.3, uv.y * 11.0 + id.to_f64() * 5.0) - 0.5
+    let weave = std.f64.sin(uv.x * 1400.0) * std.f64.sin(uv.y * 1400.0)
+    let color = ribbon_color(id).scale(1.0 + 0.30 * slub + 0.16 * cloud + 0.05 * weave)
+    let edge = std.f64.min(uv.y, WIDTH - uv.y)
+    let gold = edge > 0.012 && edge < 0.019
+    let tilt = 0.10 * slub + 0.035 * weave
+    let nn = n.mad(b, tilt).unit()
+    if gold {
+        let g = v3(0.78, 0.53, 0.18)
+        return Surface { n: nn, t, b, diffuse: g.scale(0.12), spec: g.scale(0.9), ax: 0.16, ay: 0.34, sheen: V3 {} }
+    }
+    let white = v3(1.0, 1.0, 1.0)
+    let spec = color.scale(0.55).mad(white, 0.045)
+    Surface { n: nn, t, b, diffuse: color.scale(0.62), spec, ax: 0.17 + 0.08 * cloud, ay: 0.55, sheen: color.scale(0.35).mad(white, 0.012) }
+}
+
+/// Anisotropic GGX distribution and the height-correlated visibility term.
+pub fn ggx(s: Surface, v: V3, l: V3) -> V3 {
+    let nv = s.n.dot(v)
+    let nl = s.n.dot(l)
+    if nv <= 0.0 || nl <= 0.0 { return V3 {} }
+    let h = v.add(l).unit()
+    let hx = h.dot(s.t) / s.ax
+    let hy = h.dot(s.b) / s.ay
+    let hz = h.dot(s.n)
+    let k = hx * hx + hy * hy + hz * hz
+    let d = 1.0 / (std.f64.PI * s.ax * s.ay * k * k)
+    let tv = v3(s.ax * v.dot(s.t), s.ay * v.dot(s.b), nv).len()
+    let tl = v3(s.ax * l.dot(s.t), s.ay * l.dot(s.b), nl).len()
+    let vis = 0.5 / (nl * tv + nv * tl)
+    let m = 1.0 - std.f64.max(h.dot(v), 0.0)
+    let f5 = m * m * m * m * m
+    let f = s.spec.mad(v3(1.0, 1.0, 1.0).sub(s.spec), f5 * 0.35)
+    f.scale(d * vis)
+}
+
+/// BSDF times the cosine of the light direction.
+pub fn shade(s: Surface, v: V3, l: V3) -> V3 {
+    let nl = s.n.dot(l)
+    if nl <= 0.0 { return V3 {} }
+    let h = v.add(l).unit()
+    let m = 1.0 - std.f64.max(h.dot(l), 0.0)
+    let sheen = s.sheen.scale(m * m * m)
+    s.diffuse.scale(1.0 / std.f64.PI).add(ggx(s, v, l)).add(sheen).scale(nl)
+}
+
+pub fn cosine_dir(n: V3, a: f64, b: f64) -> V3 {
+    let helper = if std.f64.abs(n.y) < 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) }
+    let t = n.cross(helper).unit()
+    let w = n.cross(t)
+    let r = std.f64.sqrt(a)
+    let phi = 2.0 * std.f64.PI * b
+    t.scale(r * std.f64.cos(phi)).mad(w, r * std.f64.sin(phi)).mad(n, std.f64.sqrt(std.f64.max(0.0, 1.0 - a)))
+}
+
+/// Mixture sampling of the diffuse and the glossy lobe. Returns the direction and the weight of the path.
+pub fn sample_bsdf(s: Surface, v: V3, mut rng: Rng) -> (V3, V3) {
+    let pick = rng.next()
+    let a = rng.next()
+    let b = rng.next()
+    let glossy = 0.4
+    let l = V3 {}
+    if pick < glossy {
+        let r = std.f64.sqrt(a / std.f64.max(1.0 - a, 1.0e-9))
+        let phi = 2.0 * std.f64.PI * b
+        let h = s.n.mad(s.t, s.ax * r * std.f64.cos(phi)).mad(s.b, s.ay * r * std.f64.sin(phi)).unit()
+        l = h.scale(2.0 * v.dot(h)).sub(v)
+    } else {
+        l = cosine_dir(s.n, a, b)
+    }
+    let nl = s.n.dot(l)
+    if nl <= 0.0 { return (l, V3 {}) }
+    let h = v.add(l).unit()
+    let hx = h.dot(s.t) / s.ax
+    let hy = h.dot(s.b) / s.ay
+    let hz = std.f64.max(h.dot(s.n), 0.0)
+    let k = hx * hx + hy * hy + hz * hz
+    let d = 1.0 / (std.f64.PI * s.ax * s.ay * k * k)
+    let pdf_spec = d * hz / std.f64.max(4.0 * std.f64.abs(v.dot(h)), 1.0e-9)
+    let pdf = glossy * pdf_spec + (1.0 - glossy) * nl / std.f64.PI
+    if pdf <= 1.0e-9 { return (l, V3 {}) }
+    (l, shade(s, v, l).scale(1.0 / pdf))
+}
+
+@inline pub fn V3.had(a: V3, b: V3) -> V3 { v3(a.x * b.x, a.y * b.y, a.z * b.z) }
+
+pub fn direct(soup: Soup, s: Surface, p: V3, ng: V3, v: V3, mut rng: Rng) -> V3 {
+    // One light per vertex of the path, chosen uniformly.
+    let pick = std.num.min((rng.next() * 3.0).to_u64(), 2)
+    let lt = light(pick)
+    let q = lt.c.mad(lt.u, rng.next() * 2.0 - 1.0).mad(lt.v, rng.next() * 2.0 - 1.0)
+    let to = q.sub(p)
+    let dist = to.len()
+    let l = to.scale(1.0 / dist)
+    if ng.dot(l) <= 0.0 { return V3 {} }
+    let f = shade(s, v, l)
+    if f.x + f.y + f.z <= 0.0 { return V3 {} }
+    let ln = lt.u.cross(lt.v)
+    let area = 4.0 * ln.len()
+    let cos_l = std.f64.abs(ln.unit().dot(l))
+    if soup.trace(p, l, dist, true).tri != 0xffff_ffff { return V3 {} }
+    f.had(lt.le).scale(3.0 * area * cos_l / (dist * dist))
+}
+
+pub fn radiance(soup: Soup, o: V3, d: V3, mut rng: Rng, mut covered: u64) -> V3 {
+    let out = V3 {}
+    let through = v3(1.0, 1.0, 1.0)
+    let ro = o
+    let rd = d
+    for bounce in 0..3 {
+        let hit = soup.trace(ro, rd, 1.0e3, false)
+        let floor_t = if rd.y < -1.0e-6 { (FLOOR - ro.y) / rd.y } else { 1.0e30 }
+        let on_floor = floor_t < hit.t
+        if hit.tri == 0xffff_ffff && !on_floor {
+            return out.add(through.had(sky(rd)))
+        }
+        if on_floor && floor_t > 40.0 { return out.add(through.had(sky(rd))) }
+        if bounce == 0 && !on_floor { covered += 1 }
+        let p = ro.mad(rd, if on_floor { floor_t } else { hit.t })
+        let v = rd.scale(-1.0)
+        let surf = Surface { n: v3(0.0, 1.0, 0.0), t: v3(1.0, 0.0, 0.0), b: v3(0.0, 0.0, -1.0), diffuse: v3(0.055, 0.058, 0.068), spec: v3(0.02, 0.02, 0.022), ax: 0.35, ay: 0.35, sheen: V3 {} }
+        let ng = v3(0.0, 1.0, 0.0)
+        // The far floor dissolves into the backdrop.
+        let fade = 0.0
+        if on_floor {
+            let r = std.f64.sqrt(p.x * p.x + p.z * p.z)
+            fade = std.f64.clamp((r - 2.2) / 6.0, 0.0, 1.0)
+        } else {
+            let k = hit.tri.to_u64()
+            let w = 1.0 - hit.u - hit.v
+            let ns = soup.tris[k].n0.scale(w).mad(soup.tris[k].n1, hit.u).mad(soup.tris[k].n2, hit.v).unit()
+            ng = soup.tris[k].e1.cross(soup.tris[k].e2).unit()
+            if ng.dot(v) < 0.0 { ng = ng.scale(-1.0) }
+            if ns.dot(ng) < 0.0 { ns = ns.scale(-1.0) }
+            // Keep the shading normal on the side of the viewer at grazing angles.
+            let nv = ns.dot(v)
+            if nv < 0.05 { ns = ns.mad(v, 0.05 - nv).unit() }
+            let mat = soup.tris[k].mat
+            if mat == MAT_CLAMP {
+                let brass = v3(0.55, 0.40, 0.20)
+                let t = ns.cross(v3(0.0, 0.0, 1.0)).unit()
+                surf = Surface { n: ns, t, b: ns.cross(t), diffuse: brass.scale(0.04), spec: brass, ax: 0.22, ay: 0.22, sheen: V3 {} }
+            } else {
+                let uv = soup.tris[k].uv0.scale(w).mad(soup.tris[k].uv1, hit.u).mad(soup.tris[k].uv2, hit.v)
+                surf = silk(mat, uv, ns, soup.tris[k].warp)
+            }
+        }
+        let start = p.mad(ng, 2.0e-4)
+        let lit = direct(soup, surf, start, ng, v, mut rng)
+        let add = through.had(lit)
+        if on_floor && bounce == 0 {
+            out = out.add(add.scale(1.0 - fade)).mad(sky(rd), fade)
+            through = through.scale(1.0 - fade)
+        } else {
+            out = out.add(add)
+        }
+        let (l, weight) = sample_bsdf(surf, v, mut rng)
+        through = through.had(weight)
+        if ng.dot(l) <= 0.0 || through.x + through.y + through.z <= 0.004 { return out }
+        // Clamp rare bright paths, which would sparkle between frames.
+        let top = std.f64.max(through.x, std.f64.max(through.y, through.z))
+        if top > 2.0 { through = through.scale(2.0 / top) }
+        ro = start
+        rd = l
+    }
+    out
+}
+
+@derive(Copy)
+pub struct Camera {
+    eye: V3
+    right: V3
+    up: V3
+    fwd: V3
+    tan_x: f64
+    tan_y: f64
+    focus: f64
+    lens: f64
+}
+
+/// A slow arc with a small push-in while the ribbons twist.
+pub fn camera_at(t: f64, aspect: f64) -> Camera {
+    let u = std.f64.clamp(t / DURATION, 0.0, 1.0)
+    let ease = u * u * (3.0 - 2.0 * u)
+    let yaw = -0.56 + 0.86 * (0.3 * u + 0.7 * ease)
+    let pitch = 0.27 - 0.07 * ease
+    let dist = 3.85 - 0.4 * std.f64.sin(std.f64.PI * u)
+    let aim = v3(0.0, -0.09, 0.0)
+    let dir = v3(std.f64.sin(yaw) * std.f64.cos(pitch), std.f64.sin(pitch), std.f64.cos(yaw) * std.f64.cos(pitch))
+    let eye = aim.mad(dir, dist)
+    let fwd = dir.scale(-1.0)
+    let right = fwd.cross(v3(0.0, 1.0, 0.0)).unit()
+    let up = right.cross(fwd)
+    let tan_x = 0.47
+    Camera { eye, right, up, fwd, tan_x, tan_y: tan_x / aspect, focus: dist - 0.12, lens: 0.011 }
+}
+
+pub fn filmic(x: f64) -> f64 {
+    let v = x * EXPOSURE
+    std.f64.clamp(v * (2.51 * v + 0.03) / (v * (2.43 * v + 0.59) + 0.14), 0.0, 1.0)
+}
+
+pub fn encode(x: f64) -> f64 {
+    if x <= 0.0031308 { 12.92 * x } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 }
+}
+
+/// Linear color of one pixel; `cloth` is false when no primary ray touched a triangle.
+@derive(Copy)
+pub struct Px {
+    c: V3 = V3 {}
+    cloth: bool = false
+}
+
+pub fn pixel(soup: Soup, cam: Camera, px: u64, py: u64, w: u64, h: u64, spp: u64, seed: u64) -> Px {
+    let rng = Rng { state: mix_bits(seed * 8_000_000 + py * w + px) }
+    let sum = V3 {}
+    let rx = rng.next()
+    let ry = rng.next()
+    let covered: u64 = 0
+    let count: u64 = 0
+    for i in 0..spp {
+        // The backdrop is smooth and is filtered afterwards, so it needs few samples.
+        if i == 24 && covered == 0 { break }
+        count += 1
+        // R2 sequence, shifted per pixel.
+        let jx = rx + i.to_f64() * 0.7548776662466927
+        let jy = ry + i.to_f64() * 0.5698402909980532
+        let fx = ((px.to_f64() + jx - std.f64.floor(jx)) / w.to_f64()) * 2.0 - 1.0
+        let fy = 1.0 - ((py.to_f64() + jy - std.f64.floor(jy)) / h.to_f64()) * 2.0
+        let d = cam.fwd.mad(cam.right, fx * cam.tan_x).mad(cam.up, fy * cam.tan_y)
+        let target = cam.eye.mad(d, cam.focus)
+        let r = cam.lens * std.f64.sqrt(rng.next())
+        let phi = 2.0 * std.f64.PI * rng.next()
+        let o = cam.eye.mad(cam.right, r * std.f64.cos(phi)).mad(cam.up, r * std.f64.sin(phi))
+        sum = sum.add(radiance(soup, o, target.sub(o).unit(), mut rng, mut covered))
+    }
+    Px { c: sum.scale(1.0 / count.to_f64()), cloth: covered > 0 }
+}
+
+/// Path traces one frame into an 8-bit PPM image.
+pub fn render_image(soup: Soup, cam: Camera, w: u64, h: u64, spp: u64, seed: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let total = w * h
+    let img: Vec<Px> = Vec.filled(total, Px {})
+    // Tiles are scattered over the workers, because the background is much cheaper than the cloth.
+    let tile: u64 = 64
+    let count = (total + tile - 1) / tile
+    std.tasks.par_for_chunks_mut(mut img.items.slice_mut(0, total), tile) { (ch: u64, mut part: [Px]) -> () =>
+        let at = (ch * 7_919) % count
+        for j in 0..part.len() {
+            let i = at * tile + j
+            if i < total { part[j] = pixel(soup, cam, i % w, i / w, w, h, spp, seed) }
+        }
+    }
+    let raw: Vec<Px> = Vec.filled(total, Px {})
+    for ch in 0..count {
+        let at = (ch * 7_919) % count
+        for j in 0..tile {
+            let i = at * tile + j
+            if ch * tile + j < total && i < total { raw[i] = img[ch * tile + j] }
+        }
+    }
+    let ldr: Vec<V3> = Vec.filled(total, V3 {})
+    let view: [Px] = raw.items.view_of()
+    let radius: u64 = w / 320 + 1
+    std.tasks.par_for_chunks_mut(mut ldr.items.slice_mut(0, total), w) { (y: u64, mut row: [V3]) -> () =>
+        for x in 0..row.len() {
+            let here = view[y * w + x]
+            if here.cloth {
+                row[x] = here.c
+                continue
+            }
+            let sum = V3 {}
+            let n: f64 = 0.0
+            for v in std.num.max(y, radius) - radius..std.num.min(y + radius + 1, h) {
+                for u in std.num.max(x, radius) - radius..std.num.min(x + radius + 1, w) {
+                    let o = view[v * w + u]
+                    if !o.cloth {
+                        sum = sum.add(o.c)
+                        n += 1.0
+                    }
+                }
+            }
+            row[x] = sum.scale(1.0 / n)
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(total * 3 + 32)
+    out.push_str("P6\n$w $h\n255\n")
+    let dither = Rng { state: mix_bits(seed + 77) }
+    for y in 0..h {
+        for x in 0..w {
+            let c = ldr[y * w + x]
+            let dx = (x.to_f64() / w.to_f64()) * 2.0 - 1.0
+            let dy = (y.to_f64() / h.to_f64()) * 2.0 - 1.0
+            let vignette = 1.0 - 0.16 * (dx * dx * 0.8 + dy * dy)
+            let d = dither.next() - 0.5
+            out.push_byte(std.num.clamp(encode(filmic(c.x * vignette)) * 255.0 + d + 0.5, 0.0, 255.0).to_u8())
+            out.push_byte(std.num.clamp(encode(filmic(c.y * vignette)) * 255.0 + d + 0.5, 0.0, 255.0).to_u8())
+            out.push_byte(std.num.clamp(encode(filmic(c.z * vignette)) * 255.0 + d + 0.5, 0.0, 255.0).to_u8())
+        }
+    }
+    out.into_vec()
+}
+
+/// A torus around the x axis, with smooth normals.
+pub fn add_hoop(mut out: Vec<RTri>, x: f64, radius: f64, tube: f64) {
+    let around: u64 = 128
+    let across: u64 = 20
+    let uv: [V3; 3] = [V3 {}, v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0)]
+    for i in 0..around {
+        for j in 0..across {
+            let n: [V3; 4] = [V3 {}; 4]
+            let p: [V3; 4] = [V3 {}; 4]
+            for k in 0..4 {
+                let a = 2.0 * std.f64.PI * (i + k % 2).to_f64() / around.to_f64()
+                let b = 2.0 * std.f64.PI * (j + k / 2).to_f64() / across.to_f64()
+                let radial = v3(0.0, std.f64.cos(a), std.f64.sin(a))
+                n[k] = radial.scale(std.f64.cos(b)).add(v3(std.f64.sin(b), 0.0, 0.0))
+                p[k] = v3(x, 0.0, 0.0).mad(radial, radius).mad(n[k], tube)
+            }
+            push_tri(mut out, [p[0], p[1], p[3]], [n[0], n[1], n[3]], uv, MAT_CLAMP)
+            push_tri(mut out, [p[0], p[3], p[2]], [n[0], n[3], n[2]], uv, MAT_CLAMP)
+        }
+    }
+}
+
+/// One wheel per end: a brass hoop, four spokes and the axle that turns it.
+pub fn add_wheel(mut out: Vec<RTri>, end: f64, half: f64, angle: f64) {
+    let x = end * (half + 0.004)
+    let r = 0.322
+    add_hoop(mut out, x, r, 0.014)
+    let hub = v3(end * (half + 0.11), 0.0, 0.0)
+    for k in 0..4 {
+        let (s, c) = std.f64.sin_cos(0.5 * angle * end + 0.5 * std.f64.PI * k.to_f64() + 0.25 * std.f64.PI)
+        add_rod(mut out, v3(x, r * c, r * s), hub, 0.0085)
+    }
+    add_rod(mut out, hub.sub(v3(end * 0.035, 0.0, 0.0)), hub.add(v3(end * 0.035, 0.0, 0.0)), 0.042)
+    add_rod(mut out, hub, v3(end * 4.0, 0.0, 0.0), 0.017)
+}
+
+/// Cloth and clamps of one frame.
+pub fn frame_soup(m: Mesh, x: [V3], t: f64) -> Soup {
+    let tris: Vec<RTri> = []
+    cloth_shell(m, x, x.len() / RIBBONS, THICKNESS, mut tris)
+    let per_ribbon = m.pins.len() / RIBBONS
+    let targets = pin_targets(m, t)
+    // Each row of the clamp holds four pins; the first and last rows span the bar of one ribbon end.
+    for r in 0..RIBBONS {
+        let base = r * per_ribbon
+        for end in 0..2 {
+            let a = targets[base + end * 2]
+            let b = targets[base + per_ribbon - 4 + end * 2]
+            let side = b.sub(a).unit()
+            add_rod(mut tris, a.mad(side, -0.006), b.mad(side, 0.006), 0.008)
+        }
+    }
+    let (angle, half) = motion(t)
+    add_wheel(mut tris, -1.0, half, angle)
+    add_wheel(mut tris, 1.0, half, angle)
+    Soup.build(move tris)
+}
+
+/// render SIMDIR OUTDIR NX NW FIRST LAST STEP WIDTH HEIGHT SPP
+pub fn render(args: Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let sim: str = args[1].clone()
+    let out: str = args[2].clone()
+    let nx = arg_u64(args, 3, 96)
+    let nw = arg_u64(args, 4, 13)
+    let first = arg_u64(args, 5, 0)
+    let last = arg_u64(args, 6, 299)
+    let step = arg_u64(args, 7, 1)
+    let w = arg_u64(args, 8, 1920)
+    let h = arg_u64(args, 9, 1080)
+    let spp = arg_u64(args, 10, 32)
+    std.sys.Fs.make_dir_all(out)?
+    let mesh = ribbons(nx, nw, Material {})
+    let f = first
+    while f <= last {
+        let n = f + 10000
+        // A finished image is kept, so that an interrupted render can continue.
+        if std.sys.Fs.exists("$out/$n.ppm")? {
+            f += step
+            continue
+        }
+        let t0 = std.perf.now_ns()
+        let x = load_frame(sim, f)?
+        let t = f.to_f64() / FPS
+        let soup = frame_soup(mesh, x, t)
+        let built = (std.perf.now_ns() - t0) / 1_000_000
+        let image = render_image(soup, camera_at(t, w.to_f64() / h.to_f64()), w, h, spp, f)
+        std.sys.Fs.write("$out/$n.tmp", image)?
+        std.sys.Fs.rename("$out/$n.tmp", "$out/$n.ppm")?
+        log_line("frame=$f triangles=${soup.tris.len()} build_ms=$built ms=${(std.perf.now_ns() - t0) / 1_000_000}")
+        f += step
+    }
+}

@@ -1,0 +1,428 @@
+namespace cloth
+
+@derive(Copy)
+pub struct Params {
+    dt: f64 = 0.01
+    gravity: f64 = -9.8
+    ghat: f64 = 0.004
+    xi: f64 = 0.004
+    tau: f64 = 0.025
+    eps: f64 = 0.025
+    mu: f64 = 0.3
+    friction_eps: f64 = 1.0e-5
+    pin_gap: f64 = 0.003
+    tol: f64 = 1.0e-3
+    max_pcg: u64 = 600
+    beta_max: f64 = 0.25
+    damping: f64 = 0.6
+}
+
+@derive(Copy)
+pub struct Cand {
+    ee: bool
+    ids: [u32; 4]
+}
+
+@derive(Copy)
+pub struct Stats {
+    newton: u64 = 0
+    pcg: u64 = 0
+    contacts: u64 = 0
+    strain_active: u64 = 0
+    min_gap: f64 = 1.0e9
+    min_alpha: f64 = 1.0
+}
+
+pub struct Sim {
+    mesh: Mesh
+    mat: Material
+    prm: Params
+    pat: Pattern
+    x: Vec<V3>
+    v: Vec<V3>
+    tri_bvh: Bvh
+    edge_bvh: Bvh
+}
+
+pub fn tri_box(m: Mesh, t: u64, x: [V3]) -> Box3 {
+    let tri = m.tris[t]
+    box_empty().grow(x[tri.i[0].to_u64()]).grow(x[tri.i[1].to_u64()]).grow(x[tri.i[2].to_u64()])
+}
+
+pub fn edge_box(m: Mesh, e: u64, x: [V3]) -> Box3 {
+    let ed = m.edges[e]
+    box_empty().grow(x[ed.a.to_u64()]).grow(x[ed.b.to_u64()])
+}
+
+/// Bounds of the triangles and edges, swept from x to y.
+pub fn prim_boxes(m: Mesh, x: [V3], y: [V3]) -> (Vec<Box3>, Vec<Box3>) {
+    let tb: Vec<Box3> = []
+    for t in 0..m.tris.len() { tb.push(tri_box(m, t, x).union(tri_box(m, t, y))) }
+    let eb: Vec<Box3> = []
+    for e in 0..m.edges.len() { eb.push(edge_box(m, e, x).union(edge_box(m, e, y))) }
+    (tb, eb)
+}
+
+pub fn Sim.new(move mesh: Mesh, mat: Material, prm: Params) -> Sim {
+    let pat = Pattern.build(mesh)
+    let x: Vec<V3> = mesh.x.clone()
+    let v: Vec<V3> = Vec.filled(x.len(), V3 {})
+    let (tb, eb) = prim_boxes(mesh, x, x)
+    let tri_bvh = Bvh.build(tb)
+    let edge_bvh = Bvh.build(eb)
+    Sim { mesh, mat, prm, pat, x, v, tri_bvh, edge_bvh }
+}
+
+/// Appends the pairs that primitive `i` can touch: vertex i against triangles, or edge i - nv against later edges.
+pub fn candidates(m: Mesh, tri_bvh: Bvh, edge_bvh: Bvh, i: u64, x: [V3], y: [V3], reach: f64, mut hits: Vec<u32>, mut out: Vec<Cand>) {
+    let nv = x.len()
+    hits.clear()
+    if i < nv {
+        let q = box_empty().grow(x[i]).grow(y[i]).inflate(reach)
+        tri_bvh.query(q, mut hits)
+        let v = i.to_u32()
+        for h in 0..hits.len() {
+            let tri = m.tris[hits[h].to_u64()]
+            if tri.i[0] != v && tri.i[1] != v && tri.i[2] != v {
+                out.push(Cand { ee: false, ids: [v, tri.i[0], tri.i[1], tri.i[2]] })
+            }
+        }
+    } else {
+        let e = i - nv
+        let ed = m.edges[e]
+        let q = edge_box(m, e, x).union(edge_box(m, e, y)).inflate(reach)
+        edge_bvh.query(q, mut hits)
+        for h in 0..hits.len() {
+            let j = hits[h].to_u64()
+            if j <= e { continue }
+            let o = m.edges[j]
+            if o.a != ed.a && o.a != ed.b && o.b != ed.a && o.b != ed.b {
+                out.push(Cand { ee: true, ids: [ed.a, ed.b, o.a, o.b] })
+            }
+        }
+    }
+}
+
+pub fn corners(x: [V3], ids: [u32; 4]) -> [V3; 4] {
+    [x[ids[0].to_u64()], x[ids[1].to_u64()], x[ids[2].to_u64()], x[ids[3].to_u64()]]
+}
+
+/// Read-only data that the contact builder needs.
+pub struct Scene {
+    mesh: Mesh
+    pat: Pattern
+    prm: Params
+}
+
+/// Contact stiffness of eq. (5) and friction of eq. (10) and (11) for one close pair.
+pub fn contact_of(mesh: Mesh, pat: Pattern, prm: Params, hel: [M3], c: Cand, x: [V3], prev: [V3]) -> Option<Contact> {
+    let p = corners(x, c.ids)
+    let w = pair_weights(c.ee, p)
+    let d = pair_vector(w, p)
+    let dist = d.len()
+    let gap = dist - prm.xi
+    if gap >= prm.ghat || dist <= 0.0 { return .None }
+    let g = std.f64.max(gap, 1.0e-6)
+    let n = d.scale(1.0 / dist)
+    let norm = w[0] * w[0] + w[1] * w[1] + w[2] * w[2] + w[3] * w[3]
+    let mass = 0.0
+    let weight = 0.0
+    let elastic = 0.0
+    for j in 0..4 {
+        let vj = c.ids[j].to_u64()
+        mass += std.f64.abs(w[j]) * mesh.mass[vj]
+        weight += std.f64.abs(w[j])
+        for k in 0..4 {
+            let s = pat.slot(vj, c.ids[k])
+            if s != std.u64.MAX { elastic += w[j] * w[k] * n.dot(hel[s].mul(n)) }
+        }
+    }
+    let kappa = mass / weight / (g * g) + std.f64.max(elastic / norm, 0.0)
+    let b = barrier(g, prm.ghat, kappa)
+    let t = n.scale(b.d1)
+    let m = M3.outer(n, n).scale(b.d2)
+    if prm.mu > 0.0 {
+        let rel = V3 {}
+        for k in 0..4 {
+            let v = c.ids[k].to_u64()
+            rel = rel.mad(x[v].sub(prev[v]), w[k])
+        }
+        let tang = rel.mad(n, 0.0 - rel.dot(n))
+        let kf = prm.mu * (0.0 - b.d1) / std.f64.max(prm.friction_eps, tang.len())
+        t = t.mad(tang, kf)
+        // Section 3.8: the Hessian stiffness is capped by the largest barrier curvature.
+        let cap = std.f64.min(kf, 4.0 * kappa)
+        m = m.add(M3.diag(1.0).rank1(n, n, -1.0).scale(cap))
+    }
+    .Some(Contact { ids: c.ids, w, t, m, gap })
+}
+
+pub fn find_contacts(mesh: Mesh, pat: Pattern, prm: Params, tri_bvh: Bvh, edge_bvh: Bvh, hel: [M3], x: [V3], prev: [V3]) -> Vec<Contact> needs { std.tasks.Tasks } {
+    let total = x.len() + mesh.edges.len()
+    let parts: u64 = 96
+    let out: Vec<Vec<Contact>> = []
+    for i in 0..parts { out.push([]) }
+    std.tasks.par_for_chunks_mut(mut out.items.slice_mut(0, parts), 1) { (ch: u64, mut part: [Vec<Contact>]) -> () =>
+        let hits: Vec<u32> = []
+        let cands: Vec<Cand> = []
+        // Interleaved ranges balance the load between the parts.
+        for q in 0..(total + parts - 1) / parts {
+            let i = q * parts + ch
+            if i >= total { break }
+            cands.clear()
+            candidates(mesh, tri_bvh, edge_bvh, i, x, x, prm.ghat + prm.xi, mut hits, mut cands)
+            for k in 0..cands.len() {
+                if contact_of(mesh, pat, prm, hel, cands[k], x, prev) is .Some(found) { part[0].push(found) }
+            }
+        }
+    }
+    let all: Vec<Contact> = []
+    for i in 0..parts {
+        for k in 0..out[i].len() { all.push(out[i][k]) }
+    }
+    all
+}
+
+/// Constraint line search (section 3.2): the largest fraction of the displacement `d` with no crossing and no excess strain.
+pub fn line_search(mesh: Mesh, prm: Params, tri_bvh: Bvh, edge_bvh: Bvh, x: [V3], d: [V3], y: [V3]) -> f64 needs { std.tasks.Tasks } {
+    let nv = x.len()
+    let total = nv + mesh.edges.len()
+    let parts: u64 = 96
+    let best: Vec<f64> = Vec.filled(parts, 1.0)
+    std.tasks.par_for_chunks_mut(mut best.items.slice_mut(0, parts), 1) { (ch: u64, mut part: [f64]) -> () =>
+        let hits: Vec<u32> = []
+        let cands: Vec<Cand> = []
+        let low = 1.0
+        for q in 0..(total + parts - 1) / parts {
+            let i = q * parts + ch
+            if i >= total { break }
+            cands.clear()
+            candidates(mesh, tri_bvh, edge_bvh, i, x, y, prm.xi, mut hits, mut cands)
+            for k in 0..cands.len() {
+                low = accd(cands[k].ee, corners(x, cands[k].ids), corners(d, cands[k].ids), prm.xi, low)
+            }
+        }
+        for t in 0..mesh.tris.len() / parts + 1 {
+            let i = t * parts + ch
+            if i >= mesh.tris.len() { break }
+            low = strain_alpha(mesh.tris[i], prm, x, d, low)
+        }
+        part[0] = low
+    }
+    let out = 1.0
+    for i in 0..parts { out = std.f64.min(out, best[i]) }
+    out
+}
+
+/// Largest singular value is convex along the step, so bisection finds the feasible fraction.
+pub fn strain_alpha(t: Tri, prm: Params, x: [V3], d: [V3], tmax: f64) -> f64 {
+    let i0 = t.i[0].to_u64()
+    let i1 = t.i[1].to_u64()
+    let i2 = t.i[2].to_u64()
+    let limit = 1.0 + prm.tau + prm.eps
+    let (au, av) = def_grad(t, x[i0].mad(d[i0], tmax), x[i1].mad(d[i1], tmax), x[i2].mad(d[i2], tmax))
+    let (bu, bv) = def_grad(t, x[i0], x[i1], x[i2])
+    let now = singular(bu, bv).s1
+    // Keep half of the remaining distance to the limit, or a small margin when far from it.
+    let cap = std.f64.max(limit - 0.02 * prm.eps, now + 0.5 * (limit - now))
+    if singular(au, av).s1 < cap { return tmax }
+    let lo = 0.0
+    let hi = tmax
+    for it in 0..24 {
+        let mid = 0.5 * (lo + hi)
+        let (cu, cv) = def_grad(t, x[i0].mad(d[i0], mid), x[i1].mad(d[i1], mid), x[i2].mad(d[i2], mid))
+        if singular(cu, cv).s1 < cap { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+pub struct Elastic {
+    tris: Vec<TriLocal>
+    hinges: Vec<HingeLocal>
+    hel: Vec<M3>
+    grad: Vec<V3>
+}
+
+/// Membrane and bending: the elasticity Hessian H that the dynamic stiffness uses.
+pub fn elasticity(mesh: Mesh, mat: Material, pat: Pattern, x: [V3]) -> Elastic needs { std.tasks.Tasks } {
+    let nt = mesh.tris.len()
+    let nh = mesh.hinges.len()
+    let nv = x.len()
+    let nnz = pat.cols.len()
+    let tris: Vec<TriLocal> = Vec.filled(nt, tri_zero())
+    let size = chunk_of(nt)
+    std.tasks.par_for_chunks_mut(mut tris.items.slice_mut(0, nt), size) { (ch: u64, mut part: [TriLocal]) -> () =>
+        for j in 0..part.len() {
+            let t = mesh.tris[ch * size + j]
+            part[j] = membrane(t, mat, x[t.i[0].to_u64()], x[t.i[1].to_u64()], x[t.i[2].to_u64()])
+        }
+    }
+    let zero4: [V3; 4] = [V3 {}; 4]
+    let hinges: Vec<HingeLocal> = Vec.filled(nh, HingeLocal { g: zero4 })
+    for h in 0..nh {
+        let hg = mesh.hinges[h]
+        hinges[h] = hinge_grad(x[hg.i[0].to_u64()], x[hg.i[1].to_u64()], x[hg.i[2].to_u64()], x[hg.i[3].to_u64()])
+    }
+    let hel: Vec<M3> = Vec.filled(nnz, M3 {})
+    let hs = chunk_of(nnz)
+    std.tasks.par_for_chunks_mut(mut hel.items.slice_mut(0, nnz), hs) { (ch: u64, mut part: [M3]) -> () =>
+        for j in 0..part.len() {
+            let s = ch * hs + j
+            let m = M3 {}
+            for a in pat.tri_start[s].to_u64()..pat.tri_start[s + 1].to_u64() {
+                let r = pat.tri_ref[a].to_u64()
+                m = m.add(tris[r / 9].h[r % 9])
+            }
+            for a in pat.hinge_start[s].to_u64()..pat.hinge_start[s + 1].to_u64() {
+                let r = pat.hinge_ref[a].to_u64()
+                let h = r / 16
+                m = m.rank1(hinges[h].g[(r % 16) / 4], hinges[h].g[r % 4], mesh.hinges[h].k)
+            }
+            part[j] = m
+        }
+    }
+    let grad: Vec<V3> = Vec.filled(nv, V3 {})
+    for i in 0..nv {
+        let g = V3 {}
+        for a in pat.vtri_start[i].to_u64()..pat.vtri_start[i + 1].to_u64() {
+            let r = pat.vtri_ref[a].to_u64()
+            g = g.add(tris[r / 3].g[r % 3])
+        }
+        for a in pat.vhinge_start[i].to_u64()..pat.vhinge_start[i + 1].to_u64() {
+            let r = pat.vhinge_ref[a].to_u64()
+            let h = r / 4
+            g = g.mad(hinges[h].g[r % 4], mesh.hinges[h].k * (hinges[h].theta - mesh.hinges[h].rest))
+        }
+        grad[i] = g
+    }
+    Elastic { tris, hinges, hel, grad }
+}
+
+/// Strain limiting with the stiffness of eq. (9). Inactive triangles stay zero.
+pub fn strain_locals(mesh: Mesh, mat: Material, prm: Params, el: Elastic, x: [V3]) -> Vec<TriLocal> needs { std.tasks.Tasks } {
+    let nt = mesh.tris.len()
+    let out: Vec<TriLocal> = Vec.filled(nt, tri_zero())
+    let size = chunk_of(nt)
+    std.tasks.par_for_chunks_mut(mut out.items.slice_mut(0, nt), size) { (ch: u64, mut part: [TriLocal]) -> () =>
+        for j in 0..part.len() {
+            let k = ch * size + j
+            let t = mesh.tris[k]
+            let p0 = x[t.i[0].to_u64()]
+            let p1 = x[t.i[1].to_u64()]
+            let p2 = x[t.i[2].to_u64()]
+            let (fu, fv) = def_grad(t, p0, p1, p2)
+            let s = singular(fu, fv)
+            let limit = 1.0 + prm.tau + prm.eps
+            let g = limit - s.s1
+            if g >= prm.eps { continue }
+            let c = p0.add(p1).add(p2).scale(1.0 / 3.0)
+            let r: [V3; 3] = [p0.sub(c), p1.sub(c), p2.sub(c)]
+            let stiff = 0.0
+            for a in 0..3 {
+                for b in 0..3 { stiff += r[a].dot(el.tris[k].h[a * 3 + b].mul(r[b])) }
+            }
+            let gap = std.f64.max(g, 1.0e-5)
+            let kappa = t.area * mat.density / (gap * gap) + std.f64.max(stiff, 0.0)
+            add_strain(mut part[j], t, s, fu, fv, prm.eps, limit, kappa)
+        }
+    }
+    out
+}
+
+/// One Newton step of algorithm 1. Returns the line search fraction.
+pub fn Sim.inner(mut s: Sim, dt: f64, prev: [V3], pins: [V3], mut stats: Stats) -> f64 needs { std.tasks.Tasks } {
+    let nv = s.x.len()
+    let nnz = s.pat.cols.len()
+    let el = elasticity(s.mesh, s.mat, s.pat, s.x)
+    let sl = strain_locals(s.mesh, s.mat, s.prm, el, s.x)
+    let (tb, eb) = prim_boxes(s.mesh, s.x, s.x)
+    s.tri_bvh.refit(tb)
+    s.edge_bvh.refit(eb)
+    let contacts = find_contacts(s.mesh, s.pat, s.prm, s.tri_bvh, s.edge_bvh, el.hel, s.x, prev)
+    let k: Vec<M3> = el.hel.clone()
+    let grad: Vec<V3> = el.grad.clone()
+    for slot in 0..nnz {
+        for a in s.pat.tri_start[slot].to_u64()..s.pat.tri_start[slot + 1].to_u64() {
+            let r = s.pat.tri_ref[a].to_u64()
+            k[slot] = k[slot].add(sl[r / 9].h[r % 9])
+        }
+    }
+    for i in 0..nv {
+        for a in s.pat.vtri_start[i].to_u64()..s.pat.vtri_start[i + 1].to_u64() {
+            let r = s.pat.vtri_ref[a].to_u64()
+            grad[i] = grad[i].add(sl[r / 3].g[r % 3])
+        }
+        // Inertia toward the free-flight target.
+        let z = prev[i].mad(s.v[i], dt).mad(v3(0.0, 1.0, 0.0), s.prm.gravity * dt * dt)
+        let mk = s.mesh.mass[i] / (dt * dt)
+        let d = mk
+        let diag = s.pat.diag[i].to_u64()
+        grad[i] = grad[i].mad(s.x[i].sub(z), d)
+        k[diag] = k[diag].add(M3.diag(d))
+    }
+    for q in 0..s.mesh.pins.len() {
+        let i = s.mesh.pins[q].v.to_u64()
+        let w = s.x[i].sub(pins[q])
+        let dist = w.len()
+        let diag = s.pat.diag[i].to_u64()
+        let h = el.hel[diag]
+        let elastic = if dist > 1.0e-9 {
+            let n = w.scale(1.0 / dist)
+            n.dot(h.mul(n))
+        } else {
+            (h.a.x + h.b.y + h.c.z) / 3.0
+        }
+        let room = std.f64.max(s.prm.pin_gap - dist, 0.3 * s.prm.pin_gap)
+        let kappa = s.mesh.mass[i] / (room * room) + std.f64.max(elastic, 0.0)
+        grad[i] = grad[i].mad(w, kappa)
+        k[diag] = k[diag].add(M3.diag(kappa))
+    }
+    for c in 0..contacts.len() {
+        let ct = contacts[c]
+        stats.min_gap = std.f64.min(stats.min_gap, ct.gap)
+        for q in 0..4 {
+            let i = ct.ids[q].to_u64()
+            grad[i] = grad[i].mad(ct.t, ct.w[q])
+        }
+    }
+    stats.contacts = std.num.max(stats.contacts, contacts.len())
+    let blocks: Vec<Blk> = []
+    for slot in 0..nnz { blocks.push(blk(k[slot])) }
+    let lin = Linear { k: blocks, contacts, adj_start: [], adj_ref: [], tmp: [] }
+    lin.index_contacts(nv)
+    let rhs: Vec<V3> = []
+    for i in 0..nv { rhs.push(grad[i].scale(-1.0)) }
+    let dx: Vec<V3> = []
+    stats.pcg += pcg(s.pat, mut lin, rhs, s.prm.tol, s.prm.max_pcg, mut dx)
+    let ext: Vec<V3> = []
+    let y: Vec<V3> = []
+    for i in 0..nv {
+        ext.push(dx[i].scale(1.25))
+        y.push(s.x[i].add(ext[i]))
+    }
+    let (sb, se) = prim_boxes(s.mesh, s.x, y)
+    s.tri_bvh.refit(sb)
+    s.edge_bvh.refit(se)
+    let alpha = line_search(s.mesh, s.prm, s.tri_bvh, s.edge_bvh, s.x, ext, y)
+    for i in 0..nv { s.x[i] = s.x[i].mad(dx[i], alpha) }
+    stats.newton += 1
+    stats.min_alpha = std.f64.min(stats.min_alpha, alpha)
+    alpha
+}
+
+/// Algorithm 1. `pins` are the targets at the end of the step. Returns the time that the step covered.
+pub fn Sim.step(mut s: Sim, dt: f64, pins: [V3], mut stats: Stats) -> f64 needs { std.tasks.Tasks } {
+    let prev: Vec<V3> = s.x.clone()
+    let beta = 0.0
+    let tries: u64 = 0
+    while beta < s.prm.beta_max && tries < 40 {
+        let alpha = s.inner(dt, prev, pins, mut stats)
+        beta += (1.0 - beta) * alpha
+        tries += 1
+    }
+    let done = std.f64.max(beta, 0.02) * dt
+    let again = s.inner(done, prev, pins, mut stats)
+    let keep = std.f64.exp(0.0 - s.prm.damping * done)
+    for i in 0..s.x.len() { s.v[i] = s.x[i].sub(prev[i]).scale(keep / done) }
+    done
+}

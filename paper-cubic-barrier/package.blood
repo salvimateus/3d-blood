@@ -1,0 +1,6 @@
+/// Cloth contact with the cubic barrier of Ando 2024, with a path tracer, in native Blood.
+Package {
+    name: "cloth"
+    toolchain: "0.0.26"
+    entry: "cloth.main"
+}

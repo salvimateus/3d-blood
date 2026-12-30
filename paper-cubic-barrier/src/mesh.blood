@@ -1,0 +1,140 @@
+namespace cloth
+
+@derive(Copy)
+pub struct Tri {
+    i: [u32; 3]
+    bu: [f64; 3]
+    bv: [f64; 3]
+    area: f64
+}
+
+/// Edge p0-p1 shared by the triangles with wing vertices w0 and w1. `i` is [w0, w1, p0, p1].
+@derive(Copy)
+pub struct Hinge {
+    i: [u32; 4]
+    k: f64
+    rest: f64 = 0.0
+}
+
+@derive(Copy)
+pub struct Edge {
+    a: u32
+    b: u32
+}
+
+@derive(Copy)
+pub struct Pin {
+    v: u32
+    end: f64
+    local: V3
+}
+
+pub struct Mesh {
+    x: Vec<V3>
+    uv: Vec<V3>
+    mass: Vec<f64>
+    tris: Vec<Tri>
+    hinges: Vec<Hinge>
+    edges: Vec<Edge>
+    pins: Vec<Pin>
+    pin_of: Vec<u32>
+}
+
+@derive(Copy)
+pub struct Material {
+    density: f64 = 0.18
+    stretch: f64 = 60.0
+    shear: f64 = 12.0
+    bend: f64 = 2.5e-5
+}
+
+pub const NONE: u32 = 0xffff_ffff
+
+pub fn Mesh.empty() -> Mesh {
+    Mesh { x: [], uv: [], mass: [], tris: [], hinges: [], edges: [], pins: [], pin_of: [] }
+}
+
+/// Appends a rectangle: `at(u, w)` is corner + u * du + w * dw, in nu x nw cells. The rest shape is flat.
+pub fn Mesh.add_sheet(mut m: Mesh, corner: V3, du: V3, dw: V3, nu: u64, nw: u64, mat: Material) {
+    let base = m.x.len()
+    let lu = du.len()
+    let lw = dw.len()
+    for j in 0..=nw {
+        for i in 0..=nu {
+            let s = i.to_f64() / nu.to_f64()
+            let t = j.to_f64() / nw.to_f64()
+            m.x.push(corner.mad(du, s).mad(dw, t))
+            m.uv.push(v3(s * lu, t * lw, 0.0))
+            m.mass.push(0.0)
+            m.pin_of.push(NONE)
+        }
+    }
+    let first = m.tris.len()
+    for j in 0..nw {
+        for i in 0..nu {
+            let a = base + j * (nu + 1) + i
+            let b = a + 1
+            let c = a + nu + 1
+            let d = c + 1
+            if (i + j) % 2 == 0 {
+                m.add_tri(a, b, d, mat)
+                m.add_tri(a, d, c, mat)
+            } else {
+                m.add_tri(a, b, c, mat)
+                m.add_tri(b, d, c, mat)
+            }
+        }
+    }
+    m.build_edges(first, mat)
+}
+
+pub fn Mesh.add_tri(mut m: Mesh, a: u64, b: u64, c: u64, mat: Material) {
+    let ua = m.uv[a]
+    let e1 = m.uv[b].sub(ua)
+    let e2 = m.uv[c].sub(ua)
+    let det = e1.x * e2.y - e2.x * e1.y
+    let area = std.f64.abs(det) * 0.5
+    // Rows of the inverse of [e1 e2] are the gradients of the shape functions of b and c.
+    let bu1 = e2.y / det
+    let bv1 = 0.0 - e2.x / det
+    let bu2 = 0.0 - e1.y / det
+    let bv2 = e1.x / det
+    m.tris.push(Tri { i: [a.to_u32(), b.to_u32(), c.to_u32()], bu: [0.0 - bu1 - bu2, bu1, bu2], bv: [0.0 - bv1 - bv2, bv1, bv2], area })
+    let share = area * mat.density / 3.0
+    m.mass[a] += share
+    m.mass[b] += share
+    m.mass[c] += share
+}
+
+pub fn Mesh.build_edges(mut m: Mesh, first: u64, mat: Material) {
+    let seen: Map<u64, u64> = Map.new()
+    let wing: Vec<u32> = []
+    let area: Vec<f64> = []
+    let base = m.edges.len()
+    for t in first..m.tris.len() {
+        let tri = m.tris[t]
+        for k in 0..3 {
+            let a = tri.i[k]
+            let b = tri.i[(k + 1) % 3]
+            let o = tri.i[(k + 2) % 3]
+            let key = std.num.min(a, b).to_u64() * 0x1_0000_0000 + std.num.max(a, b).to_u64()
+            if seen.lookup(key) is .Some(at) {
+                let e = m.edges[base + at]
+                let len = m.uv[e.b.to_u64()].sub(m.uv[e.a.to_u64()]).len()
+                // Discrete shells hinge weight: 3 |e|^2 / (A0 + A1).
+                let k_h = mat.bend * 3.0 * len * len / (area[at] + tri.area)
+                m.hinges.push(Hinge { i: [wing[at], o, e.a, e.b], k: k_h })
+            } else {
+                seen.insert(key, m.edges.len() - base)
+                m.edges.push(Edge { a, b })
+                wing.push(o)
+                area.push(tri.area)
+            }
+        }
+    }
+}
+
+pub fn Mesh.add_pin(mut m: Mesh, v: u64, end: f64, axis_origin: V3) {
+    m.pin_of[v] = m.pins.len().to_u32()
+    m.pins.push(Pin { v: v.to_u32(), end, local: m.x[v].sub(axis_origin) })
+}

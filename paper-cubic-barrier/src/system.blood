@@ -1,0 +1,277 @@
+namespace cloth
+
+
+@derive(Copy)
+pub struct Blk {
+    c0: simd<f64, 4>
+    c1: simd<f64, 4>
+    c2: simd<f64, 4>
+}
+
+@inline pub fn pack(v: V3) -> simd<f64, 4> {
+    let a: [f64; 4] = [v.x, v.y, v.z, 0.0]
+    std.simd.f64x4.from_array(a)
+}
+
+@inline pub fn unpack(v: simd<f64, 4>) -> V3 {
+    let a = std.simd.f64x4.to_array(v)
+    v3(a[0], a[1], a[2])
+}
+
+@inline pub fn blk(m: M3) -> Blk { Blk { c0: pack(m.a), c1: pack(m.b), c2: pack(m.c) } }
+
+/// acc + B x
+@inline pub fn blk_mad(acc: simd<f64, 4>, b: Blk, x: simd<f64, 4>) -> simd<f64, 4> {
+    let y = std.simd.f64x4.fma(b.c0, std.simd.f64x4.splat(std.simd.f64x4.lane(x, 0)), acc)
+    let z = std.simd.f64x4.fma(b.c1, std.simd.f64x4.splat(std.simd.f64x4.lane(x, 1)), y)
+    std.simd.f64x4.fma(b.c2, std.simd.f64x4.splat(std.simd.f64x4.lane(x, 2)), z)
+}
+
+@inline pub fn fdot(a: simd<f64, 4>, b: simd<f64, 4>) -> f64 { std.simd.f64x4.reduce_add(std.simd.f64x4.mul(a, b)) }
+
+/// One contact: gradient of vertex k is w[k] * t, Hessian block (j, k) is w[j] w[k] m.
+@derive(Copy)
+pub struct Contact {
+    ids: [u32; 4]
+    w: [f64; 4]
+    t: V3
+    m: M3
+    gap: f64
+}
+
+/// Fixed sparsity of the mesh and, for each block, the element entries that add to it.
+pub struct Pattern {
+    row_start: Vec<u32>
+    cols: Vec<u32>
+    diag: Vec<u32>
+    tri_start: Vec<u32>
+    tri_ref: Vec<u32>
+    hinge_start: Vec<u32>
+    hinge_ref: Vec<u32>
+    vtri_start: Vec<u32>
+    vtri_ref: Vec<u32>
+    vhinge_start: Vec<u32>
+    vhinge_ref: Vec<u32>
+}
+
+pub fn flatten(lists: Vec<Vec<u32>>, mut start: Vec<u32>, mut flat: Vec<u32>) {
+    start.clear()
+    flat.clear()
+    start.push(0)
+    for i in 0..lists.len() {
+        for k in 0..lists[i].len() { flat.push(lists[i][k]) }
+        start.push(flat.len().to_u32())
+    }
+}
+
+pub fn Pattern.slot(p: Pattern, row: u64, col: u32) -> u64 {
+    for s in p.row_start[row].to_u64()..p.row_start[row + 1].to_u64() {
+        if p.cols[s] == col { return s }
+    }
+    std.u64.MAX
+}
+
+pub fn Pattern.build(m: Mesh) -> Pattern {
+    let n = m.x.len()
+    let adj: Vec<Vec<u32>> = []
+    for i in 0..n {
+        let row: Vec<u32> = [i.to_u32()]
+        adj.push(row)
+    }
+    for t in 0..m.tris.len() {
+        let tri = m.tris[t]
+        for a in 0..3 {
+            for b in 0..3 {
+                let r = tri.i[a].to_u64()
+                if !adj[r].contains(tri.i[b]) { adj[r].push(tri.i[b]) }
+            }
+        }
+    }
+    for h in 0..m.hinges.len() {
+        let hg = m.hinges[h]
+        for a in 0..4 {
+            for b in 0..4 {
+                let r = hg.i[a].to_u64()
+                if !adj[r].contains(hg.i[b]) { adj[r].push(hg.i[b]) }
+            }
+        }
+    }
+    let row_start: Vec<u32> = [0]
+    let cols: Vec<u32> = []
+    let diag: Vec<u32> = []
+    for i in 0..n {
+        adj[i].sort()
+        for k in 0..adj[i].len() {
+            if adj[i][k] == i.to_u32() { diag.push(cols.len().to_u32()) }
+            cols.push(adj[i][k])
+        }
+        row_start.push(cols.len().to_u32())
+    }
+    let p = Pattern {
+        row_start, cols, diag,
+        tri_start: [], tri_ref: [], hinge_start: [], hinge_ref: [],
+        vtri_start: [], vtri_ref: [], vhinge_start: [], vhinge_ref: [],
+    }
+    let nnz = p.cols.len()
+    let tl: Vec<Vec<u32>> = []
+    let hl: Vec<Vec<u32>> = []
+    for s in 0..nnz {
+        tl.push([])
+        hl.push([])
+    }
+    let vt: Vec<Vec<u32>> = []
+    let vh: Vec<Vec<u32>> = []
+    for i in 0..n {
+        vt.push([])
+        vh.push([])
+    }
+    for t in 0..m.tris.len() {
+        let tri = m.tris[t]
+        for a in 0..3 {
+            vt[tri.i[a].to_u64()].push((t * 3 + a).to_u32())
+            for b in 0..3 {
+                let s = p.slot(tri.i[a].to_u64(), tri.i[b])
+                tl[s].push((t * 9 + a * 3 + b).to_u32())
+            }
+        }
+    }
+    for h in 0..m.hinges.len() {
+        let hg = m.hinges[h]
+        for a in 0..4 {
+            vh[hg.i[a].to_u64()].push((h * 4 + a).to_u32())
+            for b in 0..4 {
+                let s = p.slot(hg.i[a].to_u64(), hg.i[b])
+                hl[s].push((h * 16 + a * 4 + b).to_u32())
+            }
+        }
+    }
+    flatten(tl, mut p.tri_start, mut p.tri_ref)
+    flatten(hl, mut p.hinge_start, mut p.hinge_ref)
+    flatten(vt, mut p.vtri_start, mut p.vtri_ref)
+    flatten(vh, mut p.vhinge_start, mut p.vhinge_ref)
+    p
+}
+
+pub struct Linear {
+    k: Vec<Blk>
+    contacts: Vec<Contact>
+    adj_start: Vec<u32>
+    adj_ref: Vec<u32>
+    tmp: Vec<simd<f64, 4>>
+}
+
+/// Groups the contact corners by vertex, so that rows can gather them in parallel.
+pub fn Linear.index_contacts(mut l: Linear, n: u64) {
+    let count: Vec<u32> = Vec.filled(n + 1, 0)
+    let nc = l.contacts.len()
+    for c in 0..nc {
+        for k in 0..4 { count[l.contacts[c].ids[k].to_u64() + 1] += 1 }
+    }
+    for i in 0..n { count[i + 1] += count[i] }
+    l.adj_start = count.clone()
+    l.adj_ref = Vec.filled(nc * 4, 0)
+    for c in 0..nc {
+        for k in 0..4 {
+            let v = l.contacts[c].ids[k].to_u64()
+            l.adj_ref[count[v].to_u64()] = (c * 4 + k).to_u32()
+            count[v] += 1
+        }
+    }
+    l.tmp = Vec.filled(nc, std.simd.f64x4.splat(0.0))
+}
+
+pub fn chunk_of(n: u64) -> u64 { n / 36 + 1 }
+
+/// out = (K + contact Hessians) x
+pub fn apply(p: Pattern, k: [Blk], contacts: [Contact], adj_start: [u32], adj_ref: [u32], mut tmp: Vec<simd<f64, 4>>, x: [simd<f64, 4>], mut out: Vec<simd<f64, 4>>) needs { std.tasks.Tasks } {
+    let nc = contacts.len()
+    if nc > 0 {
+        let size = chunk_of(nc)
+        std.tasks.par_for_chunks_mut(mut tmp.items.slice_mut(0, nc), size) { (ch: u64, mut part: [simd<f64, 4>]) -> () =>
+            for j in 0..part.len() {
+                let c = contacts[ch * size + j]
+                let s = std.simd.f64x4.splat(0.0)
+                for q in 0..4 { s = std.simd.f64x4.fma(x[c.ids[q].to_u64()], std.simd.f64x4.splat(c.w[q]), s) }
+                part[j] = blk_mad(std.simd.f64x4.splat(0.0), blk(c.m), s)
+            }
+        }
+    }
+    let n = out.len()
+    let size = chunk_of(n)
+    let t: [simd<f64, 4>] = tmp.items.view_of()
+    std.tasks.par_for_chunks_mut(mut out.items.slice_mut(0, n), size) { (ch: u64, mut part: [simd<f64, 4>]) -> () =>
+        for j in 0..part.len() {
+            let i = ch * size + j
+            let acc = std.simd.f64x4.splat(0.0)
+            for s in p.row_start[i].to_u64()..p.row_start[i + 1].to_u64() { acc = blk_mad(acc, k[s], x[p.cols[s].to_u64()]) }
+            if nc > 0 {
+                for a in adj_start[i].to_u64()..adj_start[i + 1].to_u64() {
+                    let r = adj_ref[a].to_u64()
+                    acc = std.simd.f64x4.fma(t[r / 4], std.simd.f64x4.splat(contacts[r / 4].w[r % 4]), acc)
+                }
+            }
+            part[j] = acc
+        }
+    }
+}
+
+/// Block-Jacobi preconditioned conjugate gradient. Returns the solution and the iteration count.
+pub fn pcg(p: Pattern, mut l: Linear, rhs: [V3], tol: f64, max_iter: u64, mut dx: Vec<V3>) -> u64 needs { std.tasks.Tasks } {
+    let n = rhs.len()
+    let zero = std.simd.f64x4.splat(0.0)
+    let inv: Vec<Blk> = []
+    for i in 0..n {
+        let b = l.k[p.diag[i].to_u64()]
+        let m = M3 { a: unpack(b.c0), b: unpack(b.c1), c: unpack(b.c2) }
+        for a in l.adj_start[i].to_u64()..l.adj_start[i + 1].to_u64() {
+            let r = l.adj_ref[a].to_u64()
+            let w = l.contacts[r / 4].w[r % 4]
+            m = m.add(l.contacts[r / 4].m.scale(w * w))
+        }
+        inv.push(blk(m.inverse()))
+    }
+    let x: Vec<simd<f64, 4>> = Vec.filled(n, zero)
+    let r: Vec<simd<f64, 4>> = []
+    for i in 0..n { r.push(pack(rhs[i])) }
+    let z: Vec<simd<f64, 4>> = Vec.filled(n, zero)
+    let d: Vec<simd<f64, 4>> = Vec.filled(n, zero)
+    let q: Vec<simd<f64, 4>> = Vec.filled(n, zero)
+    let rz = 0.0
+    let r0 = 0.0
+    for i in 0..n {
+        z[i] = blk_mad(zero, inv[i], r[i])
+        d[i] = z[i]
+        rz += fdot(r[i], z[i])
+        let a = std.simd.f64x4.to_array(r[i])
+        r0 = std.f64.max(r0, std.f64.max(std.f64.abs(a[0]), std.f64.max(std.f64.abs(a[1]), std.f64.abs(a[2]))))
+    }
+    let it: u64 = 0
+    while it < max_iter && r0 > 0.0 {
+        it += 1
+        apply(p, l.k, l.contacts, l.adj_start, l.adj_ref, mut l.tmp, d, mut q)
+        let dq = 0.0
+        for i in 0..n { dq += fdot(d[i], q[i]) }
+        if dq <= 0.0 { break }
+        let alpha = std.simd.f64x4.splat(rz / dq)
+        let neg = std.simd.f64x4.splat(0.0 - rz / dq)
+        let worst = 0.0
+        for i in 0..n {
+            x[i] = std.simd.f64x4.fma(d[i], alpha, x[i])
+            r[i] = std.simd.f64x4.fma(q[i], neg, r[i])
+            let a = std.simd.f64x4.to_array(r[i])
+            worst = std.f64.max(worst, std.f64.max(std.f64.abs(a[0]), std.f64.max(std.f64.abs(a[1]), std.f64.abs(a[2]))))
+        }
+        if worst <= tol * r0 { break }
+        let next = 0.0
+        for i in 0..n {
+            z[i] = blk_mad(zero, inv[i], r[i])
+            next += fdot(r[i], z[i])
+        }
+        let beta = std.simd.f64x4.splat(next / rz)
+        rz = next
+        for i in 0..n { d[i] = std.simd.f64x4.fma(d[i], beta, z[i]) }
+    }
+    dx.clear()
+    for i in 0..n { dx.push(unpack(x[i])) }
+    it
+}

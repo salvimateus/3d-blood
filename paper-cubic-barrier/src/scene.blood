@@ -1,0 +1,54 @@
+namespace cloth
+
+pub const RIBBONS: u64 = 8
+pub const LENGTH: f64 = 3.0
+pub const WIDTH: f64 = 0.212
+pub const RADIUS: f64 = 0.29
+pub const DURATION: f64 = 10.0
+pub const FPS: f64 = 30.0
+pub const TWIST: f64 = 4.8
+
+/// Silk ribbons around a tube, each clamped at both short ends.
+pub fn ribbons(nx: u64, nw: u64, mat: Material) -> Mesh {
+    let m = Mesh.empty()
+    for r in 0..RIBBONS {
+        let base = m.x.len()
+        let (s, c) = std.f64.sin_cos(2.0 * std.f64.PI * (r.to_f64() + 0.5) / RIBBONS.to_f64())
+        let across = v3(0.0, 0.0 - s, c)
+        let corner = v3(-0.5 * LENGTH, RADIUS * c, RADIUS * s).mad(across, -0.5 * WIDTH)
+        m.add_sheet(corner, v3(LENGTH, 0.0, 0.0), across.scale(WIDTH), nx, nw, mat)
+        for j in 0..=nw {
+            let row = base + j * (nx + 1)
+            m.add_pin(row, -1.0, v3(-0.5 * LENGTH, 0.0, 0.0))
+            m.add_pin(row + 1, -1.0, v3(-0.5 * LENGTH, 0.0, 0.0))
+            m.add_pin(row + nx - 1, 1.0, v3(0.5 * LENGTH, 0.0, 0.0))
+            m.add_pin(row + nx, 1.0, v3(0.5 * LENGTH, 0.0, 0.0))
+        }
+    }
+    m
+}
+
+@inline fn ease(a: f64, b: f64, t: f64) -> f64 {
+    let s = std.f64.clamp((t - a) / (b - a), 0.0, 1.0)
+    s * s * (3.0 - 2.0 * s)
+}
+
+/// Total twist in radians and half of the distance between the clamps at time t.
+pub fn motion(t: f64) -> (f64, f64) {
+    let turn = ease(0.5, 5.4, t) - ease(5.9, 9.7, t)
+    let pull = ease(0.0, 1.4, t)
+    let angle = TWIST * std.f64.PI * turn
+    let half = 0.5 * LENGTH - 0.05 * pull - 0.27 * turn
+    (angle, half)
+}
+
+pub fn pin_targets(m: Mesh, t: f64) -> Vec<V3> {
+    let (angle, half) = motion(t)
+    let out: Vec<V3> = []
+    for k in 0..m.pins.len() {
+        let p = m.pins[k]
+        let (s, c) = std.f64.sin_cos(0.5 * angle * p.end)
+        out.push(v3(p.end * half + p.local.x, p.local.y * c - p.local.z * s, p.local.y * s + p.local.z * c))
+    }
+    out
+}

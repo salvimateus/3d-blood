@@ -1,0 +1,171 @@
+namespace cloth
+
+priv fn near(a: f64, b: f64, tol: f64) -> bool {
+    std.f64.abs(a - b) <= tol * std.f64.max(1.0, std.f64.max(std.f64.abs(a), std.f64.abs(b)))
+}
+
+priv fn bump(p: [V3; 3], vert: u64, axis: u64, h: f64) -> [V3; 3] {
+    let q: [V3; 3] = [p[0], p[1], p[2]]
+    q[vert] = q[vert].add(v3(if axis == 0 { h } else { 0.0 }, if axis == 1 { h } else { 0.0 }, if axis == 2 { h } else { 0.0 }))
+    q
+}
+
+priv fn one_triangle() -> Tri {
+    let m = Mesh.empty()
+    m.add_sheet(v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), 1, 1, Material {})
+    m.tris[0]
+}
+
+test "barrier force and curvature match finite differences" {
+    let ghat: f64 = 0.01
+    let kappa: f64 = 3.0
+    let h: f64 = 1.0e-7
+    for k in 1..10 {
+        let g = ghat * k.to_f64() / 10.0
+        let b = barrier(g, ghat, kappa)
+        let lo = barrier(g - h, ghat, kappa)
+        let hi = barrier(g + h, ghat, kappa)
+        assert near(b.d1, (hi.e - lo.e) / (2.0 * h), 1.0e-5)
+        assert near(b.d2, (hi.d1 - lo.d1) / (2.0 * h), 1.0e-5)
+    }
+    // Eq. (1): C2 at the activation gap, curvature 4 kappa at zero.
+    assert barrier(ghat, ghat, kappa).d2 == 0.0
+    assert near(barrier(0.0, ghat, kappa).d2, 4.0 * kappa, 1.0e-12)
+}
+
+test "membrane gradient and stretched Hessian match finite differences" {
+    let t = one_triangle()
+    let mat = Material {}
+    let p: [V3; 3] = [v3(0.0, 0.0, 0.0), v3(1.1, 0.05, 0.02), v3(1.07, 1.12, 0.1)]
+    let local = membrane(t, mat, p[0], p[1], p[2])
+    let h: f64 = 1.0e-6
+    for a in 0..3 {
+        for c in 0..3 {
+            let hi = bump(p, a, c, h)
+            let lo = bump(p, a, c, 0.0 - h)
+            let fd = (membrane_energy(t, mat, hi[0], hi[1], hi[2]) - membrane_energy(t, mat, lo[0], lo[1], lo[2])) / (2.0 * h)
+            assert near(local.g[a].get(c), fd, 1.0e-5)
+        }
+    }
+}
+
+test "strain limiting gradient and Hessian match finite differences" {
+    let t = one_triangle()
+    let p: [V3; 3] = [v3(0.0, 0.0, 0.0), v3(1.04, 0.004, 0.002), v3(1.043, 1.034, 0.004)]
+    let eps: f64 = 0.025
+    let kappa: f64 = 2.0
+    let h: f64 = 1.0e-6
+    let gradient: (V3, V3) = def_grad(t, p[0], p[1], p[2])
+    assert singular(gradient.0, gradient.1).s2 > 1.025
+    let out = tri_zero()
+    add_strain(mut out, t, singular(gradient.0, gradient.1), gradient.0, gradient.1, eps, 1.05, kappa)
+    for a in 0..3 {
+        for c in 0..3 {
+            let hi = bump(p, a, c, h)
+            let lo = bump(p, a, c, 0.0 - h)
+            let fd = (strain_energy(t, 0.025, eps, kappa, hi[0], hi[1], hi[2]) - strain_energy(t, 0.025, eps, kappa, lo[0], lo[1], lo[2])) / (2.0 * h)
+            assert near(out.g[a].get(c), fd, 1.0e-4)
+            let gh = tri_zero()
+            let fh: (V3, V3) = def_grad(t, hi[0], hi[1], hi[2])
+            add_strain(mut gh, t, singular(fh.0, fh.1), fh.0, fh.1, eps, 1.05, kappa)
+            let gl = tri_zero()
+            let fl: (V3, V3) = def_grad(t, lo[0], lo[1], lo[2])
+            add_strain(mut gl, t, singular(fl.0, fl.1), fl.0, fl.1, eps, 1.05, kappa)
+            for b in 0..3 {
+                for e in 0..3 {
+                    let column = if c == 0 { out.h[b * 3 + a].a } else if c == 1 { out.h[b * 3 + a].b } else { out.h[b * 3 + a].c }
+                    assert near(column.get(e), (gh.g[b].get(e) - gl.g[b].get(e)) / (2.0 * h), 1.0e-4)
+                }
+            }
+        }
+    }
+}
+
+test "dihedral angle gradient matches finite differences" {
+    let p: [V3; 4] = [v3(0.1, 1.0, 0.3), v3(0.2, -0.9, 0.2), v3(0.0, 0.0, 0.0), v3(1.0, 0.1, -0.1)]
+    let local = hinge_grad(p[0], p[1], p[2], p[3])
+    let h: f64 = 1.0e-6
+    for a in 0..4 {
+        for c in 0..3 {
+            let d = v3(if c == 0 { h } else { 0.0 }, if c == 1 { h } else { 0.0 }, if c == 2 { h } else { 0.0 })
+            let hi: [V3; 4] = [p[0], p[1], p[2], p[3]]
+            let lo: [V3; 4] = [p[0], p[1], p[2], p[3]]
+            hi[a] = hi[a].add(d)
+            lo[a] = lo[a].sub(d)
+            let fd = (dihedral(hi[0], hi[1], hi[2], hi[3]) - dihedral(lo[0], lo[1], lo[2], lo[3])) / (2.0 * h)
+            assert near(local.g[a].get(c), fd, 1.0e-5)
+        }
+    }
+}
+
+priv fn two_sheets() -> Mesh {
+    let m = Mesh.empty()
+    let mat = Material {}
+    m.add_sheet(v3(-0.2, 0.0, -0.2), v3(0.4, 0.0, 0.0), v3(0.0, 0.0, 0.4), 8, 8, mat)
+    m.add_sheet(v3(-0.18, 0.05, -0.17), v3(0.4, 0.0, 0.0), v3(0.0, 0.0, 0.4), 8, 8, mat)
+    m
+}
+
+test "two sheets thrown at each other never cross and stay within the strain limit" {
+    provide { std.tasks.PoolTasks } {
+        let prm = Params { gravity: 0.0, damping: 0.0 }
+        let sim = Sim.new(move two_sheets(), Material {}, prm)
+        let half = sim.x.len() / 2
+        for i in 0..half {
+            sim.v[i] = v3(0.0, 1.5, 0.0)
+            sim.v[i + half] = v3(0.0, -1.5, 0.0)
+        }
+        let touched: u64 = 0
+        let pins: Vec<V3> = []
+        for step in 0..40 {
+            let stats = Stats {}
+            let done = sim.step(0.008, pins, mut stats)
+            assert done > 0.0
+            touched += stats.contacts
+            let r = inspect(sim.mesh, sim.x, 0.02)
+            assert r.crossings == 0
+            assert r.min_distance > prm.xi
+            assert r.max_stretch < 1.0 + prm.tau + prm.eps
+        }
+        assert touched > 0
+        // Momentum is opposite and equal, so no sheet may pass to the other side.
+        // The centres of the layers keep their order; the free corners can fold past each other.
+        assert sim.x[40].y < sim.x[half + 40].y
+    }
+}
+
+test "a flat sheet with no load stays at rest" {
+    provide { std.tasks.PoolTasks } {
+        let prm = Params { gravity: 0.0 }
+        let sim = Sim.new(move two_sheets(), Material {}, prm)
+        let start: Vec<V3> = sim.x.clone()
+        let pins: Vec<V3> = []
+        for step in 0..10 {
+            let stats = Stats {}
+            sim.step(0.01, pins, mut stats)
+        }
+        for i in 0..start.len() { assert sim.x[i].sub(start[i]).len() < 1.0e-9 }
+    }
+}
+
+test "a hanging sheet under gravity respects the strain limit and settles" {
+    provide { std.tasks.PoolTasks } {
+        let m = Mesh.empty()
+        let mat = Material {}
+        m.add_sheet(v3(0.0, 0.0, 0.0), v3(0.4, 0.0, 0.0), v3(0.0, -0.4, 0.0), 8, 8, mat)
+        for i in 0..=8 { m.add_pin(i, 1.0, v3(0.0, 0.0, 0.0)) }
+        let targets: Vec<V3> = []
+        for i in 0..=8 { targets.push(m.x[i]) }
+        let prm = Params { damping: 4.0 }
+        let sim = Sim.new(move m, mat, prm)
+        for step in 0..150 {
+            let stats = Stats {}
+            sim.step(0.01, targets, mut stats)
+        }
+        let r = inspect(sim.mesh, sim.x, 0.02)
+        assert r.max_stretch < 1.05
+        let speed = 0.0
+        for i in 0..sim.v.len() { speed = std.f64.max(speed, sim.v[i].len()) }
+        assert speed < 0.05
+    }
+}

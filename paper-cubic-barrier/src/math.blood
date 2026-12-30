@@ -1,0 +1,72 @@
+namespace cloth
+
+@derive(Copy)
+pub struct V3 {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    z: f64 = 0.0
+}
+
+@inline pub fn v3(x: f64, y: f64, z: f64) -> V3 { V3 { x, y, z } }
+@inline pub fn V3.add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+@inline pub fn V3.sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+@inline pub fn V3.scale(a: V3, s: f64) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+@inline pub fn V3.mad(a: V3, b: V3, s: f64) -> V3 { V3 { x: a.x + b.x * s, y: a.y + b.y * s, z: a.z + b.z * s } }
+@inline pub fn V3.dot(a: V3, b: V3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn V3.len(a: V3) -> f64 { std.f64.sqrt(a.dot(a)) }
+@inline pub fn V3.cross(a: V3, b: V3) -> V3 {
+    V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+@inline pub fn V3.unit(a: V3) -> V3 {
+    let m = a.len()
+    if m < 1.0e-300 { v3(0.0, 1.0, 0.0) } else { a.scale(1.0 / m) }
+}
+@inline pub fn V3.min(a: V3, b: V3) -> V3 { v3(std.f64.min(a.x, b.x), std.f64.min(a.y, b.y), std.f64.min(a.z, b.z)) }
+@inline pub fn V3.max(a: V3, b: V3) -> V3 { v3(std.f64.max(a.x, b.x), std.f64.max(a.y, b.y), std.f64.max(a.z, b.z)) }
+
+/// Column-major 3x3 matrix.
+@derive(Copy)
+pub struct M3 {
+    a: V3 = V3 {}
+    b: V3 = V3 {}
+    c: V3 = V3 {}
+}
+
+@inline pub fn M3.diag(s: f64) -> M3 { M3 { a: v3(s, 0.0, 0.0), b: v3(0.0, s, 0.0), c: v3(0.0, 0.0, s) } }
+@inline pub fn M3.outer(u: V3, v: V3) -> M3 { M3 { a: u.scale(v.x), b: u.scale(v.y), c: u.scale(v.z) } }
+@inline pub fn M3.add(m: M3, n: M3) -> M3 { M3 { a: m.a.add(n.a), b: m.b.add(n.b), c: m.c.add(n.c) } }
+@inline pub fn M3.scale(m: M3, s: f64) -> M3 { M3 { a: m.a.scale(s), b: m.b.scale(s), c: m.c.scale(s) } }
+@inline pub fn M3.mul(m: M3, v: V3) -> V3 { m.a.scale(v.x).mad(m.b, v.y).mad(m.c, v.z) }
+
+/// Adds s * u v^T.
+@inline pub fn M3.rank1(m: M3, u: V3, v: V3, s: f64) -> M3 {
+    M3 { a: m.a.mad(u, s * v.x), b: m.b.mad(u, s * v.y), c: m.c.mad(u, s * v.z) }
+}
+
+pub fn M3.inverse(m: M3) -> M3 {
+    let r0 = m.b.cross(m.c)
+    let r1 = m.c.cross(m.a)
+    let r2 = m.a.cross(m.b)
+    let det = m.a.dot(r0)
+    if std.f64.abs(det) < 1.0e-300 { return M3.diag(0.0) }
+    let k = 1.0 / det
+    M3 { a: v3(r0.x, r1.x, r2.x).scale(k), b: v3(r0.y, r1.y, r2.y).scale(k), c: v3(r0.z, r1.z, r2.z).scale(k) }
+}
+
+/// Cubic barrier of eq. (1): energy, first and second derivative with respect to the gap.
+@derive(Copy)
+pub struct Barrier {
+    e: f64 = 0.0
+    d1: f64 = 0.0
+    d2: f64 = 0.0
+}
+
+pub fn barrier(g: f64, ghat: f64, kappa: f64) -> Barrier {
+    if g > ghat { return Barrier {} }
+    let u = g - ghat
+    Barrier {
+        e: 0.0 - 2.0 * kappa / (3.0 * ghat) * u * u * u,
+        d1: 0.0 - 2.0 * kappa / ghat * u * u,
+        d2: 0.0 - 4.0 * kappa / ghat * u,
+    }
+}
