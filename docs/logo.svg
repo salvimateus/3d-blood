@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="3d-blood logo: a faceted drop">
+  <g stroke-linejoin="round" stroke-width="1.5">
+    <path fill="#ff6b5e" stroke="#ff6b5e" d="M64 6 30 62 64 74Z"/>
+    <path fill="#e3343f" stroke="#e3343f" d="M64 6 98 62 64 74Z"/>
+    <path fill="#e8464a" stroke="#e8464a" d="M30 62 22 86 64 74Z"/>
+    <path fill="#b51f33" stroke="#b51f33" d="M98 62 106 86 64 74Z"/>
+    <path fill="#c92a3c" stroke="#c92a3c" d="M22 86 40 113 64 74Z"/>
+    <path fill="#8f1428" stroke="#8f1428" d="M106 86 88 113 64 74Z"/>
+    <path fill="#a81b30" stroke="#a81b30" d="M40 113 64 122 64 74Z"/>
+    <path fill="#780f22" stroke="#780f22" d="M88 113 64 122 64 74Z"/>
+  </g>
+  <path fill="none" stroke="#fff" stroke-opacity=".85" stroke-width="5" stroke-linecap="round" d="M35 88q2 13 13 19"/>
+</svg>
