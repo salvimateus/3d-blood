@@ -11,6 +11,8 @@ const LEFT: f32 = 0.9
 const RIGHT: f32 = 15.1
 const FLOOR: f32 = 1.0
 const HOLE: f32 = 8.0
+/// Where the wave piston rests.
+const PADDLE: f32 = 0.7
 /// Half the width of the drain.
 const MOUTH: f32 = 0.46
 
@@ -52,8 +54,8 @@ fn World.barrel(mut w: World, x: f32, y: f32) {
 
 pub fn game_new(level: u32) -> World {
     let w = World.new(16.0, 9.0, 0.043, 150000, 0, 0)
-    w.block(LEFT - 0.16, FLOOR - 0.16, LEFT, 6.9, GLASS)
-    w.block(RIGHT, FLOOR - 0.16, RIGHT + 0.16, 6.9, GLASS)
+    w.block(LEFT - 0.16, FLOOR - 0.16, LEFT, 7.8, GLASS)
+    w.block(RIGHT, FLOOR - 0.16, RIGHT + 0.16, 7.8, GLASS)
     w.block(LEFT - 0.16, FLOOR - 0.16, HOLE - MOUTH, FLOOR, METAL)
     w.block(HOLE + MOUTH, FLOOR - 0.16, RIGHT + 0.16, FLOOR, METAL)
     // A funnel under the hole leads the drained water away.
@@ -64,11 +66,13 @@ pub fn game_new(level: u32) -> World {
     w.add_body(8, KINEMATIC, HOLE, FLOOR - 0.06, 1.0)
     w.capsule(-0.5, 0.0, 0.5, 0.0, 0.09, METAL)
     w.finish()
-    w.add_body(7, KINEMATIC, 1.35, 3.4, 1.0)
-    w.capsule(0.0, -1.7, 0.0, 1.9, 0.09, METAL)
+    // A thick piston that always reaches into the wall, so that no water gets behind it.
+    w.add_body(7, KINEMATIC, PADDLE, 3.4, 1.0)
+    w.capsule(0.0, -2.6, 0.0, 1.9, 0.3, HIDDEN)
+    w.capsule(-0.45, -2.6, -0.45, 1.9, 0.3, HIDDEN)
     w.finish()
 
-    w.fill(LEFT, FLOOR, RIGHT, 4.55)
+    w.fill(PADDLE + 0.33, FLOOR, RIGHT, 4.55)
     w.duck(7.0, 5.0)
     w.duck(9.6, 5.0)
     w.duck(12.4, 5.0)
@@ -125,8 +129,9 @@ fn World.cannon(mut w: World, b: u64) {
         w.water.foam[p] = 0.5
         moved += 1
     }
-    let recoil = moved.to_f32() * 1000.0 * w.grid.h * w.grid.h / PPC * 8.0
-    w.push_body(b, mx, my, 0.0 - dx * recoil * 0.5, 0.0 - dy * recoil * 0.2)
+    // A gentle kick at the centre of the boat: it drifts back and does not capsize.
+    let recoil = moved.to_f32() * 1000.0 * w.grid.h * w.grid.h / PPC * 0.35
+    w.push_body(b, boat.x, boat.y, 0.0 - dx * recoil, 0.0 - dy * recoil * 0.3)
 }
 
 /// Input: 1 and 2 pointer, 3 use, 5 tool (0 cannon, 1 hand, 2 toy), 6 drive, 8 and 9 aim stick,
@@ -159,13 +164,12 @@ pub fn game_step(mut w: World, input: [f32]) {
 
     // The wave paddle.
     w.vars[13] = clampf(w.vars[13] + (if w.vars[0] > 0.5 { 0.8 } else { -0.8 }) * w.dt, 0.0, 1.0)
-    w.vars[1] += w.dt * 3.1
+    if w.vars[13] > 0.0 { w.vars[1] += w.dt * 2.7 } else { w.vars[1] = 0.0 }
     for b in 0..w.bodies.len() {
         let body = w.bodies[b]
         if body.kind == 7 {
-            let goal = 1.32 + std.f32.sin(w.vars[1]) * 0.27 * w.vars[13]
-            // The paddle rests out of the way against the wall.
-            let rest = 1.0 + (goal - 1.0) * clampf(w.vars[13] * 4.0, 0.0, 1.0)
+            // It moves only forward of its rest, so it stays in the wall.
+            let rest = PADDLE + (1.0 - std.f32.cos(w.vars[1])) * 0.13 * w.vars[13]
             w.bodies[b].vx = clampf((rest - body.x) * 30.0, -2.5, 2.5)
         }
         if body.kind == 8 {

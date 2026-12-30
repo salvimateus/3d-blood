@@ -11,8 +11,12 @@ pub fn World.step(mut w: World, input: [f32]) {
     w.events.clear()
     w.body_gravity(w.dt)
     game_step(mut w, input)
-    w.step_water(w.dt)
-    w.step_grains(w.dt, 4)
+    if w.sand.on {
+        w.step_sand(w.dt)
+    } else {
+        w.step_water(w.dt)
+        w.step_grains(w.dt, 8)
+    }
     w.step_goo(w.dt, 3)
     w.time += w.dt
     w.steps += 1
@@ -37,7 +41,7 @@ pub fn fx_sizes(handle: u64, mut out: [u32]) {
     out[0] = w.grid.w.to_u32()
     out[1] = (w.grid.ny + 3).to_u32()
     out[2] = w.water.capacity.to_u32()
-    out[3] = w.grains.capacity.to_u32()
+    out[3] = (if w.sand.on { w.water.capacity } else { w.grains.capacity }).to_u32()
     out[4] = w.goo.capacity.to_u32()
     out[5] = (w.grid.width * 1000.0).to_u32()
     out[6] = (w.grid.height * 1000.0).to_u32()
@@ -51,8 +55,8 @@ pub fn fx_step(handle: u64, input: [f32], run: u32, mut hud: [f32], mut events: 
     if input.len() < INPUTS || hud.len() < HUD || counts.len() < 8 || events.len() < 72 { return }
     let w = std.hot.box_take<World>(handle)
     if run != 0 { w.step(input) }
-    counts[0] = w.water.n.to_u32()
-    counts[1] = w.grains.n.to_u32()
+    counts[0] = (if w.sand.on { 0 } else { w.water.n }).to_u32()
+    counts[1] = (if w.sand.on { w.water.n } else { w.grains.n }).to_u32()
     counts[2] = w.goo.n.to_u32()
     counts[3] = w.bodies.len().to_u32()
     counts[4] = w.parts.len().to_u32()
@@ -64,7 +68,7 @@ pub fn fx_step(handle: u64, input: [f32], run: u32, mut hud: [f32], mut events: 
         events[i * 3 + 2] = w.events[i].x
     }
     hud[0] = w.water.n.to_f32()
-    hud[1] = w.grains.n.to_f32()
+    hud[1] = (if w.sand.on { w.water.n } else { w.grains.n }).to_f32()
     hud[2] = w.goo.n.to_f32()
     hud[3] = w.water.kinetic
     hud[4] = w.water.splash
@@ -99,7 +103,16 @@ fn pack_water(w: World, mut out: [u32]) {
 @export("fx_read")
 pub fn fx_read(handle: u64, mut water: [u32], mut grains: [f32], mut goo: [f32], mut bodies: [f32], mut parts: [f32]) {
     let w = std.hot.box_take<World>(handle)
-    pack_water(w, mut water)
+    if !w.sand.on { pack_water(w, mut water) }
+    // Sand is drawn as grains; a kind of ten or more carries the shade and is not interpolated.
+    if w.sand.on {
+        for p in 0..std.num.min(w.water.n, grains.len() / 4) {
+            grains[p * 4] = w.water.px[p]
+            grains[p * 4 + 1] = w.water.py[p]
+            grains[p * 4 + 2] = w.grid.h * (0.36 + 0.3 * w.water.foam[p])
+            grains[p * 4 + 3] = 10.0 + w.water.foam[p]
+        }
+    }
     for i in 0..std.num.min(w.grains.n, grains.len() / 4) {
         grains[i * 4] = w.grains.x[i]
         grains[i * 4 + 1] = w.grains.y[i]

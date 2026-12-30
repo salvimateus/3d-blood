@@ -37,20 +37,30 @@ const GAME = {
     }
   },
   decorate(g, state, time, game, pointer) {
-    // The tank turns as a whole with the gravity.
-    const tilt = state.hud[16];
-    game.memory.tilt = (game.memory.tilt ?? 0) * 0.8 + tilt * 0.2;
-    const stage = document.getElementById('scene');
-    const over = document.getElementById('over');
-    const turn = `rotate(${game.memory.tilt.toFixed(4)}rad) scale(${(1 - Math.abs(game.memory.tilt) * 0.55).toFixed(3)})`;
-    stage.style.transform = over.style.transform = turn;
+    // The tank turns with the gravity, smoothly.
+    game.tilt = (game.tilt ?? 0) * 0.8 + state.hud[16] * 0.2;
 
+    // The wave piston: a plate that slides out of the left wall on two rods.
+    for (let i = 0; i < state.bodyCount; i++) {
+      if (state.bodies[i * 8] !== 7) continue;
+      const face = state.bodies[i * 8 + 1] + 0.3;
+      g.fillStyle = '#56616e';
+      for (const y of [1.7, 3.6]) g.fillRect(0.9, y, Math.max(0, face - 0.9), 0.14);
+      const steel = g.createLinearGradient(face - 0.16, 0, face, 0);
+      steel.addColorStop(0, '#39434f');
+      steel.addColorStop(0.7, '#aab6c4');
+      steel.addColorStop(1, '#5a6572');
+      g.fillStyle = steel;
+      g.beginPath();
+      g.roundRect(face - 0.16, 1.02, 0.16, 4.4, 0.06);
+      g.fill();
+    }
     // Glass shine and the rim of the tank.
     for (const x of [0.74, 15.14]) {
       g.fillStyle = 'rgb(255 255 255 / 0.16)';
-      g.fillRect(x + 0.02, 1, 0.03, 5.8);
+      g.fillRect(x + 0.02, 1, 0.03, 6.7);
       g.fillStyle = '#b08a4a';
-      g.fillRect(x - 0.03, 6.86, 0.22, 0.12);
+      g.fillRect(x - 0.03, 7.76, 0.22, 0.12);
     }
     // Pump pipe.
     const steel = g.createLinearGradient(13.82, 0, 14.24, 0);

@@ -5,13 +5,14 @@ const CANDY_NAMES = ['vermelho', 'amarelo', 'azul'];
 const GAME = {
   title: 'Areia',
   theme: 2,
-  tools: [{ name: '1 Escavadeira' }, { name: '2 Areia' }, { name: '3 Doces' }, { name: 'Calha (F)', action: 1 }],
-  keys: { KeyF: 1, Space: 1, KeyQ: 16, KeyE: 32 },
+  tools: [{ name: '1 Escavadeira' }, { name: '2 Areia' }, { name: '3 Doces' }, { name: 'Garra (espaço)', action: 1 }, { name: 'Calha (F)', action: 4 }],
+  keys: { Space: 1, KeyF: 4 },
+  // No bumper use here.
   bumpers: false,
   hints: {
-    mouse: 'O mouse leva a caçamba · botões esquerdo e direito giram · A/D anda · F muda a calha · R recomeça',
-    pad: 'Dir.: caçamba · RT/LT giram · Esq.: anda · A calha · LB/RB giram · Y recomeça',
-    touch: 'Arraste para levar a caçamba · segure para girar · Calha muda o pote',
+    mouse: 'O mouse leva a garra · clique abre e fecha · A/D anda · F muda a calha · R recomeça',
+    pad: 'Dir.: garra · RT ou A abre e fecha · Esq.: anda · X calha · Y recomeça',
+    touch: 'Arraste a garra · toque abre e fecha · Calha muda o pote',
   },
   pad(pad, fresh, pointer, dt, game) {
     pointer.x = Math.min(15.9, Math.max(0.1, pointer.x + pad.rx * dt * 5));
@@ -56,7 +57,7 @@ const GAME = {
     // Excavator paint over its capsules.
     const [cx, cy] = [bodies[1], bodies[2]];
     drawCab(g, cx, cy, time, game);
-    for (const [index, length, width] of [[1, 2.7, 0.2], [2, 2.3, 0.15]]) {
+    for (const [index, length, width] of [[1, 2.75, 0.2], [2, 2.35, 0.15]]) {
       const [, x, y, a] = bodies.subarray(index * 8, index * 8 + 4);
       g.save();
       g.translate(x, y);
@@ -82,9 +83,41 @@ const GAME = {
       }
       g.restore();
     }
+    // Hinge of the grab, and the candy.
+    const [, hx, hy] = bodies.subarray(24, 27);
+    g.fillStyle = '#2d3038';
+    g.beginPath();
+    g.arc(hx, hy, 0.1, 0, 7);
+    g.fill();
+    for (let i = 8; i < state.bodyCount; i++) {
+      const [kind, x, y, a] = bodies.subarray(i * 8, i * 8 + 4);
+      drawCandy(g, x, y, a, CANDY_COLORS[kind - 11]);
+    }
     drawCursor(g, pointer, game, 0.09);
   },
 };
+
+// A glossy wrapped candy; the stripe shows that it rolls.
+function drawCandy(g, x, y, angle, color) {
+  g.save();
+  g.translate(x, y);
+  g.fillStyle = color;
+  g.beginPath();
+  g.arc(0, 0, 0.09, 0, 7);
+  g.fill();
+  g.rotate(angle);
+  g.strokeStyle = 'rgb(255 255 255 / 0.55)';
+  g.lineWidth = 0.022;
+  g.beginPath();
+  g.arc(-0.09, 0, 0.1, -0.7, 0.7);
+  g.stroke();
+  g.rotate(-angle);
+  g.fillStyle = 'rgb(255 255 255 / 0.85)';
+  g.beginPath();
+  g.arc(-0.03, 0.035, 0.022, 0, 7);
+  g.fill();
+  g.restore();
+}
 
 function drawCab(g, x, y, time, game) {
   const moved = x - (game.memory.cab ?? x);

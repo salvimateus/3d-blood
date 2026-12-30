@@ -30,6 +30,7 @@ function start() {
     if (data.type === 'meta') {
       game.meta = data;
       data.gooSize = GAME.gooSize ?? 0.2;
+      data.gooLevel = GAME.gooLevel ?? 0.75;
       renderer.setup(data, GAME.theme);
       return;
     }
@@ -93,10 +94,18 @@ $('mute').addEventListener('click', () => { sound.start(); $('mute').setAttribut
 $('pause').addEventListener('click', () => setPaused(!game.paused));
 $('restart').addEventListener('click', () => start());
 
+// The pointer is kept in the frame of the picture, which a game may tilt.
 function locate(event) {
   const box = overlay.getBoundingClientRect();
   pointer.x = ((event.clientX - box.left) / box.width) * (game.meta?.width ?? 16);
   pointer.y = (1 - (event.clientY - box.top) / box.height) * (game.meta?.height ?? 9);
+  const tilt = game.tilt ?? 0;
+  if (tilt) {
+    const dx = pointer.x - 8;
+    const dy = pointer.y - 4.5;
+    pointer.x = 8 + Math.cos(tilt) * dx - Math.sin(tilt) * dy;
+    pointer.y = 4.5 + Math.sin(tilt) * dx + Math.cos(tilt) * dy;
+  }
 }
 overlay.addEventListener('pointerdown', (event) => {
   sound.start();
@@ -136,6 +145,8 @@ addEventListener('keydown', (event) => {
   else pressed |= GAME.keys[event.code] ?? 0;
 });
 addEventListener('keyup', (event) => keys.delete(event.code));
+// A game may turn a controller button into a press of its own.
+addEventListener('lunge', () => { pressed |= 2; });
 addEventListener('blur', () => { keys.clear(); pointer.down = pointer.erase = false; });
 
 // Controller: the one with activity, never only the first index.
@@ -238,7 +249,7 @@ function frame(at) {
       dirty = false;
     }
     const alpha = game.paused ? 1 : Math.min(1, (performance.now() - game.arrived) / game.interval);
-    renderer.draw(now, before, alpha, at / 1000, (g, state, time) => GAME.decorate(g, state, time, game, pointer));
+    renderer.draw(now, before, alpha, at / 1000, (g, state, time) => GAME.decorate(g, state, time, game, pointer), game.tilt ?? 0);
     if (at - hudAt > 160) {
       hudAt = at;
       $('hud').innerHTML = `<h1>${GAME.title}</h1>${GAME.hud(now, game)}<small>física ${now.stepTime.toFixed(1)} ms · ${Math.round(game.fps)} fps</small>`;

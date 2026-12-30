@@ -25,8 +25,8 @@ pub struct Grains {
     order: Vec<u32>
     key: Vec<u32>
     /// Static and kinetic friction.
-    mus: f32 = 0.75
-    muk: f32 = 0.6
+    mus: f32 = 0.95
+    muk: f32 = 0.85
 }
 
 pub fn Grains.new(capacity: u64) -> Grains {
@@ -322,12 +322,14 @@ fn predict(mut g: Grains, step: f32) {
     let fall = GRAVITY * step * step
     let cap = g.small * 0.9
     for i in 0..g.n {
+        // Grains that touch and creep lose speed fast, so that a pile stops instead of flowing.
+        let keep = if g.touch[i] != 0 && std.f32.abs(g.x[i] - g.ox[i]) + std.f32.abs(g.y[i] - g.oy[i]) < g.small * 0.035 { 0.86 } else { 0.999 }
         let dx = clampf(g.x[i] - g.ox[i], 0.0 - cap, cap)
         let dy = clampf(g.y[i] - g.oy[i], 0.0 - cap, cap)
         g.ox[i] = g.x[i]
         g.oy[i] = g.y[i]
-        g.x[i] += dx * 0.999
-        g.y[i] += dy * 0.999 - fall
+        g.x[i] += dx * keep
+        g.y[i] += dy * keep - fall
         g.touch[i] = 0
     }
 }
@@ -355,11 +357,13 @@ pub fn World.step_grains(mut w: World, dt: f32, substeps: u32) {
         if w.grains.n == 0 { continue }
         predict(mut w.grains, h)
         index_grains(mut w.grains)
-        for k in 0..2 {
+        for k in 0..1 {
             contacts(mut w.grains)
             w.grain_bodies(h)
             w.grain_terrain()
         }
+        // Metal has the last word, over the push of other grains and of the ground.
+        w.grain_bodies(h)
         rest(mut w.grains)
     }
 }

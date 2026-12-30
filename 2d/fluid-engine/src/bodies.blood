@@ -23,6 +23,10 @@ pub struct Body {
     px: f32 = 0.0
     py: f32 = 0.0
     pa: f32 = 0.0
+    /// Pose at the start of the step.
+    fx: f32 = 0.0
+    fy: f32 = 0.0
+    fa: f32 = 0.0
     cos: f32 = 1.0
     sin: f32 = 0.0
     mass: f32 = 1.0

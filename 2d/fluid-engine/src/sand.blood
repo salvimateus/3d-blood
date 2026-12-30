@@ -1,0 +1,421 @@
+/// Dry sand as a granular FLIP (after Narain et al. 2010): the grid of the water solver, with a
+/// pressure that only pushes and a friction that never exceeds what the pressure allows. So there
+/// is no cohesion, unsupported sand falls, and a pile rests at its friction angle.
+///
+/// The particles are those of the water; `foam` holds the shade of each grain.
+namespace fx
+
+/// Tangent of the friction angle.
+pub const FRICTION: f32 = 0.7
+const SWEEPS: u32 = 26
+const NIL: u32 = 4294967295
+
+pub struct Sand {
+    on: bool = false
+    /// Friction impulses: normal difference at cells, shear at nodes.
+    normal: Vec<f32>
+    shear: Vec<f32>
+    /// Couplings of each cell to bodies, as linked lists.
+    head: Vec<u32>
+    next: Vec<u32>
+    ox: Vec<f32>
+    oy: Vec<f32>
+    moving: f32 = 0.0
+}
+
+pub fn Sand.new() -> Sand {
+    Sand { normal: [], shear: [], head: [], next: [], ox: [], oy: [] }
+}
+
+/// Makes the particles of this world sand.
+pub fn World.granular(mut w: World) {
+    w.sand.on = true
+    w.sand.normal = zeros(w.grid.cells)
+    w.sand.shear = zeros(w.grid.cells)
+    w.sand.head = Vec.filled(w.grid.cells, NIL)
+    w.sand.ox = zeros(w.water.capacity)
+    w.sand.oy = zeros(w.water.capacity)
+}
+
+pub fn World.add_sand(mut w: World, x: f32, y: f32) {
+    if w.water.n >= w.water.capacity { return }
+    let shade = w.rand()
+    w.add_water(x, y, 0.0, 0.0)
+    w.water.foam[w.water.n - 1] = shade
+}
+
+/// Fills a mound of random grains: its top falls by `slope` from `peak` and is cut at `cap`.
+pub fn World.pile(mut w: World, x0: f32, x1: f32, floor: f32, peak: f32, height: f32, slope: f32, cap: f32) {
+    let step = w.grid.h * 0.5
+    let y = floor + step * 0.5
+    while y < 6.0 {
+        let x = x0 + step * 0.5
+        while x < x1 {
+            if y < floor + std.f32.min(height - std.f32.abs(x - peak) * slope, cap) {
+                let px = x + (w.rand() - 0.5) * step * 0.9
+                let py = y + (w.rand() - 0.5) * step * 0.9
+                if w.distance(px, py) > step * 0.5 && !w.inside_body(px, py, step) { w.add_sand(px, py) }
+            }
+            x += step
+        }
+        y += step
+    }
+}
+
+fn World.sand_cells(mut w: World) {
+    let g = w.grid
+    for c in 0..g.cells {
+        w.water.liquid[c] = 0
+        w.sand.head[c] = NIL
+    }
+    w.water.solver.cells.clear()
+    for j in 1..g.ny + 1 {
+        for i in 1..g.nx + 1 {
+            let c = i + g.w * j
+            let open = w.water.au[c] + w.water.au[c + 1] + w.water.av[c] + w.water.av[c + g.w]
+            if w.water.mc[c] < 0.7 || open <= 0.0 {
+                w.water.q[c] = 0.0
+                w.sand.normal[c] = 0.0
+                continue
+            }
+            w.water.liquid[c] = 1
+            w.water.solver.cells.push(c.to_u32())
+        }
+    }
+}
+
+/// Closed faces take the velocity of what closes them, before the solve reads them.
+fn World.wall_velocities(mut w: World) {
+    let g = w.grid
+    for j in 1..g.ny + 2 {
+        for i in 1..g.nx + 2 {
+            let c = i + g.w * j
+            if w.water.au[c] <= 0.0 {
+                let owner = w.water.owner_u[c]
+                let value = 0.0f32
+                if owner > 0 {
+                    let body = w.bodies[owner.to_u64() - 1]
+                    value = body.vx - body.w * ((j.to_f32() - 0.5) * g.h - body.y)
+                }
+                w.water.u[c] = value
+            }
+            if w.water.av[c] <= 0.0 {
+                let owner = w.water.owner_v[c]
+                let value = 0.0f32
+                if owner > 0 {
+                    let body = w.bodies[owner.to_u64() - 1]
+                    value = body.vy + body.w * ((i.to_f32() - 0.5) * g.h - body.x)
+                }
+                w.water.v[c] = value
+            }
+        }
+    }
+}
+
+/// Changes the pressure of one cell by `d`: faces and coupled bodies move with it.
+fn World.push_cell(mut w: World, c: u64, d: f32) {
+    let row = w.grid.w
+    if w.water.au[c] > 0.0 { w.water.u[c] -= d }
+    if w.water.au[c + 1] > 0.0 { w.water.u[c + 1] += d }
+    if w.water.av[c] > 0.0 { w.water.v[c] -= d }
+    if w.water.av[c + row] > 0.0 { w.water.v[c + row] += d }
+    let e = w.sand.head[c]
+    while e != NIL {
+        let k = w.water.solver.couples[e.to_u64()]
+        let b = k.body.to_u64()
+        let body = w.bodies[b]
+        let scale = w.water.solver.scale * d
+        w.bodies[b].vx += k.jx * scale * body.im
+        w.bodies[b].vy += k.jy * scale * body.im
+        w.bodies[b].w += k.jw * scale * body.ii
+        e = w.sand.next[e.to_u64()]
+    }
+}
+
+fn World.shear_node(mut w: World, n: u64, d: f32) {
+    let row = w.grid.w
+    if w.water.au[n] > 0.0 { w.water.u[n] -= d }
+    if w.water.au[n - row] > 0.0 { w.water.u[n - row] += d }
+    if w.water.av[n] > 0.0 { w.water.v[n] -= d }
+    if w.water.av[n - 1] > 0.0 { w.water.v[n - 1] += d }
+}
+
+fn World.normal_cell(mut w: World, c: u64, d: f32) {
+    let row = w.grid.w
+    if w.water.au[c] > 0.0 { w.water.u[c] += d }
+    if w.water.au[c + 1] > 0.0 { w.water.u[c + 1] -= d }
+    if w.water.av[c] > 0.0 { w.water.v[c] -= d }
+    if w.water.av[c + row] > 0.0 { w.water.v[c + row] += d }
+}
+
+fn World.couple_cells(mut w: World) {
+    w.sand.next.clear()
+    for e in 0..w.water.solver.couples.len() {
+        let c = w.water.solver.couples[e].cell.to_u64()
+        w.sand.next.push(w.sand.head[c])
+        w.sand.head[c] = e.to_u32()
+    }
+}
+
+/// Projected Gauss-Seidel: pressure q >= 0 and friction |s| <= mu q, warm started.
+fn World.friction_solve(mut w: World) {
+    let g = w.grid
+    let row = g.w
+    let count = w.water.solver.cells.len()
+    for n in 0..count {
+        let c = w.water.solver.cells[n].to_u64()
+        w.push_cell(c, w.water.q[c])
+        w.normal_cell(c, w.sand.normal[c])
+    }
+    for j in 2..g.ny + 1 {
+        for i in 2..g.nx + 1 {
+            let n = i + row * j
+            let q = (w.water.q[n] + w.water.q[n - 1] + w.water.q[n - row] + w.water.q[n - row - 1]) * 0.25
+            if q <= 0.0 { w.sand.shear[n] = 0.0 }
+            else { w.shear_node(n, w.sand.shear[n]) }
+        }
+    }
+    for sweep in 0..SWEEPS {
+        for m in 0..count {
+            // Upward and downward in turn, so that support and weight both travel fast.
+            let n = if sweep % 2 == 0 { m } else { count - 1 - m }
+            let c = w.water.solver.cells[n].to_u64()
+            let flux = w.water.au[c + 1] * w.water.u[c + 1] - w.water.au[c] * w.water.u[c]
+                + w.water.av[c + row] * w.water.v[c + row] - w.water.av[c] * w.water.v[c]
+            let diag = w.water.au[c] + w.water.au[c + 1] + w.water.av[c] + w.water.av[c + row]
+            let e = w.sand.head[c]
+            while e != NIL {
+                let k = w.water.solver.couples[e.to_u64()]
+                let body = w.bodies[k.body.to_u64()]
+                flux += k.jx * body.vx + k.jy * body.vy + k.jw * body.w
+                diag += w.water.solver.scale * ((k.jx * k.jx + k.jy * k.jy) * body.im + k.jw * k.jw * body.ii)
+                e = w.sand.next[e.to_u64()]
+            }
+            if diag <= 0.0001 { continue }
+            let before = w.water.q[c]
+            let after = std.f32.max(before - flux / diag, 0.0)
+            if after != before {
+                w.water.q[c] = after
+                w.push_cell(c, after - before)
+            }
+            // Normal friction of this cell.
+            let open: f32 = (if w.water.au[c] > 0.0 { 1.0 } else { 0.0 }) + (if w.water.au[c + 1] > 0.0 { 1.0 } else { 0.0 })
+                + (if w.water.av[c] > 0.0 { 1.0 } else { 0.0 }) + (if w.water.av[c + row] > 0.0 { 1.0 } else { 0.0 })
+            if open > 0.0 {
+                let strain = (w.water.u[c + 1] - w.water.u[c]) - (w.water.v[c + row] - w.water.v[c])
+                let limit = FRICTION * after
+                let old = w.sand.normal[c]
+                let new = clampf(old + strain / open, 0.0 - limit, limit)
+                if new != old {
+                    w.sand.normal[c] = new
+                    w.normal_cell(c, new - old)
+                }
+            }
+            // Shear friction at the lower left node of this cell.
+            let q = (after + w.water.q[c - 1] + w.water.q[c - row] + w.water.q[c - row - 1]) * 0.25
+            let sides: f32 = (if w.water.au[c] > 0.0 { 1.0 } else { 0.0 }) + (if w.water.au[c - row] > 0.0 { 1.0 } else { 0.0 })
+                + (if w.water.av[c] > 0.0 { 1.0 } else { 0.0 }) + (if w.water.av[c - 1] > 0.0 { 1.0 } else { 0.0 })
+            if sides > 0.0 {
+                let strain = (w.water.u[c] - w.water.u[c - row]) + (w.water.v[c] - w.water.v[c - 1])
+                let limit = FRICTION * q
+                let old = w.sand.shear[c]
+                let new = clampf(old + strain / sides, 0.0 - limit, limit)
+                if new != old {
+                    w.sand.shear[c] = new
+                    w.shear_node(c, new - old)
+                }
+            }
+        }
+    }
+}
+
+fn World.valid_faces(mut w: World) {
+    let g = w.grid
+    for j in 1..g.ny + 2 {
+        for i in 1..g.nx + 2 {
+            let c = i + g.w * j
+            let across = w.water.liquid[c - 1] == 1 || w.water.liquid[c] == 1
+            let up = w.water.liquid[c - g.w] == 1 || w.water.liquid[c] == 1
+            w.water.valid_u[c] = if across || w.water.mu[c] > 0.05 { 1 } else { 0 }
+            w.water.valid_v[c] = if up || w.water.mv[c] > 0.05 { 1 } else { 0 }
+            // Resting sand rests: what friction holds does not creep.
+            if across && std.f32.abs(w.water.u[c]) < 0.012 { w.water.u[c] = 0.0 }
+            if up && std.f32.abs(w.water.v[c]) < 0.012 { w.water.v[c] = 0.0 }
+        }
+    }
+}
+
+/// Keeps the grains on their side of every capsule, also of one that moved over them.
+fn World.sand_bodies(mut w: World) {
+    let g = w.grid
+    let margin = g.h * 0.3
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.mode == GONE { continue }
+        let pc = std.f32.cos(body.fa)
+        let ps = std.f32.sin(body.fa)
+        for n in body.first..body.first + body.count {
+            let part = w.parts[n]
+            let reach = part.r + margin
+            let pad = reach + g.h * 3.0
+            let i0 = clampf((std.f32.min(part.ax, part.bx) - pad) * g.inv + 1.0, 1.0, g.nx.to_f32()).to_u64()
+            let i1 = clampf((std.f32.max(part.ax, part.bx) + pad) * g.inv + 1.0, 1.0, g.nx.to_f32()).to_u64()
+            let j0 = clampf((std.f32.min(part.ay, part.by) - pad) * g.inv + 1.0, 1.0, g.ny.to_f32()).to_u64()
+            let j1 = clampf((std.f32.max(part.ay, part.by) + pad) * g.inv + 1.0, 1.0, g.ny.to_f32()).to_u64()
+            let ex = part.lbx - part.lax
+            let ey = part.lby - part.lay
+            let ll = ex * ex + ey * ey
+            for j in j0..j1 + 1 {
+                let from = w.water.count[i0 + g.w * j - 1].to_u64()
+                let to = std.num.min(w.water.count[i1 + g.w * j].to_u64(), w.water.n)
+                for p in from..to {
+                    let dx = w.water.px[p] - body.x
+                    let dy = w.water.py[p] - body.y
+                    let cx = body.cos * dx + body.sin * dy
+                    let cy = body.cos * dy - body.sin * dx
+                    let t = if ll > 0.0 { ((cx - part.lax) * ex + (cy - part.lay) * ey) / ll } else { 0.0 }
+                    let u = clampf(t, 0.0, 1.0)
+                    let nx = cx - part.lax - ex * u
+                    let ny = cy - part.lay - ey * u
+                    let d2 = nx * nx + ny * ny
+                    let crossed = false
+                    let before = 0.0f32
+                    if t > 0.0 && t < 1.0 && d2 < 0.09 {
+                        let odx = w.sand.ox[p] - body.fx
+                        let ody = w.sand.oy[p] - body.fy
+                        before = ex * (pc * ody - ps * odx - part.lay) - ey * (pc * odx + ps * ody - part.lax)
+                        crossed = before * (ex * (cy - part.lay) - ey * (cx - part.lax)) < 0.0 && std.f32.abs(before) > 0.0000001
+                    }
+                    if d2 >= reach * reach && !crossed { continue }
+                    let d = std.f32.sqrt(d2)
+                    if crossed {
+                        let l = std.f32.sqrt(ll)
+                        let side = if before > 0.0 { 1.0 } else { -1.0 }
+                        nx = 0.0 - ey / l * side
+                        ny = ex / l * side
+                    } else if d > 0.000001 {
+                        nx /= d
+                        ny /= d
+                    } else {
+                        continue
+                    }
+                    let lx = part.lax + ex * u + nx * reach
+                    let ly = part.lay + ey * u + ny * reach
+                    let tx = body.x + body.cos * lx - body.sin * ly
+                    let ty = body.y + body.sin * lx + body.cos * ly
+                    let wx = body.cos * nx - body.sin * ny
+                    let wy = body.sin * nx + body.cos * ny
+                    w.water.px[p] = clampf(tx, g.h * 0.05, g.width - g.h * 0.05)
+                    w.water.py[p] = clampf(ty, g.h * 0.05, g.height - g.h * 0.05)
+                    let bvx = body.vx - body.w * (ty - body.y)
+                    let bvy = body.vy + body.w * (tx - body.x)
+                    let vn = (w.water.vx[p] - bvx) * wx + (w.water.vy[p] - bvy) * wy
+                    if vn < 0.0 {
+                        w.water.vx[p] -= vn * wx
+                        w.water.vy[p] -= vn * wy
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Grid to particles, mostly the grid velocity: sand loses its energy fast.
+@overflow(wrap)
+fn World.sand_particles(mut w: World) {
+    let row = w.grid.w
+    for p in 0..w.water.n {
+        let gx = w.water.px[p] * w.grid.inv + 1.0
+        let gy = w.water.py[p] * w.grid.inv + 1.0
+        let u = sample(w.water.u, row, gx, gy, 0.0, 0.5)
+        let v = sample(w.water.v, row, gx, gy, 0.5, 0.0)
+        let du = u - sample(w.water.u0, row, gx, gy, 0.0, 0.5)
+        let dv = v - sample(w.water.v0, row, gx, gy, 0.5, 0.0)
+        w.water.vx[p] = clampf(0.25 * (w.water.vx[p] + du) + 0.75 * u, -9.0, 9.0)
+        w.water.vy[p] = clampf(0.25 * (w.water.vy[p] + dv) + 0.75 * v, -9.0, 9.0)
+    }
+}
+
+/// A small thing with sand all around it moves with the sand: it stays buried and is carried.
+fn World.buried(mut w: World) {
+    let g = w.grid
+    for b in 0..w.bodies.len() {
+        let body = w.bodies[b]
+        if body.mode != DYNAMIC || body.radius > 0.2 { continue }
+        let around = body.radius + g.h * 2.4
+        let n = 0.0f32
+        let su = 0.0f32
+        let sv = 0.0f32
+        for k in 0u32..8 {
+            let a = k.to_f32() * 0.785398
+            let x = body.x + std.f32.cos(a) * around
+            let y = body.y + std.f32.sin(a) * around
+            let gx = clampf(x * g.inv + 1.0, 1.0, g.nx.to_f32() + 0.99)
+            let gy = clampf(y * g.inv + 1.0, 1.0, g.ny.to_f32() + 0.99)
+            if w.water.liquid[gx.to_u64() + g.w * gy.to_u64()] != 1 { continue }
+            n += 1.0
+            su += sample(w.water.u, g.w, gx, gy, 0.0, 0.5)
+            sv += sample(w.water.v, g.w, gx, gy, 0.5, 0.0)
+        }
+        w.bodies[b].wet = if n < 5.0 { 0.0 } else { 1.0 }
+        if n < 5.0 { continue }
+        // In resting sand it rests.
+        if su * su + sv * sv < n * n * 0.03 {
+            su = 0.0
+            sv = 0.0
+        }
+        w.bodies[b].vx = su / n
+        w.bodies[b].vy = sv / n
+        w.bodies[b].w *= 0.6
+    }
+}
+
+/// One step of the sand. The bodies move here too.
+pub fn World.step_sand(mut w: World, dt: f32) {
+    if w.water.seen != w.terrain_version { w.static_faces() }
+    w.flows(dt)
+    w.body_faces()
+    sort_water(mut w.water, w.grid)
+    to_grid(mut w.water, w.grid)
+    for c in 0..w.grid.cells {
+        w.water.u[c] += w.gx * dt
+        w.water.v[c] += w.gy * dt
+    }
+    // What lies buried has its weight carried by the sand around it.
+    for b in 0..w.bodies.len() {
+        if w.bodies[b].mode == DYNAMIC && w.bodies[b].wet > 0.5 {
+            w.bodies[b].vx -= w.gx * dt
+            w.bodies[b].vy -= w.gy * dt
+        }
+    }
+    w.sand_cells()
+    w.wall_velocities()
+    // Only the couplings and the matrix are used of this, the flux is taken in the sweeps.
+    w.assemble()
+    w.couple_cells()
+    w.friction_solve()
+    w.valid_faces()
+    extrapolate(mut w.water.u, mut w.water.valid_u, mut w.water.front, w.grid)
+    extrapolate(mut w.water.v, mut w.water.valid_v, mut w.water.front, w.grid)
+    w.sand_particles()
+    for p in 0..w.water.n {
+        w.sand.ox[p] = w.water.px[p]
+        w.sand.oy[p] = w.water.py[p]
+    }
+    w.buried()
+    // Compressed sand spreads again; loose sand is never pulled together.
+    if w.steps % 2 == 0 { w.density_solve(false) }
+    w.advect(dt)
+    for b in 0..w.bodies.len() {
+        w.bodies[b].fx = w.bodies[b].x
+        w.bodies[b].fy = w.bodies[b].y
+        w.bodies[b].fa = w.bodies[b].a
+    }
+    w.move_bodies(dt, 8)
+    w.sand_bodies()
+    let moving = 0.0f32
+    for p in 0..w.water.n {
+        if w.water.vx[p] * w.water.vx[p] + w.water.vy[p] * w.water.vy[p] > 0.1 { moving += 1.0 }
+    }
+    w.sand.moving = moving
+}

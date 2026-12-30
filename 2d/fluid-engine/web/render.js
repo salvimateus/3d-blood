@@ -70,8 +70,10 @@ void main(){
 }`;
 
 const COPY = `#version 300 es
-precision highp float;in vec2 uv;out vec4 color;uniform sampler2D image;
-void main(){color=texture(image,uv);}`;
+precision highp float;in vec2 uv;out vec4 color;uniform sampler2D image,other;uniform float angle,aspect;
+// A tilted tank: the picture turns, and what it uncovers shows the room, which stays still.
+void main(){vec2 p=(uv-.5)*vec2(aspect,1);vec2 q=vec2(cos(angle)*p.x-sin(angle)*p.y,sin(angle)*p.x+cos(angle)*p.y)/vec2(aspect,1)+.5;
+  color=all(equal(q,clamp(q,0.,1.)))?texture(image,q):texture(other,uv);}`;
 
 const TERRAIN = `#version 300 es
 precision highp float;
@@ -139,7 +141,7 @@ void main(){
   vec2 a=seg.xy,d=seg.zw-a,q=p-a;float l=length(d);vec2 t=l>1e-4?d/l:vec2(1,0),n=vec2(-t.y,t.x);
   float along=dot(q,t),h=clamp(along,0.,l);vec2 away=q-t*h;float dist=length(away)-data.x,aa=fwidth(p.x);
   float cover=smoothstep(aa,-aa,dist);
-  if(cover<=0.)discard;
+  if(cover<=0.||int(data.y+.5)==11)discard;
   if(shadow){color=vec4(0,0,0,.3*smoothstep(0.,-.09,dist));return;}
   int m=int(data.y+.5);vec2 local=vec2(along,dot(q,n));
   float s=clamp(dot(q,n)/data.x,-1.,1.);vec3 nrm=vec3(away/max(data.x,1e-4),sqrt(max(0.,1.-dot(away,away)/(data.x*data.x))));
@@ -168,9 +170,9 @@ layout(location=0) in vec4 g;layout(location=1) in vec4 old;
 uniform vec2 world;uniform float scale,alpha,swell;
 flat out float kind,seed;
 void main(){
-  vec2 p=distance(old.xy,g.xy)<.3?mix(old.xy,g.xy,alpha):g.xy;
+  vec2 p=g.w<10.&&distance(old.xy,g.xy)<.3?mix(old.xy,g.xy,alpha):g.xy;
   gl_Position=vec4(p/world*2.-1.,0,1);gl_PointSize=g.z*2.*scale*swell;
-  kind=g.w;seed=fract(float(gl_VertexID)*.618034);
+  kind=g.w<10.?g.w:0.;seed=g.w<10.?fract(float(gl_VertexID)*.618034):g.w-10.;
 }`;
 
 const GRAIN_FS = `#version 300 es
@@ -232,12 +234,23 @@ void main(){
   vec2 p=uv*world;
   vec2 wob=vec2(noise(p*5.+time*vec2(.7,.3))-.5,noise(p*5.-time*vec2(.2,.8))-.5);
   vec3 behind=texture(scene,uv+wob*.006-grad*.002).rgb;
-  float depth=texture(under,uv).r;
+  float depth=(texture(under,uv).r*2.+texture(under,uv+vec2(texel.x*9.,0)).r+texture(under,uv-vec2(texel.x*9.,0)).r)*.25;
   vec3 top=theme==3?vec3(.30,.55,.22):vec3(.20,.66,.80),deep=theme==3?vec3(.04,.14,.07):vec3(.015,.16,.38);
   vec3 tint=mix(top,deep,depth);
   vec3 col=mix(behind,tint,.56+.3*depth);
   float caust=pow(1.-abs(noise(p*3.3+vec2(time*.5,0))-noise(p*3.3-vec2(0,time*.4))),6.);
   col+=vec3(.35,.7,.75)*caust*(1.-depth)*.22;
+  // Deep water: darker to the bottom, with shafts of light, motes and rising bubbles.
+  col*=mix(.72,1.,smoothstep(.04,.6,uv.y));
+  float lean=p.x+p.y*.38;
+  float shaft=smoothstep(.45,.8,noise(vec2(lean*1.7+time*.12,.7)))*(.5+.5*noise(vec2(lean*5.-time*.2,3.)));
+  col+=vec3(.16,.42,.5)*shaft*smoothstep(.05,.75,uv.y)*(.35+.5*(1.-depth));
+  vec2 mote=p*5.+vec2(sin(time*.23+p.y)*.35,time*.09);
+  col+=vec3(.55,.8,.85)*step(.86,hash(floor(mote)))*smoothstep(.09,.02,length(fract(mote)-.5))*.4;
+  vec2 rise=vec2(p.x*2.3+sin(p.y*3.+time)*.08,p.y*2.3-time*.8);
+  float pick=hash(floor(rise)+7.);
+  float ring=abs(length(fract(rise)-.5)-.07-.08*hash(floor(rise)));
+  col+=vec3(.7,.92,1.)*step(.93,pick)*smoothstep(.035,.01,ring)*.45*smoothstep(.15,.5,depth);
   float speed=s.b/max(s.r,1e-3);
   col+=vec3(.18,.32,.38)*smoothstep(1.5,6.,speed)*.5;
   float edge=1.-smoothstep(level*1.05,level*2.,c);
@@ -407,7 +420,7 @@ function createRenderer(canvas, overlay) {
       const location = p.u[name];
       if (location === undefined) continue;
       if (Array.isArray(value)) gl.uniform2f(location, value[0], value[1]);
-      else if (Number.isInteger(value) && ['theme', 'mode', 'shadow', 'image', 'scene', 'splat', 'field', 'kinds', 'under'].includes(name)) gl.uniform1i(location, value);
+      else if (Number.isInteger(value) && ['theme', 'mode', 'shadow', 'image', 'scene', 'splat', 'field', 'kinds', 'under', 'other'].includes(name)) gl.uniform1i(location, value);
       else gl.uniform1f(location, value);
     }
   };
@@ -463,7 +476,7 @@ function createRenderer(canvas, overlay) {
       upload({ vbo: goo.now }, now.goo);
       upload({ vbo: goo.old }, before && before.gooCount === now.gooCount ? before.goo : now.goo);
     },
-    draw(now, before, alpha, time, decorate) {
+    draw(now, before, alpha, time, decorate, tilt = 0) {
       const world = [meta.width, meta.height];
       const cells = [meta.gridW, meta.gridH];
       const scale = canvas.width / meta.width;
@@ -477,7 +490,9 @@ function createRenderer(canvas, overlay) {
       full(scene);
       blend(null);
       bind(0, backdrop.tex);
-      use(programs.copy, { image: 0 });
+      bind(5, backdrop.tex);
+      const aspect = canvas.width / canvas.height;
+      use(programs.copy, { image: 0, other: 5, angle: -tilt, aspect });
       triangle();
 
       blend('over');
@@ -559,13 +574,13 @@ function createRenderer(canvas, overlay) {
         blend(null);
         bind(0, last.tex);
         bind(3, splat.tex);
-        use(programs.gooFull, { scene: 0, splat: 3, world, texel: [1 / splat.w, 1 / splat.h], time, level: 0.75 });
+        use(programs.gooFull, { scene: 0, splat: 3, world, texel: [1 / splat.w, 1 / splat.h], time, level: meta.gooLevel });
         triangle();
       } else {
         full(null);
         blend(null);
         bind(0, last.tex);
-        use(programs.copy, { image: 0 });
+        use(programs.copy, { image: 0, other: 5, angle: tilt, aspect });
         triangle();
       }
 
@@ -574,6 +589,9 @@ function createRenderer(canvas, overlay) {
       // World units with y up.
       const k = overlay.width / meta.width;
       g2.setTransform(k, 0, 0, -k, 0, overlay.height);
+      g2.translate(meta.width / 2, meta.height / 2);
+      g2.rotate(-tilt);
+      g2.translate(-meta.width / 2, -meta.height / 2);
       decorate?.(g2, now, time);
     },
   };

@@ -532,7 +532,7 @@ fn to_particles(mut s: Water, g: Grid, dt: f32) {
 }
 
 /// The volume correction: a solve with the same matrix whose flux removes the density error.
-fn World.density_solve(mut w: World) {
+fn World.density_solve(mut w: World, pull: bool) {
     let g = w.grid
     let row = g.w
     for n in 0..w.water.solver.cells.len() {
@@ -540,6 +540,8 @@ fn World.density_solve(mut w: World) {
         w.water.solver.diag[c] = w.water.solver.base[c]
         let error = clampf((w.water.mc[c] + w.water.wall[c]) / PPC - 1.0, -0.4, 1.2)
         // Only water with water or a wall all around may draw particles in.
+        // Sand only spreads when truly packed, else its piles would swell.
+        if !pull { error = std.f32.max(error - 0.12, 0.0) }
         if error < 0.0 {
             let open = (w.water.liquid[c - 1] == 1 || w.water.au[c] <= 0.0)
                 && (w.water.liquid[c + 1] == 1 || w.water.au[c + 1] <= 0.0)
@@ -757,6 +759,6 @@ pub fn World.step_water(mut w: World, dt: f32) {
     extrapolate(mut w.water.v, mut w.water.valid_v, mut w.water.front, w.grid)
     to_particles(mut w.water, w.grid, dt)
     // The volume error grows slowly: every second step corrects it.
-    if w.steps % 2 == 0 { w.density_solve() }
+    if w.steps % 2 == 0 { w.density_solve(true) }
     w.advect(dt)
 }
