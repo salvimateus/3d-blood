@@ -3,7 +3,7 @@
 # usage: preview.sh [CAPE_DIR]
 set -euo pipefail
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
-blender=${BLENDER:-/home/salvi/.local/opt/blender-5.2.5/blender}
+blender=${BLENDER:-$HOME/.local/opt/blender-5.2.5/blender}
 capes=${1:-$root/out/cape}
 out=$root/out/preview
 low=(taskset -c 0-2 nice -n 10)

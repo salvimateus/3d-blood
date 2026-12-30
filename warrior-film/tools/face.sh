@@ -4,7 +4,7 @@
 #        face.sh render OUT_PNG ...    one image of that scene, with options of render/scene.py
 set -euo pipefail
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
-blender=${BLENDER:-/home/salvi/.local/opt/blender-5.2.5/blender}
+blender=${BLENDER:-$HOME/.local/opt/blender-5.2.5/blender}
 lock=${GPU_LOCK:-/tmp/claude-1000/s/093289611505/scratchpad/gpu.lock}
 data=$root/out/face
 low=(taskset -c 0-7 nice -n 5)

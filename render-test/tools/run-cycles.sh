@@ -4,7 +4,7 @@
 # Writes work/cycles/*.exr, work/cycles.log and work/cycles-vram.txt. Exit code 75: the lock stayed busy.
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
 lock=/tmp/claude-1000/s/093289611505/scratchpad/gpu.lock
-blender=/home/salvi/.local/opt/blender-5.2.5/blender
+blender=$HOME/.local/opt/blender-5.2.5/blender
 mkdir -p "$root/work/cycles"
 
 jobs="$root/work/cycles-jobs.json"

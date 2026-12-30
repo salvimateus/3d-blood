@@ -3,7 +3,7 @@
 # usage: closeups.sh GAP_SECONDS NAME... (head hands ground back)
 set -euo pipefail
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
-blender=${BLENDER:-/home/salvi/.local/opt/blender-5.2.5/blender}
+blender=${BLENDER:-$HOME/.local/opt/blender-5.2.5/blender}
 gap=$1
 shift
 for name in "$@"; do

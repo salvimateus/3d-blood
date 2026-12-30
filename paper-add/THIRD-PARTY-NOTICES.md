@@ -10,7 +10,7 @@
 
 - Source: the SharePoint link of the MimicKit README (`MimicKit_Data.zip`, downloaded without a login).
 - The root of the archive holds an Apache License 2.0 file (`downloads/extract/MimicKit_Data/LICENSE`).
-- The archive does not state the origin or the rights of each motion clip. Use the clips and the policies trained on them for a private experiment only. Do not publish `dist/index.html`.
+- The archive does not state the origin or the rights of each motion clip.
 - The folder `motions/humanoid/sie` has a CC BY-NC 4.0 license. No file of that folder is used.
 
 ## MuJoCo 3.12.0 (Apache License 2.0)

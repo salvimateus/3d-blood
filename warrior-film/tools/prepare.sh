@@ -4,7 +4,7 @@
 # 3 threads. usage: prepare.sh [CAPE_DIR] [FILM_DIR]
 set -euo pipefail
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
-blender=${BLENDER:-/home/salvi/.local/opt/blender-5.2.5/blender}
+blender=${BLENDER:-$HOME/.local/opt/blender-5.2.5/blender}
 capes=${1:-$root/out/cape}
 out=${2:-$root/out/film2}
 low=(taskset -c 0-2 nice -n 10)

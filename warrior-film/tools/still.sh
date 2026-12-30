@@ -3,7 +3,7 @@
 # usage: still.sh SECONDS OUT_PNG [render options]
 set -euo pipefail
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
-blender=${BLENDER:-/home/salvi/.local/opt/blender-5.2.5/blender}
+blender=${BLENDER:-$HOME/.local/opt/blender-5.2.5/blender}
 low=(taskset -c 0-2 nice -n 10)
 time=$1
 png=$2

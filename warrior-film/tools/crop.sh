@@ -3,7 +3,7 @@
 # usage: crop.sh GAP_SECONDS OUT_PNG [render options]
 set -euo pipefail
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
-blender=${BLENDER:-/home/salvi/.local/opt/blender-5.2.5/blender}
+blender=${BLENDER:-$HOME/.local/opt/blender-5.2.5/blender}
 gap=$1
 png=$2
 shift 2

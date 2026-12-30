@@ -8,7 +8,7 @@
 # usage: render.sh [FILM_DIR] [OUTPUT_MP4]
 set -euo pipefail
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
-blender=${BLENDER:-/home/salvi/.local/opt/blender-5.2.5/blender}
+blender=${BLENDER:-$HOME/.local/opt/blender-5.2.5/blender}
 lock=${GPU_LOCK:-/tmp/claude-1000/s/093289611505/scratchpad/gpu.lock}
 film=${1:-$root/out/film2}
 final=${2:-$root/dist/warrior2.mp4}
