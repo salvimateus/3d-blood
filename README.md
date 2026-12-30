@@ -6,7 +6,7 @@
 
 <p align="center"><strong>Games, simulations and a short film in the Blood programming language.</strong></p>
 
-<p align="center"><strong><a href="https://salvimateus.github.io/3d-blood/">Play online</a></strong>: salvimateus.github.io/3d-blood</p>
+<p align="center"><strong><a href="https://salvi-blood.vercel.app/">Play online</a></strong>: salvi-blood.vercel.app</p>
 
 ![The short film: a warrior with a red cape and long hair in the wind, on a cliff above a mountain range](docs/media/hero-warrior-film.webp)
 
@@ -30,50 +30,50 @@ This repository holds 3D and 2D experiments in the [Blood programming language](
 
 | | |
 |---|---|
-| [![A toy crane truck next to a fallen tower of colored blocks](docs/media/crane-truck.webp)](https://salvimateus.github.io/3d-blood/paper-avbd/dist/) | [![A fortress of blocks that collapses after shots from a slingshot](docs/media/slingshot.webp)](https://salvimateus.github.io/3d-blood/slingshot/dist/) |
+| [![A toy crane truck next to a fallen tower of colored blocks](docs/media/crane-truck.webp)](https://salvi-blood.vercel.app/3d/guindaste/) | [![A fortress of blocks that collapses after shots from a slingshot](docs/media/slingshot.webp)](https://salvi-blood.vercel.app/3d/estilingue/) |
 | **[Crane truck](paper-avbd/)**: demolish towers, a bridge and a house with a wrecking ball. | **[Slingshot](slingshot/)**: throw little characters and bring a fortress down. |
-| [![A German shepherd that runs between platforms in a park, with bones to collect](docs/media/german-shepherd.webp)](https://salvimateus.github.io/3d-blood/german-shepherd/dist/) | [![The popcorn seller hero in a colorful fair with striped tents](docs/media/ze-pipoca.webp)](https://salvimateus.github.io/3d-blood/hero-popcorn/dist/) |
+| [![A German shepherd that runs between platforms in a park, with bones to collect](docs/media/german-shepherd.webp)](https://salvi-blood.vercel.app/3d/pastor-alemao/) | [![The popcorn seller hero in a colorful fair with striped tents](docs/media/ze-pipoca.webp)](https://salvi-blood.vercel.app/3d/ze-pipoca/) |
 | **[German shepherd](german-shepherd/)**: run, jump and collect bones in a 3D platform game. | **[Zé Pipoca](hero-popcorn/)**: a popcorn seller turns hero in a platform game at a fair. |
-| [![A toy bulldozer that pushes sand on a beach, between two green flags](docs/media/sand.webp)](https://salvimateus.github.io/3d-blood/paper-merge-split/dist/) | [![A toy tugboat and rubber ducks in a glass tank with water](docs/media/aquarium.webp)](https://salvimateus.github.io/3d-blood/paper-fluid/dist/) |
+| [![A toy bulldozer that pushes sand on a beach, between two green flags](docs/media/sand.webp)](https://salvi-blood.vercel.app/3d/areia/) | [![A toy tugboat and rubber ducks in a glass tank with water](docs/media/aquarium.webp)](https://salvi-blood.vercel.app/3d/aquario/) |
 | **[Sand](paper-merge-split/)**: drive a toy bulldozer on a beach made of particles. | **[Aquarium](paper-fluid/)**: a toy tugboat in a glass tank with simulated 3D water. |
-| [![A green slime on a wooden floor, with coins and dice](docs/media/slime.webp)](https://salvimateus.github.io/3d-blood/slime/dist/) | [![Purple jelly and a caramel pudding on a checked tablecloth](docs/media/jelly.webp)](https://salvimateus.github.io/3d-blood/jelly/dist/) |
+| [![A green slime on a wooden floor, with coins and dice](docs/media/slime.webp)](https://salvi-blood.vercel.app/3d/slime/) | [![Purple jelly and a caramel pudding on a checked tablecloth](docs/media/jelly.webp)](https://salvi-blood.vercel.app/3d/gelatina/) |
 | **[Slime](slime/)**: swallow things, grow and find your way through a room. | **[Jelly](jelly/)**: grab, stretch and throw elastic jellies. |
-| [![A bust with long wavy auburn hair](docs/media/hair.webp)](https://salvimateus.github.io/3d-blood/paper-hair/dist/) | [![A test dummy that walks and turns in a gym](docs/media/trained-character.webp)](https://salvimateus.github.io/3d-blood/paper-add/dist/) |
+| [![A bust with long wavy auburn hair](docs/media/hair.webp)](https://salvi-blood.vercel.app/3d/cabelo/) | [![A test dummy that walks and turns in a gym](docs/media/trained-character.webp)](https://salvi-blood.vercel.app/3d/boneco/) |
 | **[Hair](paper-hair/)**: a salon with strand hair that reacts to wind and motion. | **[Trained character](paper-add/)**: a dummy that keeps its balance with a learned policy. |
 
 ### 3D scenes
 
 | | |
 |---|---|
-| [![An anatomical heart surrounded by red blood cells](docs/media/heart.webp)](https://salvimateus.github.io/3d-blood/heart/dist/) | [![A fluffy orange kitten with large eyes on a round cushion](docs/media/cat.webp)](https://salvimateus.github.io/3d-blood/cat/dist/) |
+| [![An anatomical heart surrounded by red blood cells](docs/media/heart.webp)](https://salvi-blood.vercel.app/3d/coracao/) | [![A fluffy orange kitten with large eyes on a round cushion](docs/media/cat.webp)](https://salvi-blood.vercel.app/3d/gato/) |
 | **[Heart](heart/)**: an anatomical heart that beats among blood cells. | **[Cat](cat/)**: a fluffy kitten that watches you, plays and purrs. |
-| [![The crossguard and blade of a worn steel sword](docs/media/sword-realistic.webp)](https://salvimateus.github.io/3d-blood/sword-realistic/dist/) | [![A cartoon sword with pink gems, stuck in a rock](docs/media/sword-cartoon.webp)](https://salvimateus.github.io/3d-blood/sword-cartoon/dist/) |
+| [![The crossguard and blade of a worn steel sword](docs/media/sword-realistic.webp)](https://salvi-blood.vercel.app/3d/espada-medieval/) | [![A cartoon sword with pink gems, stuck in a rock](docs/media/sword-cartoon.webp)](https://salvi-blood.vercel.app/3d/espada-encantada/) |
 | **[Realistic sword](sword-realistic/)**: a European arming sword of about 1300, in worn steel. | **[Cartoon sword](sword-cartoon/)**: an enchanted toy sword stuck in a stone. |
-| [![A personal trainer who does a biceps curl with a dumbbell](docs/media/trainer.webp)](https://salvimateus.github.io/3d-blood/trainer/dist/) | |
+| [![A personal trainer who does a biceps curl with a dumbbell](docs/media/trainer.webp)](https://salvi-blood.vercel.app/3d/personal-trainer/) | |
 | **[Trainer](trainer/)**: a personal trainer who does four dumbbell exercises. | |
 
 ### Film, video and valley
 
 | | |
 |---|---|
-| [![The warrior with a red cape on the cliff](docs/media/warrior-film.webp)](https://salvimateus.github.io/3d-blood/warrior-film/dist/warrior2.mp4) | [![A long cloth with many colors, twisted between two rings](docs/media/cloth.webp)](https://salvimateus.github.io/3d-blood/docs/media/cloth.mp4) |
+| [![The warrior with a red cape on the cliff](docs/media/warrior-film.webp)](https://salvi-blood.vercel.app/warrior-film/dist/warrior2.mp4) | [![A long cloth with many colors, twisted between two rings](docs/media/cloth.webp)](https://salvi-blood.vercel.app/docs/media/cloth.mp4) |
 | **[Warrior film](warrior-film/)**: a 10 second shot. | **[Cloth](paper-cubic-barrier/)**: cloth with contact, simulated offline. |
-| [![A waterfall below a dam, in a green valley with pine trees](docs/media/valley.webp)](https://salvimateus.github.io/3d-blood/valley-water/dist/) | |
+| [![A waterfall below a dam, in a green valley with pine trees](docs/media/valley.webp)](https://salvi-blood.vercel.app/3d/vale/) | |
 | **[Valley](valley-water/)**: open the gate of a lake and see the water run down. | |
 
 ### 2D games
 
 | | |
 |---|---|
-| [![A 2D valley where water falls through two water wheels](docs/media/vale-2d.webp)](https://salvimateus.github.io/3d-blood/2d/vale/dist/) | [![A 2D water tank with a boat, ducks and crates](docs/media/aquario-2d.webp)](https://salvimateus.github.io/3d-blood/2d/aquario/dist/) |
+| [![A 2D valley where water falls through two water wheels](docs/media/vale-2d.webp)](https://salvi-blood.vercel.app/2d/vale/) | [![A 2D water tank with a boat, ducks and crates](docs/media/aquario-2d.webp)](https://salvi-blood.vercel.app/2d/aquario/) |
 | **[Vale](2d/vale/)**: open the gate, turn the water wheels and fill the basin. | **[Aquário](2d/aquario/)**: a tank with a boat, toys, waves and a drain. |
-| [![A yellow crane truck next to a mountain of rubble at sunset](docs/media/demolicao-2d.webp)](https://salvimateus.github.io/3d-blood/2d/demolicao/dist/) | [![A yellow excavator with a claw full of sand and candy](docs/media/areia-2d.webp)](https://salvimateus.github.io/3d-blood/2d/areia/dist/) |
+| [![A yellow crane truck next to a mountain of rubble at sunset](docs/media/demolicao-2d.webp)](https://salvi-blood.vercel.app/2d/demolicao/) | [![A yellow excavator with a claw full of sand and candy](docs/media/areia-2d.webp)](https://salvi-blood.vercel.app/2d/areia/) |
 | **[Demolição](2d/demolicao/)**: a crane truck against a city of 2,000 pieces. | **[Areia](2d/areia/)**: dig with a claw and sort candy by color. |
-| [![A slingshot shot breaks the gate of a castle with monsters](docs/media/estilingue-2d.webp)](https://salvimateus.github.io/3d-blood/2d/estilingue/dist/) | [![A green slime that hangs from a ceiling above a glass jar](docs/media/slime-2d.webp)](https://salvimateus.github.io/3d-blood/2d/slime/dist/) |
+| [![A slingshot shot breaks the gate of a castle with monsters](docs/media/estilingue-2d.webp)](https://salvi-blood.vercel.app/2d/estilingue/) | [![A green slime that hangs from a ceiling above a glass jar](docs/media/slime-2d.webp)](https://salvi-blood.vercel.app/2d/slime/) |
 | **[Estilingue](2d/estilingue/)**: throw monsters at a castle of 600 blocks. | **[Gosma](2d/slime/)**: crawl on walls, take three keys and escape by the drain. |
-| [![Jellies with faces in a kitchen](docs/media/gelatina-2d.webp)](https://salvimateus.github.io/3d-blood/2d/gelatina/dist/) | [![Colored ribbons and clotheslines cut at night](docs/media/tecido-2d.webp)](https://salvimateus.github.io/3d-blood/2d/tecido/dist/) |
+| [![Jellies with faces in a kitchen](docs/media/gelatina-2d.webp)](https://salvi-blood.vercel.app/2d/gelatina/) | [![Colored ribbons and clotheslines cut at night](docs/media/tecido-2d.webp)](https://salvi-blood.vercel.app/2d/tecido/) |
 | **[Gelatina](2d/gelatina/)**: grab, stretch and throw jellies of different stiffness. | **[Tecido](2d/tecido/)**: pull, cut and blow ribbons, curtains and clotheslines. |
-| [![A woman with long wavy brown hair in front of a mirror](docs/media/cabelo-2d.webp)](https://salvimateus.github.io/3d-blood/2d/cabelo/dist/) | |
+| [![A woman with long wavy brown hair in front of a mirror](docs/media/cabelo-2d.webp)](https://salvi-blood.vercel.app/2d/cabelo/) | |
 | **[Cabelo](2d/cabelo/)**: comb, cut and dry 17,000 hairs for three clients. | |
 
 ## In motion
@@ -94,7 +94,7 @@ The water of the 2D Vale game.
 
 ## How to play
 
-The demos open in the browser at [salvimateus.github.io/3d-blood](https://salvimateus.github.io/3d-blood/). Use a desktop browser with WebGL2.
+The demos open in the browser at [salvi-blood.vercel.app](https://salvi-blood.vercel.app/). Use a desktop browser with WebGL2.
 
 - A controller works in the games.
 - The interface is in Brazilian Portuguese.

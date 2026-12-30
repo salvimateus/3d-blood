@@ -42,3 +42,7 @@ CLAUDE.local.md
 **/shots/
 **/stills/
 /render-test/images/
+
+# Site build
+/site/
+.vercel/

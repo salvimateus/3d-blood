@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robô 2D</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; background: #1c2f55; font-family: system-ui, sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  .chip { background: rgba(14, 22, 38, 0.72); color: #fff6df; border: 1px solid rgba(255, 246, 223, 0.18); border-radius: 12px; }
+  #note { position: fixed; top: 14px; left: 50%; translate: -50% 0; max-width: calc(100% - 150px); padding: 10px 18px; font-weight: 600; font-size: 15px; text-align: center; }
+  #mute { position: fixed; top: 14px; right: 14px; }
+  #panel { position: fixed; bottom: 12px; left: 50%; translate: -50% 0; width: max-content; max-width: calc(100% - 16px); display: flex; flex-direction: column; gap: 8px; align-items: center; }
+  #buttons { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  button { font: 600 14px system-ui, sans-serif; padding: 11px 15px; cursor: pointer; user-select: none; touch-action: none; }
+  button:hover { background: rgba(43, 179, 163, 0.85); }
+  button:active { translate: 0 1px; }
+  #motors { background: rgba(169, 63, 29, 0.9); }
+  #hint { font-size: 12px; padding: 7px 14px; text-align: center; opacity: 0.9; }
+  #loading { position: fixed; inset: 0; display: grid; place-content: center; color: #fff6df; }
+  #loading[hidden] { display: none; }
+  @media (max-width: 560px) { button { padding: 9px 10px; font-size: 13px; } #hint { display: none; } #note { font-size: 12px; max-width: calc(100% - 140px); left: 8px; translate: 0 0; } }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div id="note" class="chip">O cérebro dele ainda não foi treinado: estes são os movimentos que ele vai aprender.</div>
+<button type="button" id="mute" class="chip">Som ligado</button>
+<div id="panel">
+  <div id="buttons">
+    <button type="button" class="chip" data-press="stop">Parar</button>
+    <button type="button" class="chip" data-press="walk">Andar</button>
+    <button type="button" class="chip" data-press="run">Correr</button>
+    <button type="button" class="chip" data-press="turn">Virar</button>
+    <button type="button" class="chip" data-press="jump">Pular</button>
+    <button type="button" class="chip" data-press="crouch">Agachar (segure)</button>
+    <button type="button" class="chip" data-press="punch">Soco</button>
+    <button type="button" class="chip" data-press="kick">Chute</button>
+    <button type="button" class="chip" data-press="motors" id="motors">Desligar motores</button>
+    <button type="button" class="chip" data-press="ball">Bola</button>
+  </div>
+  <div id="hint" class="chip"></div>
+</div>
+<div id="loading">Carregando…</div>
+<!--SCRIPT-->
+</body>
+</html>
