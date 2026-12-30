@@ -69,8 +69,10 @@ This repository holds 3D and 2D experiments in the [Blood programming language](
 | **[Vale](2d/vale/)**: open the gate, turn the water wheels and fill the basin. | **[Aquário](2d/aquario/)**: a tank with a boat, toys, waves and a drain. |
 | [![A yellow crane truck next to a mountain of rubble at sunset](docs/media/demolicao-2d.webp)](https://salvimateus.github.io/3d-blood/2d/demolicao/dist/) | [![A yellow excavator with a claw full of sand and candy](docs/media/areia-2d.webp)](https://salvimateus.github.io/3d-blood/2d/areia/dist/) |
 | **[Demolição](2d/demolicao/)**: a crane truck against a city of 2,000 pieces. | **[Areia](2d/areia/)**: dig with a claw and sort candy by color. |
-| [![A slingshot shot breaks the gate of a castle with monsters](docs/media/estilingue-2d.webp)](https://salvimateus.github.io/3d-blood/2d/estilingue/dist/) | |
-| **[Estilingue](2d/estilingue/)**: throw monsters at a castle of 600 blocks. | |
+| [![A slingshot shot breaks the gate of a castle with monsters](docs/media/estilingue-2d.webp)](https://salvimateus.github.io/3d-blood/2d/estilingue/dist/) | [![A green slime that hangs from a ceiling above a glass jar](docs/media/slime-2d.webp)](https://salvimateus.github.io/3d-blood/2d/slime/dist/) |
+| **[Estilingue](2d/estilingue/)**: throw monsters at a castle of 600 blocks. | **[Gosma](2d/slime/)**: crawl on walls, take three keys and escape by the drain. |
+| [![Jellies with faces in a kitchen](docs/media/gelatina-2d.webp)](https://salvimateus.github.io/3d-blood/2d/gelatina/dist/) | |
+| **[Gelatina](2d/gelatina/)**: grab, stretch and throw jellies of different stiffness. | |
 
 ## In motion
 
@@ -85,7 +87,7 @@ The water of the 2D Vale game.
 ## Status
 
 - The 3D valley is ready.
-- Some 2D games are in progress. Vale, Aquário, Demolição, Areia and Estilingue are ready.
+- Some 2D games are in progress. Vale, Aquário, Demolição, Areia, Estilingue, Gosma and Gelatina are ready.
 - The new skills of the trained character are in progress. The run is in test, and the character sometimes falls.
 
 ## How to play

@@ -1,0 +1,336 @@
+/// The sewer: a sticky slug creature takes three keys through a grate, over salt, up walls, along
+/// the ceiling and into a jar, then leaves by the drain.
+///
+/// Bodies: 0 drain cover, then keys (kind 20) and junk (kinds 21 skull, 22 bone, 23 eyeball,
+/// 24 spoon). Keys and junk have tag 1: the goo swallows them.
+/// Variables: 0 heading x, 1 heading y, 2 phase of the crawl, 3 keys inside, 4 drain open,
+/// 5 goo at the start, 6 drained, 7 won, 8 lost, 9 lunge wait, 10 head x, 11 head y, 12 button held.
+namespace fx
+
+const FLOOR: f32 = 0.6
+const DRAIN: f32 = 14.55
+
+fn World.key(mut w: World, x: f32, y: f32) {
+    let _ = w.add_body(20, DYNAMIC, x, y, 1.1)
+    w.capsule(-0.14, 0.0, 0.14, 0.0, 0.03, HIDDEN)
+    w.capsule(-0.14, 0.0, -0.16, 0.0, 0.085, HIDDEN)
+    w.capsule(0.08, 0.0, 0.08, -0.07, 0.025, HIDDEN)
+    w.capsule(0.14, 0.0, 0.14, -0.08, 0.025, HIDDEN)
+    w.finish()
+    w.bodies[w.bodies.len() - 1].tag = 1.0
+}
+
+fn World.junk(mut w: World, kind: u32, x: f32, y: f32, half: f32, r: f32) {
+    let _ = w.add_body(kind, DYNAMIC, x, y, 0.9)
+    w.capsule(0.0 - half, 0.0, half, 0.0, r, HIDDEN)
+    w.finish()
+    w.bodies[w.bodies.len() - 1].tag = 1.0
+}
+
+/// A column of bars seen end on: goo squeezes between them, keys do not.
+fn World.grate(mut w: World, x: f32, y0: f32, y1: f32) {
+    let y = y0
+    while y <= y1 {
+        w.paint(x, y, x, y, 0.05, METAL, true)
+        y += 0.25
+    }
+}
+
+fn World.salt(mut w: World, x0: f32, x1: f32, y: f32, layers: u32) {
+    for row in 0..layers {
+        let x = x0 + row.to_f32() * 0.04
+        while x < x1 - row.to_f32() * 0.04 {
+            w.add_grain(x, y + 0.03 + row.to_f32() * 0.05, 0.028, SALT)
+            x += 0.058
+        }
+    }
+}
+
+pub fn game_new(level: u32) -> World {
+    let w = World.new(16.0, 9.0, 0.05, 0, 900, 4200)
+    w.grain_size(0.028, 0.028)
+    w.random = 77123
+    w.block(0.0, 0.0, DRAIN - 0.45, FLOOR, STONE)
+    w.block(DRAIN + 0.45, 0.0, 16.0, FLOOR, STONE)
+    w.block(0.0, 0.0, 0.35, 9.0, STONE)
+    w.block(15.65, 0.0, 16.0, 9.0, STONE)
+    w.block(0.0, 8.55, 16.0, 9.0, STONE)
+    // First wall with the grate under it.
+    w.block(4.35, 2.55, 4.85, 4.4, STONE)
+    w.grate(4.6, FLOOR + 0.12, 2.5)
+    // The wall to climb, and a salted floor behind it.
+    w.block(7.9, FLOOR, 8.45, 4.7, STONE)
+    w.salt(9.0, 12.9, FLOOR, 4)
+    // The beam to crawl along, above the salt.
+    w.block(8.9, 6.9, 12.6, 7.3, STONE)
+    w.paint(12.6, 7.1, 12.6, 8.6, 0.12, METAL, true)
+    // The shelf with the open jar.
+    w.block(9.9, 3.55, 12.1, 3.8, METAL)
+    w.paint(10.15, 3.85, 10.15, 4.75, 0.06, GLASS, true)
+    w.paint(11.85, 3.85, 11.85, 4.75, 0.06, GLASS, true)
+    w.paint(10.15, 4.75, 10.3, 4.95, 0.05, GLASS, true)
+    w.paint(11.85, 4.75, 11.7, 4.95, 0.05, GLASS, true)
+    // The ledge of the last key.
+    w.block(13.6, 4.4, 15.65, 4.7, STONE)
+    w.salt(13.7, 14.3, 4.7, 2)
+
+    let _ = w.add_body(19, KINEMATIC, DRAIN, FLOOR - 0.08, 1.0)
+    w.capsule(-0.5, 0.0, 0.5, 0.0, 0.07, METAL)
+    w.finish()
+    w.key(6.4, 1.0)
+    w.key(11.0, 4.1)
+    w.key(15.0, 5.0)
+    w.junk(21, 3.3, 0.95, 0.05, 0.17)
+    w.junk(22, 6.0, 0.8, 0.18, 0.05)
+    w.junk(23, 7.2, 0.9, 0.005, 0.11)
+    w.junk(24, 2.9, 4.0, 0.2, 0.035)
+
+    w.goo_blob(1.7, 1.55, 3000, 0.031)
+    w.goo.stiffness = 0.02
+    w.goo.near = 0.03
+    w.vars[0] = 1.0
+    w.vars[5] = w.goo.n.to_f32()
+    w.vars[10] = 2.4
+    w.vars[13] = 1.7
+    w.vars[14] = 1.3
+    w.vars[11] = 1.6
+    w
+}
+
+/// Salt dries the goo that touches it, and is used up.
+fn World.salt_bites(mut w: World) {
+    let inv = 1.0 / w.goo.h
+    let doomed: Vec<u64> = []
+    let g = 0u64
+    while g < w.grains.n && doomed.len() < 3 {
+        let x = w.grains.x[g]
+        let y = w.grains.y[g]
+        let cx = clampf(x * inv, 0.0, (w.goo.cw - 3).to_f32()).to_u64() + 1
+        let cy = clampf(y * inv, 1.0, (w.goo.ch - 2).to_f32()).to_u64()
+        let hit = false
+        for row in cy - 1..cy + 2 {
+            let from = w.goo.start[cx - 1 + w.goo.cw * row].to_u64()
+            let to = w.goo.start[cx + 2 + w.goo.cw * row].to_u64()
+            for k in from..to {
+                let p = w.goo.order[k].to_u64()
+                if p >= w.goo.n { continue }
+                let dx = w.goo.x[p] - x
+                let dy = w.goo.y[p] - y
+                if dx * dx + dy * dy < 0.0016 && !doomed.contains(p) {
+                    doomed.push(p)
+                    hit = true
+                    break
+                }
+            }
+            if hit { break }
+        }
+        if hit {
+            w.emit(6, 1.0, x)
+            w.remove_grain(g)
+        } else {
+            g += 1
+        }
+    }
+    doomed.sort()
+    while doomed.len() > 0 {
+        let p = doomed.pop() catch { NotFound => break }
+        w.remove_goo(p)
+    }
+}
+
+/// Input: 1 and 2 pointer, 3 button, 6 and 7 stick or keys, 12 held (1 let go), 13 pressed
+/// (2 lunge).
+pub fn game_step(mut w: World, input: [f32]) {
+    let ix = input[6]
+    let iy = input[7]
+    let button = input[3] > 0.5
+    // Holding the pointer makes it reach for that place.
+    if button {
+        let dx = input[1] - w.goo.centre_x
+        let dy = input[2] - w.goo.centre_y
+        let d = length(dx, dy)
+        if d > 0.15 {
+            ix = dx / d
+            iy = dy / d
+        }
+    }
+    let push = length(ix, iy)
+    if push > 1.0 {
+        ix /= push
+        iy /= push
+    }
+    if push > 0.15 {
+        w.vars[0] += (ix - w.vars[0]) * 0.1
+        w.vars[1] += (iy - w.vars[1]) * 0.1
+        w.vars[2] += w.dt * 9.0
+    }
+    let letting_go = input[12].to_u32() & 1 != 0
+    w.goo.grip = if letting_go { 0.08 } else { 1.0 }
+    w.goo.crawl_x = ix
+    w.goo.crawl_y = iy
+
+    // The crawl runs along the body as a wave, and the body holds itself together.
+    let hx = w.vars[0]
+    let hy = w.vars[1]
+    let norm = length(hx, hy) + 0.001
+    hx /= norm
+    hy /= norm
+    // The centre follows the largest piece, not the mean of all pieces.
+    let near_x = 0.0f32
+    let near_y = 0.0f32
+    let near_n = 0.0f32
+    for i in 0..w.goo.n {
+        let dx = w.goo.x[i] - w.vars[13]
+        let dy = w.goo.y[i] - w.vars[14]
+        if dx * dx + dy * dy > 1.7 { continue }
+        near_x += w.goo.x[i]
+        near_y += w.goo.y[i]
+        near_n += 1.0
+    }
+    if near_n > w.goo.n.to_f32() * 0.3 {
+        w.vars[13] = near_x / near_n
+        w.vars[14] = near_y / near_n
+    } else {
+        w.vars[13] += (w.goo.centre_x - w.vars[13]) * 0.2
+        w.vars[14] += (w.goo.centre_y - w.vars[14]) * 0.2
+    }
+    let cx = w.vars[13]
+    let cy = w.vars[14]
+    let best = -100.0f32
+    let head_x = cx
+    let head_y = cy
+    for i in 0..w.goo.n {
+        let dx = w.goo.x[i] - cx
+        let dy = w.goo.y[i] - cy
+        let along = dx * hx + dy * hy
+        if push > 0.15 {
+            let wave = std.f32.sin(w.vars[2] - along * 6.0)
+            w.goo.vx[i] += ix * wave * 2.4 * w.dt
+            w.goo.vy[i] += iy * wave * 2.4 * w.dt
+            // The front reaches ahead like the head of a slug.
+            if along > 0.35 {
+                w.goo.vx[i] += ix * 4.0 * w.dt
+                w.goo.vy[i] += iy * 7.0 * w.dt
+            }
+        }
+        let far = length(dx, dy)
+        // Muscles hold the body together; pieces that split off crawl back.
+        if far > 0.65 && !letting_go {
+            let pull = std.f32.min(far - 0.65, 0.9) * 13.0 * w.dt / far
+            w.goo.vx[i] -= dx * pull
+            w.goo.vy[i] -= dy * pull
+        }
+        // A clinging creature does not pour off the ceiling.
+        if w.goo.touching > 0.04 && !letting_go { w.goo.vy[i] += (4.0 + std.f32.max(iy, 0.0) * 8.0) * w.dt }
+        // A far piece also floats a little, so that it gets past a ledge.
+        if far > 1.6 && !letting_go { w.goo.vy[i] += 7.0 * w.dt }
+        let score = along + dy * 0.6
+        if far < 1.3 && score > best {
+            best = score
+            head_x = w.goo.x[i]
+            head_y = w.goo.y[i]
+        }
+    }
+    w.vars[10] += (head_x - w.vars[10]) * 0.15
+    w.vars[11] += (head_y - w.vars[11]) * 0.15
+
+    // A lunge throws the whole body towards the pointer.
+    w.vars[9] -= w.dt
+    if input[13].to_u32() & 2 != 0 && w.vars[9] <= 0.0 && w.goo.touching > 0.02 {
+        w.vars[9] = 0.9
+        let dx = if push > 0.15 { ix } else { input[1] - cx }
+        let dy = if push > 0.15 { iy } else { input[2] - cy }
+        let d = length(dx, dy) + 0.001
+        for i in 0..w.goo.n {
+            w.goo.vx[i] += dx / d * 3.4
+            w.goo.vy[i] += dy / d * 3.4 + 1.6
+            w.goo.held[i] = 0.0
+        }
+        w.emit(5, 1.0, cx)
+    }
+    if w.goo.n > 0 { w.salt_bites() }
+
+    // Keys inside the body unlock the drain.
+    let inside = 0.0f32
+    for b in 1..w.bodies.len() {
+        let body = w.bodies[b]
+        let dx = body.x - cx
+        let dy = body.y - cy
+        // A swallowed key stays swallowed: if it snags far away, the body brings it back.
+        if body.kind == 20 && body.mode == DYNAMIC {
+            if body.wet > 0.45 && body.hold_x > 50.0 {
+                w.bodies[b].hold_x = 0.0
+                w.emit(7, 1.0, body.x)
+            }
+            if w.bodies[b].hold_x < 50.0 {
+                inside += 1.0
+                let far = length(dx, dy)
+                if far > 0.45 {
+                    w.bodies[b].vx -= dx * 22.0 * w.dt
+                    w.bodies[b].vy -= (dy * 22.0 - 6.0) * w.dt
+                }
+                if far > 1.9 {
+                    w.bodies[b].x = cx
+                    w.bodies[b].y = cy
+                    w.bodies[b].vx = 0.0
+                    w.bodies[b].vy = 0.0
+                }
+            }
+        }
+        if body.mode == DYNAMIC && body.y < 0.2 { w.bodies[b].mode = GONE }
+        // wet is set again by the goo while it holds the thing.
+        w.bodies[b].wet *= 0.9
+    }
+    w.vars[3] = inside
+    if inside >= 3.0 && w.vars[4] < 0.5 {
+        w.vars[4] = 1.0
+        w.emit(4, 1.0, DRAIN)
+    }
+    if w.vars[4] > 0.5 {
+        let cover = w.bodies[0]
+        w.bodies[0].vx = clampf((DRAIN + 1.0 - cover.x) * 5.0, -1.5, 1.5)
+        w.bodies[0].vy = (FLOOR - 0.24 - cover.y) * 6.0
+    }
+
+    // What goes down the hole is gone.
+    let i = 0u64
+    let taken = 0u32
+    while i < w.goo.n && taken < 40 {
+        if w.goo.y[i] < 0.28 {
+            w.remove_goo(i)
+            w.vars[6] += 1.0
+            taken += 1
+        } else {
+            i += 1
+        }
+    }
+    if taken > 0 && w.steps % 6 == 0 { w.emit(3, 1.0, DRAIN) }
+    if w.vars[4] > 0.5 && w.vars[6] > w.vars[5] * 0.3 {
+        for p in 0..w.goo.n {
+            let dx = DRAIN - w.goo.x[p]
+            if std.f32.abs(dx) < 1.8 && w.goo.y[p] < 1.8 {
+                w.goo.vx[p] += dx * 5.0 * w.dt
+                w.goo.vy[p] -= 3.0 * w.dt
+            }
+        }
+    }
+    if w.vars[4] > 0.5 && w.vars[6] > w.vars[5] * 0.55 && w.vars[7] < 0.5 {
+        w.vars[7] = 1.0
+        w.emit(7, 9.0, DRAIN)
+    }
+    if w.vars[7] < 0.5 && w.goo.n.to_f32() < w.vars[5] * 0.35 { w.vars[8] = 1.0 }
+}
+
+/// HUD: 16 keys inside, 17 drain open, 18 share of the body left, 19 won, 20 lost,
+/// 21 and 22 head, 23 and 24 heading.
+pub fn game_hud(w: World, mut hud: [f32]) {
+    hud[16] = w.vars[3]
+    hud[17] = w.vars[4]
+    hud[18] = if w.vars[5] > 0.0 { w.goo.n.to_f32() / w.vars[5] } else { 0.0 }
+    hud[19] = w.vars[7]
+    hud[20] = w.vars[8]
+    hud[21] = w.vars[10]
+    hud[22] = w.vars[11]
+    hud[23] = w.vars[0]
+    hud[24] = w.vars[1]
+}

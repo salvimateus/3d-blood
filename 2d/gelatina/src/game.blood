@@ -1,0 +1,612 @@
+/// The jelly playground: a kitchen counter with jellies to grab, throw, stretch, stack and crush, and the scene of
+/// the paper with a heavy block on a very soft cube, next to the common method.
+namespace solid
+
+const STEP: f32 = 0.016666667
+const KIND_WALL: u32 = 1
+const KIND_BLOCK: u32 = 2
+const KIND_PLANK: u32 = 3
+const EVENT_GRAB: u32 = 6
+const EVENT_DROP: u32 = 7
+
+/// A hand that holds a point of a jelly (or a block) with soft threads.
+pub struct Hand {
+    active: bool = false
+    pinned: bool = false
+    particle: u32 = 0
+    link0: u64 = 0
+    link1: u64 = 0
+    body: u32 = 0
+    joint: u64 = 0
+    hard: bool = false
+}
+
+pub struct Game {
+    world: World
+    /// The second world of the comparison, solved with XPBD.
+    other: World
+    blobs: Vec<Blob> = []
+    others: Vec<Blob> = []
+    camera: Camera = Camera {}
+    clock: Clock = Clock {}
+    sparks: Sparks = Sparks {}
+    rng: Rng = Rng {}
+    hands: Vec<Hand> = []
+    cursor: V2 = V2 {}
+    mouse: V2 = V2 {}
+    group: u32 = 20
+    stiffness: f32 = 1.0
+    compare: bool = false
+    spawned: u32 = 0
+    wobble: f32 = 0.0
+}
+
+fn hue(shape: u32) -> f32 {
+    if shape == 0 { rgb(0x35c9b8) } else if shape == 1 { rgb(0x9b59e8) } else if shape == 2 { rgb(0xff8a2a) } else if shape == 3 { rgb(0xf5b51f) } else if shape == 4 { rgb(0xe63a56) } else if shape == 5 { rgb(0x4aa3f0) } else { rgb(0xff5f9e) }
+}
+
+fn World.wall(mut w: World, x: f32, y: f32, hx: f32, hy: f32, color: u32) -> u32 {
+    let b = box_body(x, y, hx, hy, MAT_STONE)
+    b.freeze()
+    b.kind = KIND_WALL
+    b.color = rgb(color)
+    b.friction = 0.7
+    w.add(move b)
+}
+
+fn table(half: f32) -> World {
+    let w = World.new()
+    w.gravity = 11.0
+    w.ground = 0.0
+    w.iterations = 8
+    w.particle_speed = 30.0
+    w.max_speed = 30.0
+    let _ = w.wall(0.0, -3.0, half + 8.0, 3.0, 0x8a5a3c)
+    let _ = w.wall(-half - 1.0, 10.0, 1.0, 12.0, 0x5c7a8a)
+    let _ = w.wall(half + 1.0, 10.0, 1.0, 12.0, 0x5c7a8a)
+    let _ = w.wall(0.0, 19.0, half + 2.0, 1.0, 0x5c7a8a)
+    w
+}
+
+fn Game.jelly(mut g: Game, shape: u32, x: f32, y: f32, size: f32, mu: f32, color: f32) {
+    g.group += 1
+    let blob = g.world.soft_shape(shape, x, y, size, 0.26, mu * g.stiffness, 1.1, g.group)
+    blob.color = color
+    g.blobs.push(move blob)
+}
+
+fn Game.block(mut g: Game, x: f32, y: f32, hx: f32, hy: f32, mass: f32) -> u32 {
+    let b = box_body(x, y, hx, hy, MAT_STEEL)
+    b.scale_mass(mass / b.mass)
+    b.kind = KIND_BLOCK
+    b.color = rgb(0x6b7486)
+    g.world.add(move b)
+}
+
+/// The dessert table of the opening.
+fn Game.set_table(mut g: Game) {
+    // A shelf and a see-saw.
+    let _ = g.world.wall(-9.2, 5.6, 2.4, 0.18, 0xb07a4a)
+    let _ = g.world.wall(8.8, 7.2, 2.0, 0.18, 0xb07a4a)
+    let pivot = g.world.wall(4.7, 0.45, 0.14, 0.45, 0x55586a)
+    let plank = box_body(4.7, 1.02, 2.7, 0.11, MAT_WOOD)
+    plank.kind = KIND_PLANK
+    plank.color = rgb(0xc58a4a)
+    let id = g.world.add(move plank)
+    let _ = g.world.pin(BODY + pivot, BODY + id, v2(4.7, 1.02))
+
+    g.jelly(3, -7.0, 1.0, 1.25, 260.0, hue(3))
+    g.jelly(4, -7.0, 3.4, 0.8, 300.0, hue(4))
+    g.jelly(0, -2.6, 1.55, 1.6, 90.0, hue(0))
+    g.jelly(0, -2.5, 3.85, 0.7, 2200.0, hue(2))
+    g.jelly(2, 0.2, 1.4, 1.2, 180.0, hue(6))
+    g.jelly(1, 2.2, 2.2, 0.8, 140.0, hue(5))
+    g.jelly(5, 8.4, 1.3, 1.2, 220.0, hue(2))
+    g.jelly(6, -9.6, 6.9, 1.0, 240.0, hue(6))
+    g.jelly(4, 9.0, 8.4, 0.95, 260.0, hue(1))
+    g.jelly(1, -8.2, 6.7, 0.8, 120.0, hue(3))
+    for i in 0..4u32 { let _ = g.block(11.0, 0.45 + i.to_f32() * 0.82, 0.55 - i.to_f32() * 0.07, 0.4, 1.0) }
+}
+
+/// The scene of the paper: a heavy steel block set down on a very soft cube.
+fn Game.set_paper(mut g: Game) {
+    g.world = table(5.6)
+    g.blobs.clear()
+    g.jelly(0, 0.0, 1.65, 1.6, 420.0, hue(0))
+    let _ = g.block(0.0, 4.4, 1.1, 0.85, 70.0)
+    let w = table(5.6)
+    let group = 900
+    let blob = w.soft_shape(0, 0.0, 1.65, 1.6, 0.26, 420.0 * g.stiffness, 1.1, group)
+    blob.color = hue(0)
+    g.others.clear()
+    g.others.push(move blob)
+    let b = box_body(0.0, 4.4, 1.1, 0.85, MAT_STEEL)
+    b.scale_mass(70.0 / b.mass)
+    b.kind = KIND_BLOCK
+    b.color = rgb(0x6b7486)
+    let _ = w.add(move b)
+    g.other = w
+}
+
+pub fn Game.new(level: u32) -> Game {
+    let g = Game { world: table(13.5), other: World.new() }
+    if level == 1 {
+        g.compare = true
+        g.set_paper()
+        g.camera = Camera { x: 0.0, y: 5.0, half: 7.0 }
+    } else {
+        g.set_table()
+        g.camera = Camera { x: 0.0, y: 6.0, half: 7.5 }
+    }
+    g.cursor = v2(-2.6, 5.5)
+    g
+}
+
+/// The particle of any jelly nearest to `at`, within reach.
+fn Game.near(g: Game, at: V2, reach: f32) -> u32 {
+    let best = NO
+    let least = reach
+    for i in 0..g.world.parts.len() {
+        let p = g.world.parts[i]
+        if !p.active || p.mass <= 0.0 { continue }
+        let d = p.p.sub(at).length()
+        if d < least {
+            least = d
+            best = i.to_u32()
+        }
+    }
+    best
+}
+
+fn Game.grab(mut g: Game, at: V2) -> Option<Hand> {
+    let block = NO
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if !b.active || b.mass <= 0.0 { continue }
+        let q = b.local(at)
+        if std.f32.abs(q.x) <= b.half.x + 0.15 && std.f32.abs(q.y) <= b.half.y + 0.15 { block = i.to_u32() }
+    }
+    if block != NO {
+        let j = g.world.pin(NO, BODY + block, at)
+        g.world.wake(block.to_u64())
+        g.world.events.push(Event { kind: EVENT_GRAB, strength: 1.0, p: at })
+        return .Some(Hand { active: true, hard: true, body: block, joint: j })
+    }
+    let at_particle = g.near(at, 0.55)
+    if at_particle == NO { return .None }
+    let group = g.world.parts[at_particle.to_u64()].group
+    let anchor = g.world.parts[at_particle.to_u64()].p
+    let hand = g.world.particle(anchor, 0.0, 0.05, 5)
+    g.world.parts[hand.to_u64()].collide = false
+    let link0 = g.world.links.len()
+    for i in 0..g.world.parts.len() {
+        let p = g.world.parts[i]
+        if !p.active || p.group != group || p.mass <= 0.0 { continue }
+        let d = p.p.sub(anchor).length()
+        if d < 0.95 {
+            let l = g.world.link(hand, i.to_u32(), 520.0 * p.mass * (1.0 - d / 1.05), false)
+            g.world.links[l.to_u64()].group = 5
+        }
+    }
+    g.world.events.push(Event { kind: EVENT_GRAB, strength: 1.0, p: at })
+    .Some(Hand { active: true, particle: hand, link0, link1: g.world.links.len() })
+}
+
+fn Game.drop_hand(mut g: Game, i: u64) {
+    if !g.hands[i].active { return }
+    g.hands[i].active = false
+    if g.hands[i].hard {
+        let j = g.hands[i].joint
+        g.world.joints[j].broken = true
+    } else {
+        let a = g.hands[i].link0
+        let b = g.hands[i].link1
+        for k in a..b { g.world.links[k].broken = true }
+        g.world.parts[g.hands[i].particle.to_u64()].active = false
+        g.world.elements_dirty = true
+    }
+}
+
+fn Game.carry(mut g: Game, i: u64, to: V2) {
+    if !g.hands[i].active || g.hands[i].pinned { return }
+    let inside = v2(clampf(to.x, -13.2, 13.2), clampf(to.y, 0.15, 17.6))
+    if g.hands[i].hard {
+        let j = g.hands[i].joint
+        let was = g.world.joints[j].ra
+        g.world.joints[j].ra = was.add(inside.sub(was).limit(0.45))
+        g.world.wake(g.hands[i].body.to_u64())
+    } else {
+        let k = g.hands[i].particle.to_u64()
+        let step = inside.sub(g.world.parts[k].p).limit(0.45)
+        g.world.parts[k].v = step.scale(1.0 / STEP)
+    }
+}
+
+fn Game.add_one(mut g: Game, at: V2) {
+    if g.compare || g.world.parts.len() > 3600 { return }
+    let shape = (g.rng.next() % 7).to_u32()
+    let size = g.rng.range(0.75, 1.3)
+    let mu = g.rng.range(90.0, 520.0)
+    g.spawned += 1
+    g.jelly(shape, clampf(at.x, -11.5, 11.5), clampf(at.y, size + 0.3, 16.0), size, mu, hue((g.rng.next() % 7).to_u32()))
+    g.world.events.push(Event { kind: EVENT_DROP, strength: 1.0, p: at })
+}
+
+fn Game.drop_block(mut g: Game, at: V2) {
+    let y = clampf(std.f32.max(at.y, 9.0), 1.0, 16.0)
+    if g.world.bodies.len() > 60 { return }
+    if g.compare { return }
+    let _ = g.block(clampf(at.x, -11.5, 11.5), y, 1.0, 0.75, 28.0)
+    g.world.events.push(Event { kind: EVENT_DROP, strength: 2.0, p: at })
+}
+
+fn Game.restiffen(mut g: Game, factor: f32) {
+    let next = clampf(g.stiffness * factor, 0.25, 6.0)
+    let k = next / g.stiffness
+    g.stiffness = next
+    for i in 0..g.world.tris.len() {
+        g.world.tris[i].mu *= k
+        g.world.tris[i].lambda *= k
+    }
+}
+
+fn Game.controls(mut g: Game, input: Input) {
+    let pointer = g.camera.unproject(input.mx, input.my)
+    let shift = v2(input.lx, input.ly)
+    if input.device != 1 && (pointer.sub(g.mouse).length() > 0.001 || input.down) { g.cursor = pointer }
+    g.mouse = pointer
+    if shift.length() > 0.05 { g.cursor = g.cursor.add(shift.scale(14.0 * input.dt)) }
+    g.cursor = v2(clampf(g.cursor.x, -13.2, 13.2), clampf(g.cursor.y, 0.1, 17.0))
+
+    let holding = input.down || input.has(BTN_A)
+    if g.hands.len() == 0 { g.hands.push(Hand {}) }
+    if g.hands.len() == 1 { g.hands.push(Hand {}) }
+    let main = g.hands[0].active && !g.hands[0].pinned
+    if holding && !main && (input.pressed || input.tapped(BTN_A)) {
+        // A new grab takes the free hand; a nail stays where it was left.
+        if g.hands[0].pinned && !g.hands[1].active {
+            let h = g.hands[0].particle
+            let _ = h
+        }
+        if g.hands[0].pinned {
+            if g.hands[1].pinned { g.drop_hand(1) }
+            if g.grab(g.cursor) is .Some(hand) { g.hands[1] = hand }
+        } else {
+            if g.grab(g.cursor) is .Some(hand) { g.hands[0] = hand }
+        }
+    }
+    let active: u64 = if g.hands[1].active && !g.hands[1].pinned { 1 } else { 0 }
+    // Right button or B while holding: leave the grip nailed there, to stretch from another point.
+    let nail = input.alt || (input.device == 1 && input.tapped(BTN_RB) && g.hands[active].active)
+    if nail && g.hands[active].active && !g.hands[active].pinned && holding {
+        g.hands[active].pinned = true
+    }
+    if holding { g.carry(active, g.cursor) } else {
+        for i in 0..2u64 {
+            if g.hands[i].active && !g.hands[i].pinned { g.drop_hand(i) }
+        }
+    }
+    // A second finger is a second hand.
+    if input.touches > 1 {
+        let second = g.camera.unproject(input.x2, input.y2)
+        if !g.hands[1].active { if g.grab(second) is .Some(hand) { g.hands[1] = hand } }
+        g.carry(1, second)
+    }
+    if input.tapped(BTN_X) { g.add_one(g.cursor) }
+    if input.tapped(BTN_B) {
+        if g.hands[0].pinned || g.hands[1].pinned {
+            g.drop_hand(0)
+            g.drop_hand(1)
+        } else {
+            g.drop_block(g.cursor)
+        }
+    }
+    if input.tapped(BTN_LB) { g.restiffen(0.7) }
+    if input.tapped(BTN_RB) && !nail { g.restiffen(1.4286) }
+    if input.tapped(BTN_UP) { g.world.gravity = std.f32.min(g.world.gravity + 3.0, 23.0) }
+    if input.tapped(BTN_DOWN) { g.world.gravity = std.f32.max(g.world.gravity - 3.0, 2.0) }
+}
+
+/// The common method of games, on the same scene: XPBD with the same number of iterations.
+fn World.xpbd_step(mut w: World) {
+    w.alpha = 0.0
+    w.detect()
+    let h = w.h
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        b.p0 = b.p
+        b.a0 = b.a
+        if b.mass > 0.0 {
+            b.v.y -= w.gravity * h
+            b.p = b.p.add(b.v.scale(h))
+            b.a += b.w * h
+        }
+        b.dp = b.p.sub(b.p0)
+        b.da = b.a - b.a0
+        w.bodies[i] = b
+    }
+    for i in 0..w.parts.len() {
+        let p = w.parts[i]
+        p.p0 = p.p
+        if p.mass > 0.0 {
+            p.v.y -= w.gravity * h
+            p.p = p.p.add(p.v.scale(h))
+        }
+        w.parts[i] = p
+    }
+    let hydro: Vec<f32> = Vec.filled(w.tris.len(), 0.0)
+    let shear: Vec<f32> = Vec.filled(w.tris.len(), 0.0)
+    for _ in 0..w.iterations {
+        for k in 0..w.tris.len() {
+            let t = w.tris[k]
+            for kind in 0..2u32 {
+                let a = t.a.to_u64()
+                let b = t.b.to_u64()
+                let c = t.c.to_u64()
+                let e1 = w.parts[b].p.sub(w.parts[a].p)
+                let e2 = w.parts[c].p.sub(w.parts[a].p)
+                let f1 = v2(e1.x * t.gb.x + e2.x * t.gc.x, e1.y * t.gb.x + e2.y * t.gc.x)
+                let f2 = v2(e1.x * t.gb.y + e2.x * t.gc.y, e1.y * t.gb.y + e2.y * t.gc.y)
+                let value: f32 = 0.0
+                let d1 = V2 {}
+                let d2 = V2 {}
+                if kind == 0 {
+                    value = f1.cross(f2) - (1.0 + t.mu / t.lambda)
+                    d1 = v2(f2.y, -f2.x)
+                    d2 = v2(-f1.y, f1.x)
+                } else {
+                    value = std.f32.sqrt(f1.dot(f1) + f2.dot(f2))
+                    d1 = f1.scale(1.0 / std.f32.max(value, 1.0e-6))
+                    d2 = f2.scale(1.0 / std.f32.max(value, 1.0e-6))
+                }
+                let gb = d1.scale(t.gb.x).add(d2.scale(t.gb.y))
+                let gc = d1.scale(t.gc.x).add(d2.scale(t.gc.y))
+                let ga = gb.add(gc).neg()
+                let wa = 1.0 / w.parts[a].mass
+                let wb = 1.0 / w.parts[b].mass
+                let wc = 1.0 / w.parts[c].mass
+                let compliance = 1.0 / ((if kind == 0 { t.lambda } else { t.mu }) * t.area * h * h)
+                let lambda = if kind == 0 { hydro[k] } else { shear[k] }
+                let delta = (-value - compliance * lambda) / (wa * ga.dot(ga) + wb * gb.dot(gb) + wc * gc.dot(gc) + compliance)
+                if kind == 0 { hydro[k] = lambda + delta } else { shear[k] = lambda + delta }
+                w.parts[a].p = w.parts[a].p.add(ga.scale(delta * wa))
+                w.parts[b].p = w.parts[b].p.add(gb.scale(delta * wb))
+                w.parts[c].p = w.parts[c].p.add(gc.scale(delta * wc))
+            }
+        }
+        for k in 0..w.contacts.len() { w.project(k) }
+    }
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.mass <= 0.0 { continue }
+        b.v = b.p.sub(b.p0).scale(0.995 / h).limit(30.0)
+        b.w = (b.a - b.a0) / h
+        w.bodies[i] = b
+    }
+    for i in 0..w.parts.len() {
+        let p = w.parts[i]
+        if p.mass <= 0.0 { continue }
+        p.v = p.p.sub(p.p0).scale(0.998 / h).limit(30.0)
+        if p.p.y < p.radius * 0.5 { p.p.y = p.radius * 0.5 }
+        w.parts[i] = p
+    }
+}
+
+/// Pushes the participants of a contact apart by their inverse masses.
+fn World.project(mut w: World, k: u64) {
+    let (gap, _) = w.constraint(k)
+    if gap >= 0.0 { return }
+    let c = w.contacts[k]
+    let ids: [u32; 3] = [c.i0, c.i1, c.i2]
+    let weights: [f32; 3] = [c.w0, c.w1, c.w2]
+    let turns: [f32; 3] = [c.rn0, c.rn1, 0.0]
+    let total: f32 = 0.0
+    for s in 0..3 {
+        let id = ids[s]
+        if id == NO { continue }
+        if id >= BODY {
+            let b = w.bodies[(id - BODY).to_u64()]
+            if b.mass > 0.0 { total += weights[s] * weights[s] / b.mass + turns[s] * turns[s] / b.inertia }
+        } else {
+            let p = w.parts[id.to_u64()]
+            if p.mass > 0.0 { total += weights[s] * weights[s] / p.mass }
+        }
+    }
+    if total <= 0.0 { return }
+    let push = -gap / total
+    for s in 0..3 {
+        let id = ids[s]
+        if id == NO { continue }
+        if id >= BODY {
+            let i = (id - BODY).to_u64()
+            let b = w.bodies[i]
+            if b.mass <= 0.0 { continue }
+            w.bodies[i].p = b.p.add(c.n.scale(push * weights[s] / b.mass))
+            w.bodies[i].a += push * turns[s] / b.inertia
+            w.bodies[i].dp = w.bodies[i].p.sub(b.p0)
+            w.bodies[i].da = w.bodies[i].a - b.a0
+        } else {
+            let i = id.to_u64()
+            let p = w.parts[i]
+            if p.mass <= 0.0 { continue }
+            w.parts[i].p = p.p.add(c.n.scale(push * weights[s] / p.mass))
+        }
+    }
+}
+
+fn Game.tick(mut g: Game, input: Input) {
+    g.controls(input)
+    g.world.step()
+    if g.compare {
+        g.other.xpbd_step()
+    }
+    g.sparks.tick(STEP, 11.0, 0.02)
+    // A jelly that lands hard squeals a little and splashes drops.
+    g.wobble += STEP
+    if g.wobble > 0.09 {
+        for k in 0..g.blobs.len() {
+            let first = g.blobs[k].first.to_u64()
+            let last = g.blobs[k].last.to_u64()
+            let jolt: f32 = 0.0
+            let at = V2 {}
+            for i in first..last {
+                let p = g.world.parts[i]
+                let d = p.v.sub(p.pv).length()
+                if d > jolt {
+                    jolt = d
+                    at = p.p
+                }
+            }
+            if jolt > 4.5 {
+                g.world.events.push(Event { kind: EVENT_SQUISH, strength: jolt, p: at, material: MAT_JELLY })
+                if jolt > 7.0 { g.sparks.burst(at, 7, 4.0, 0.09, g.blobs[k].color, FX_DOT, 0.7) }
+                g.wobble = 0.0
+            }
+        }
+    }
+}
+
+pub fn Game.frame(mut g: Game, input: Input, mut f: Frame) {
+    if input.tapped(BTN_Y) || input.tapped(BTN_BACK) {
+        let compare = if input.tapped(BTN_BACK) { !g.compare } else { g.compare }
+        let camera = g.camera
+        g = Game.new(if compare { 1 } else { 0 })
+        g.camera = camera
+        return
+    }
+    let steps = g.clock.steps(input.dt, STEP, 2)
+    let once = input
+    for n in 0..steps {
+        if n > 0 {
+            once.hit = 0
+            once.pressed = false
+        }
+        g.tick(once)
+    }
+    // A press between two steps must not get lost.
+    if steps == 0 && (input.pressed || input.hit != 0) {
+        g.tick(input)
+    }
+    for i in 0..g.world.events.len() { f.event(g.world.events[i], g.camera) }
+    g.world.events.clear()
+    let aspect = clampf(input.aspect, 0.45, 3.0)
+    let width: f32 = if g.compare { 24.6 } else { 27.0 }
+    let half = std.f32.max(width * 0.5 / aspect, if g.compare { 5.0f32 } else { 6.6 })
+    g.camera.aspect = aspect
+    g.camera.follow(0.0, half - 1.3, half, input.dt, 3.0)
+    g.render(mut f)
+}
+
+fn draw_table(w: World, mut f: Frame, alpha: f32, offset: f32) {
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if !b.active { continue }
+        let p = b.p0.lerp(b.p, alpha)
+        let a = b.a0 + (b.a - b.a0) * alpha
+        if b.kind == KIND_WALL {
+            quad(mut f.back, p.x + offset, p.y, b.half.x, b.half.y, a, Style { material: if b.half.y > 2.0 && b.half.x > 2.0 { 2u32 } else { 14u32 }, color: b.color, round: 0.08 })
+            continue
+        }
+        let s = Style { material: if b.kind == KIND_PLANK { 2u32 } else { 4u32 }, color: b.color, round: 0.1 }
+        quad(mut f.shapes, p.x + offset, p.y, b.half.x, b.half.y, a, s)
+        if b.kind == KIND_BLOCK && b.half.x > 0.9 {
+            // A handle and the weight stamped on it.
+            quad(mut f.shapes, p.x + offset - std.f32.sin(a) * (b.half.y + 0.14), p.y + std.f32.cos(a) * (b.half.y + 0.14), 0.34, 0.14, a, Style { material: 4, color: rgb(0x444c5c), round: 0.12 })
+            disc(mut f.shapes, p.x + offset, p.y, 0.34, a, Style { material: 10, color: rgb(0x39404e), shadow: 0.0 })
+            disc(mut f.shapes, p.x + offset, p.y, 0.17, a, Style { material: 13, color: rgb(0xffd36b), shadow: 0.0 })
+        }
+    }
+}
+
+fn World.draw_jellies(w: World, blobs: [Blob], mut f: Frame, alpha: f32, offset: f32) {
+    for i in 0..blobs.len() {
+        let start = f.mesh.len()
+        w.draw_blob(blobs[i], mut f.mesh, alpha)
+        if offset != 0.0 {
+            let k = start
+            while k < f.mesh.len() {
+                f.mesh[k] += offset
+                k += 7
+            }
+        }
+        // Eyes for the bears, the flan and the big cube.
+        let b = blobs[i]
+        let c = w.centre(b)
+        let gloss = V2 {}
+        let top: f32 = -1.0e9
+        for n in b.first..b.last {
+            let p = w.parts[n.to_u64()].p
+            let k = p.y - p.x * 0.6
+            if k > top {
+                top = k
+                gloss = p
+            }
+        }
+        let g = gloss.lerp(c, 0.28)
+        disc(mut f.front, g.x + offset, g.y, 0.13, 0.0, Style { material: 10, color: rgb(0xffffff), alpha: 0.6, shadow: 0.0 })
+        disc(mut f.front, g.x + offset + 0.24, g.y - 0.07, 0.06, 0.0, Style { material: 10, color: rgb(0xffffff), alpha: 0.5, shadow: 0.0 })
+        if i % 3 != 2 {
+            let speed = w.parts[b.first.to_u64()].v.length()
+            for side in [-1.0f32, 1.0] {
+                let e = v2(c.x + side * 0.27 + offset, c.y + 0.1)
+                if speed > 6.0 {
+                    quad(mut f.front, e.x, e.y, 0.13, 0.035, side * 0.5, Style { material: 10, color: rgb(0x2a1430), round: 0.03, shadow: 0.0 })
+                } else {
+                    disc(mut f.front, e.x, e.y, 0.1, 0.0, Style { material: 10, color: rgb(0x2a1430), shadow: 0.0 })
+                    disc(mut f.front, e.x - 0.03, e.y + 0.035, 0.035, 0.0, Style { material: 10, color: rgb(0xffffff), shadow: 0.0 })
+                }
+            }
+            if speed > 6.0 {
+                disc(mut f.front, c.x + offset, c.y - 0.22, 0.12, 0.0, Style { material: 10, color: rgb(0x5a1830), shadow: 0.0 })
+            } else {
+                line(mut f.lines, v2(c.x + offset - 0.14, c.y - 0.17), v2(c.x + offset, c.y - 0.24), 0.035, 0.035, rgb(0x2a1430), 1.0)
+                line(mut f.lines, v2(c.x + offset, c.y - 0.24), v2(c.x + offset + 0.14, c.y - 0.17), 0.035, 0.035, rgb(0x2a1430), 1.0)
+            }
+        }
+    }
+}
+
+fn Game.render(mut g: Game, mut f: Frame) {
+    let alpha = g.clock.alpha(STEP)
+    g.camera.write(mut f.camera, g.clock.time)
+    let offset: f32 = if g.compare { -6.2 } else { 0.0 }
+    draw_table(g.world, mut f, alpha, offset)
+    g.world.draw_jellies(g.blobs.view_of(), mut f, alpha, offset)
+    if g.compare {
+        draw_table(g.other, mut f, alpha, 6.2)
+        g.other.draw_jellies(g.others.view_of(), mut f, alpha, 6.2)
+    }
+    for i in 0..g.hands.len() {
+        if !g.hands[i].active { continue }
+        let p = if g.hands[i].hard { g.world.joints[g.hands[i].joint].ra } else { g.world.parts[g.hands[i].particle.to_u64()].p }
+        let pinned = g.hands[i].pinned
+        if pinned {
+            disc(mut f.front, p.x + offset, p.y, 0.2, 0.0, Style { material: 4, color: rgb(0xd9d9e6) })
+            disc(mut f.front, p.x + offset, p.y, 0.07, 0.0, Style { material: 10, color: rgb(0x55566a), shadow: 0.0 })
+        } else {
+            disc(mut f.front, p.x + offset, p.y, 0.22, 0.0, Style { material: 10, color: rgb(0xffffff), alpha: 0.55, glow: 0.4, shadow: 0.0 })
+        }
+    }
+    if !g.hands.is_empty() && !g.hands[0].active {
+        sprite(mut f.fx, v2(g.cursor.x + offset, g.cursor.y), 0.34, 0.0, rgb(0xffffff), 0.55, FX_RING, 1.0)
+    }
+    g.sparks.draw(mut f.fx)
+    f.hud[0] = g.world.parts.len().to_u32().to_f32()
+    f.hud[1] = g.world.tris.len().to_u32().to_f32()
+    f.hud[2] = g.blobs.len().to_u32().to_f32()
+    f.hud[3] = if g.world.all_finite() { 1.0 } else { 0.0 }
+    f.hud[4] = g.stiffness
+    f.hud[5] = g.world.gravity
+    f.hud[6] = if g.compare { 1.0 } else { 0.0 }
+    // Height of the soft cube under the block, for the comparison.
+    if g.compare && g.blobs.len() > 0 {
+        f.hud[7] = height(g.world, g.blobs[0])
+        f.hud[8] = height(g.other, g.others[0])
+    }
+}
+
+fn height(w: World, b: Blob) -> f32 {
+    let top: f32 = 0.0
+    for i in b.first..b.last { top = std.f32.max(top, w.parts[i.to_u64()].p.y) }
+    top
+}

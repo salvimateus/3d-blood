@@ -1,0 +1,62 @@
+namespace solid
+
+fn play(mut g: Game, steps: u32, input: Input) {
+    for _ in 0..steps {
+        g.tick(input)
+        g.world.events.clear()
+    }
+}
+
+fn check(w: World, label: str) {
+    let low: f32 = 1.0e9
+    let fastest: f32 = 0.0
+    for i in 0..w.parts.len() {
+        let p = w.parts[i]
+        if !p.active { continue }
+        low = std.f32.min(low, p.p.y)
+        fastest = std.f32.max(fastest, p.v.length())
+    }
+    // The area of the soft bodies says whether volume is kept.
+    let area: f32 = 0.0
+    let rest: f32 = 0.0
+    for k in 0..w.tris.len() {
+        let t = w.tris[k]
+        let a = w.parts[t.a.to_u64()].p
+        area += std.f32.abs(w.parts[t.b.to_u64()].p.sub(a).cross(w.parts[t.c.to_u64()].p.sub(a))) * 0.5
+        rest += t.area
+    }
+    let ratio = area / rest
+    let n = w.parts.len()
+    let _ = dbg("$label particles=$n low=$low fastest=$fastest area=$ratio")
+    assert(w.all_finite())
+    assert(low > -0.05)
+    assert(ratio > 0.8 && ratio < 1.15)
+}
+
+test "the table rests, keeps its volume and nothing passes the floor" {
+    let g = Game.new(0)
+    play(mut g, 300, Input {})
+    check(g.world, "rest")
+    for i in 0..4u32 {
+        g.drop_block(v2(-2.6 + i.to_f32(), 12.0))
+        play(mut g, 60, Input {})
+    }
+    for i in 0..6u32 {
+        g.add_one(v2(-4.0 + i.to_f32() * 1.5, 13.0))
+        play(mut g, 40, Input {})
+    }
+    play(mut g, 200, Input {})
+    check(g.world, "crowded")
+}
+
+test "the block of the paper rests on the soft cube with AVBD" {
+    let g = Game.new(1)
+    play(mut g, 420, Input {})
+    check(g.world, "paper")
+    let a = height(g.world, g.blobs[0])
+    let b = height(g.other, g.others[0])
+    let top = g.world.bodies[g.world.bodies.len() - 1].p.y
+    let other = g.other.bodies[g.other.bodies.len() - 1].p.y
+    let _ = dbg("avbd cube=$a block=$top  xpbd cube=$b block=$other")
+    assert(a > 1.2)
+}

@@ -200,6 +200,40 @@ pub fn World.soft_shape(mut w: World, shape: u32, x: f32, y: f32, size: f32, cel
             blob.outer.push(!full)
         }
     }
+    // Smooth the outline: each outer vertex goes toward its two neighbours along the skin, then back to the shape.
+    for _ in 0..3 {
+        let sum: Vec<V2> = Vec.filled(used.len(), V2 {})
+        let seen: Vec<u32> = Vec.filled(used.len(), 0)
+        for j in 0..n {
+            for i in 0..n {
+                if !inside[j * n + i] { continue }
+                let a = index[j * (n + 1) + i]
+                let b = index[j * (n + 1) + i + 1]
+                let c = index[(j + 1) * (n + 1) + i + 1]
+                let d = index[(j + 1) * (n + 1) + i]
+                let open: [bool; 4] = [j == 0 || !inside[(j - 1) * n + i], i + 1 >= n || !inside[j * n + i + 1], j + 1 >= n || !inside[(j + 1) * n + i], i == 0 || !inside[j * n + i - 1]]
+                let sides: [u32; 8] = [a, b, b, c, c, d, d, a]
+                for e in 0..4 {
+                    if !open[e] { continue }
+                    let from = sides[e * 2].to_u64()
+                    let to = sides[e * 2 + 1].to_u64()
+                    sum[from] = sum[from].add(used[to])
+                    seen[from] += 1
+                    sum[to] = sum[to].add(used[from])
+                    seen[to] += 1
+                }
+            }
+        }
+        for k in 0..used.len() {
+            if seen[k] == 0 { continue }
+            let mean = sum[k].scale(1.0 / seen[k].to_f32())
+            let p = used[k].lerp(mean, 0.55)
+            let d = outline(shape, p.scale(1.0 / size)) * size
+            let e = step * 0.1
+            let g = v2(outline(shape, p.add(v2(e, 0.0)).scale(1.0 / size)) * size - d, outline(shape, p.add(v2(0.0, e)).scale(1.0 / size)) * size - d).normal()
+            used[k] = p.sub(g.scale(clampf(d, -step * 0.2, step * 0.2)))
+        }
+    }
     let each = area * density / std.num.max(used.len(), 1).to_u32().to_f32()
     let radius = std.f32.min(step * 0.34, 0.09)
     for k in 0..used.len() {
