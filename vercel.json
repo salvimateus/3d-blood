@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "node tools/build-site.mjs",
+  "outputDirectory": "site",
+  "trailingSlash": true,
+  "redirects": [
+    { "source": "/2d/", "destination": "/", "permanent": false },
+    { "source": "/3d/", "destination": "/", "permanent": false },
+    { "source": "/filmes/", "destination": "/", "permanent": false }
+  ]
+}

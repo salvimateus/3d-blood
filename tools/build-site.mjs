@@ -64,5 +64,4 @@ for (const [, image] of page.matchAll(/\['\w+', '[^']+', '([\w-]+)'/g)) {
 copy('docs/logo.svg', 'docs/logo.svg');
 copy('LICENSE', 'LICENSE');
 writeFileSync(join(out, 'index.html'), page);
-writeFileSync(join(out, 'vercel.json'), `${JSON.stringify({ trailingSlash: true, redirects: ['/2d/', '/3d/', '/filmes/'].map((source) => ({ source, destination: '/', permanent: false })) }, null, 2)}\n`);
 console.log(`site/ is ready for ${address}`);

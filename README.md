@@ -56,7 +56,7 @@ This repository holds 3D and 2D experiments in the [Blood programming language](
 
 | | |
 |---|---|
-| [![The warrior with a red cape on the cliff](docs/media/warrior-film.webp)](https://salvi-blood.vercel.app/warrior-film/dist/warrior2.mp4) | [![A long cloth with many colors, twisted between two rings](docs/media/cloth.webp)](https://salvi-blood.vercel.app/docs/media/cloth.mp4) |
+| [![The warrior with a red cape on the cliff](docs/media/warrior-film.webp)](https://salvi-blood.vercel.app/filmes/guerreira.mp4) | [![A long cloth with many colors, twisted between two rings](docs/media/cloth.webp)](https://salvi-blood.vercel.app/filmes/tecido.mp4) |
 | **[Warrior film](warrior-film/)**: a 10 second shot. | **[Cloth](paper-cubic-barrier/)**: cloth with contact, simulated offline. |
 | [![A waterfall below a dam, in a green valley with pine trees](docs/media/valley.webp)](https://salvi-blood.vercel.app/3d/vale/) | |
 | **[Valley](valley-water/)**: open the gate of a lake and see the water run down. | |
