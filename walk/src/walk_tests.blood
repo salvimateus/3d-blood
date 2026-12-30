@@ -110,3 +110,69 @@ test "a pushed body steps to recover, a hard blow drops it and it gets up" {
         assert(w.mode == WALKING)
     }
 }
+
+test "a climber meets the cave wall at an angle and walks on the roof" {
+    let ground = Ground { terrain: canyon() }
+    for yaw in [-1.57f32, -1.0, -0.6, -0.25, 0.0] {
+        let w = Walker.new(ground, 2, v3(17.0, 0.0, -3.6), v3(std.f32.cos(yaw), 0.0, std.f32.sin(yaw)), species(2).pairs, 1.0)
+        w.manual = true
+        let roof: u32 = 0
+        for _ in 0..1500 {
+            let want = w.heading.scale(species(2).walk)
+            w.step(ground, want)
+            if w.up.y < -0.8 && w.p.y > 3.0 { roof += 1 }
+        }
+        assert(roof > 30)
+        assert(w.falls == 0)
+    }
+}
+
+test "a ball finds a running body: one staggers it, a second one drops it" {
+    for kind in 0..5 {
+        let w = World.new(kind.to_u32())
+        let c = Controls { move_y: 1.0, speed: 0.6 }
+        for _ in 0..90 { w.frame(c) }
+        for shot in 0..2 {
+            let eye = w.target.add(w.back().scale(5.0))
+            w.throw_ball(eye, w.target.sub(eye))
+            let hit: bool = false
+            for _ in 0..30 {
+                w.frame(c)
+                for i in 0..w.events.len() {
+                    if w.events[i].kind == EVENT_HIT { hit = true }
+                }
+                w.events.clear()
+            }
+            assert(hit)
+            if shot == 0 { assert(w.walkers[0].mode == WALKING) }
+        }
+        assert(w.walkers[0].falls > 0)
+    }
+}
+
+test "the crowd stands around the player and walks with it" {
+    let w = World.new(0)
+    let c = Controls { move_y: 1.0, speed: 0.4, crowd: true }
+    for _ in 0..300 { w.frame(c) }
+    let near: u32 = 0
+    for i in 1..w.walkers.len() {
+        if w.walkers[i].p.sub(w.walkers[0].p).length() < 6.0 { near += 1 }
+    }
+    assert(near >= 12)
+}
+
+test "a runner stops at the end wall and the crowd stands on this side of it" {
+    let w = World.new(0)
+    w.walkers[0].p = v3(15.0, w.walkers[0].p.y, 0.5)
+    let c = Controls { move_y: 1.0, run: true }
+    for _ in 0..240 { w.frame(c) }
+    assert(w.walkers[0].p.x <= 18.9)
+    w.frame(Controls { crowd: true })
+    for _ in 0..180 { w.frame(Controls { move_y: 1.0, crowd: true }) }
+    let near: u32 = 0
+    for i in 1..w.walkers.len() {
+        assert(w.walkers[i].p.x < 19.2)
+        if w.walkers[i].p.sub(w.walkers[0].p).length() < 6.0 { near += 1 }
+    }
+    assert(near >= 12)
+}

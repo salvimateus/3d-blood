@@ -63,7 +63,6 @@ pub struct World {
     leg: f32 = 1.0
     pairs: u32 = 1
     crowd: bool = false
-    goals: Vec<V3> = []
     patience: Vec<f32> = []
     events: Vec<Event> = []
     drops: Vec<Rock> = []
@@ -73,6 +72,8 @@ pub struct World {
     behind: f32 = -1.5708
     orbit: f32 = 0.95
     pitch: f32 = 0.3
+    /// The camera goes down while the walker is upside down.
+    droop: f32 = 0.0
     distance: f32 = 5.0
     zoom: f32 = 1.0
     pending: f32 = 0.0
@@ -102,7 +103,6 @@ fn bridge_rest(n: u64) -> V3 {
 
 pub fn World.reset(mut w: World) {
     w.walkers.clear()
-    w.goals.clear()
     w.patience.clear()
     w.rocks.clear()
     w.bridge.clear()
@@ -122,7 +122,6 @@ pub fn World.reset(mut w: World) {
     }
     let first = Walker.new(w.ground, w.kind, camp(), v3(1.0, 0.0, 0.0), w.pairs, w.leg)
     w.walkers.push(first)
-    w.goals.push(camp())
     w.patience.push(0.0)
     if w.crowd { w.gather() }
     w.target = w.walkers[0].p
@@ -150,15 +149,42 @@ fn World.add_rock(mut w: World, at: V3, r: f32, v: V3, ball: bool) {
     w.ground.moving.push(Collider { round: true, p: at, half: v3(r, 0.0, 0.0) })
 }
 
-/// Many walk together.
+/// The floor under the player, also when it stands on a wall or on the roof.
+fn World.floor_below(w: World) -> V3 {
+    let p = w.walkers[0].p
+    let (hit, on, _) = w.ground.cast(p, v3(0.0, -1.0, 0.0), 9.0)
+    if hit { on } else { p }
+}
+
+/// A free spot on firm ground near the player.
+fn World.spot(mut w: World) -> (bool, V3) {
+    let middle = w.floor_below()
+    for _ in 0..32 {
+        let turn = w.random() * 6.2831853
+        let out = 1.8 + w.random() * 3.2
+        let x = middle.x + std.f32.cos(turn) * out
+        let z = middle.z + std.f32.sin(turn) * out
+        if x < -19.6 || x > 18.7 || std.f32.abs(z) > 6.2 { continue }
+        let (hit, on, _) = w.ground.cast(v3(x, middle.y + 2.0, z), v3(0.0, -1.0, 0.0), 4.0)
+        if !hit || w.ground.normal(on).y < 0.8 || std.f32.abs(on.y - middle.y) > 1.1 || on.y < WATER_LEVEL - 0.1 { continue }
+        if w.ground.distance(on.add(v3(0.0, 0.6, 0.0))) < 0.35 { continue }
+        let free: bool = true
+        for i in 0..w.walkers.len() {
+            if w.walkers[i].p.sub(on).length() < 0.9 { free = false }
+        }
+        if free { return (true, on) }
+    }
+    (false, middle)
+}
+
+/// Many walk together: they start around the player, in mixed types.
 fn World.gather(mut w: World) {
     for i in 1..CROWD {
         let kind = (i % SPECIES.to_u64()).to_u32()
-        let at = v3(-18.0 + chance(i + 5) * 10.0, 0.0, -4.5 + chance(i + 25) * 9.0)
-        let heading = v3(1.0, 0.0, chance(i + 45) - 0.5)
-        let scale: f32 = 0.75 + chance(i + 65) * 0.3
-        w.walkers.push(Walker.new(w.ground, kind, at, heading, species(kind).pairs, scale))
-        w.goals.push(at)
+        let (_, at) = w.spot()
+        let heading = w.walkers[0].heading
+        let scale: f32 = 0.7 + chance(i + 65) * 0.25
+        w.walkers.push(Walker.new(w.ground, kind, at, flat_of(heading), species(kind).pairs, scale))
         w.patience.push(0.0)
     }
 }
@@ -170,7 +196,6 @@ pub fn World.set_crowd(mut w: World, crowd: bool) {
         w.gather()
     } else {
         w.walkers.truncate(1)
-        w.goals.truncate(1)
         w.patience.truncate(1)
     }
 }
@@ -357,7 +382,8 @@ fn World.collide(mut w: World) {
                     let mass: f32 = if r.ball { 16.0 } else { r.r * r.r * r.r * 900.0 }
                     // Only a thing that flies or rolls at a body is a blow; a body that walks into a rock shoves it.
                     if closing < -2.0 && incoming < -1.5 {
-                        w.walkers[i].push(n.scale(closing * mass), r.p)
+                        let blow = if r.ball { w.blow(i, n.scale(-1.0)) } else { n.scale(closing * mass) }
+                        w.walkers[i].push(blow, r.p)
                         w.emit(EVENT_HIT, clampf(-closing / 14.0, 0.1, 1.0), 0, r.p)
                     } else {
                         w.walkers[i].push(n.scale(closing * mass * 0.3), r.p)
@@ -384,17 +410,40 @@ fn World.collide(mut w: World) {
     }
 }
 
-/// Where a walker without a player goes next.
+/// A companion keeps its place around the player and walks with it.
 fn World.mind(mut w: World, i: u64) -> V3 {
-    let p = w.walkers[i].p
-    let away = w.goals[i].sub(p)
+    let heading = flat_of(w.walkers[0].heading)
+    let side = v3(-heading.z, 0.0, heading.x)
+    let turn = i.to_u32().to_f32() * 2.3999632
+    // The tall ones stand farther out, so that they do not hide the player.
+    let far: f32 = if w.walkers[i].spec.height > w.walkers[0].spec.height * 1.3 { 1.6 } else { 0.0 }
+    let out = 1.9 + far + std.f32.sqrt(i.to_u32().to_f32() / CROWD.to_u32().to_f32()) * 3.0
+    let goal = w.walkers[0].p.add(heading.scale(std.f32.cos(turn) * out * 1.2)).add(side.scale(std.f32.sin(turn) * out))
+    goal.x = clampf(goal.x, -19.0, 18.5)
+    goal.z = clampf(goal.z, -6.2, 6.2)
+    let away = goal.sub(w.walkers[i].p)
     away.y = 0.0
-    w.patience[i] -= STEP
-    if w.patience[i] <= 0.0 || away.length() < 0.6 {
-        w.goals[i] = v3(-18.0 + w.random() * 16.0, 0.0, -4.5 + w.random() * 9.0)
-        w.patience[i] = 6.0 + w.random() * 8.0
+    // Left behind by a rock, a wall or the water: it comes back near the player.
+    if away.length() > 3.5 { w.patience[i] += STEP } else { w.patience[i] = 0.0 }
+    if w.patience[i] > 2.5 || away.length() > 9.0 {
+        w.patience[i] = 0.0
+        let (found, at) = w.spot()
+        if found {
+            let kind = w.walkers[i].kind
+            let pairs = w.walkers[i].pairs
+            let leg = w.walkers[i].leg_scale
+            w.walkers[i] = Walker.new(w.ground, kind, at, heading, pairs, leg)
+            return V3 {}
+        }
     }
-    away.normal().scale(w.walkers[i].spec.walk * 0.8)
+    let lead = w.walkers[0].v
+    lead.y = 0.0
+    let near = away.length() < 0.45
+    let want = if near { lead } else { lead.add(away.scale(1.4)) }
+    let top = w.walkers[i].spec.top * 1.15
+    let speed = want.length()
+    if speed < 0.12 { return V3 {} }
+    want.scale(std.f32.min(speed, top) / speed)
 }
 
 fn World.splash(mut w: World, at: V3, size: f32) {
@@ -425,7 +474,16 @@ fn World.tick(mut w: World, wish: V3) {
     for i in 0..w.walkers.len() {
         let want: V3 = if i == 0 { wish } else { w.mind(i) }
         let was = w.walkers[i].mode
+        w.walkers[i].shaken = std.f32.max(w.walkers[i].shaken - STEP * 0.4, 0.0)
         w.walkers[i].step(w.ground, want)
+        // The end walls of the canyon: only a climber goes up them.
+        if !w.walkers[i].spec.climber && w.walkers[i].mode == WALKING {
+            let x = clampf(w.walkers[i].p.x, -19.3, 18.6)
+            if x != w.walkers[i].p.x {
+                w.walkers[i].p.x = x
+                w.walkers[i].v.x = 0.0
+            }
+        }
         if was != FALLEN && w.walkers[i].mode == FALLEN { w.emit(EVENT_FALL, 1.0, 0, w.walkers[i].p) }
         for k in 0..w.walkers[i].landed.len() {
             let at = w.walkers[i].landed[k]
@@ -458,11 +516,44 @@ fn World.tick(mut w: World, wish: V3) {
     w.collide()
 }
 
+/// The momentum of a ball, measured against what this body can step out of.
+fn World.blow(mut w: World, i: u64, away: V3) -> V3 {
+    let spec = w.walkers[i].spec
+    let longest = spec.height * 0.65 * (1.0 + 0.3 * (w.walkers[i].pairs.to_f32() - 1.0))
+    let speed = longest / std.f32.sqrt(spec.height / G) * (0.66 + w.walkers[i].shaken * 0.6)
+    w.walkers[i].shaken += 1.0
+    let along = flat(away, w.walkers[i].up)
+    let dir = if along.length() > 0.05 { along.normal() } else { w.walkers[i].right() }
+    dir.scale(speed * spec.mass * w.walkers[i].leg_scale)
+}
+
+/// The walker that the ray points at, else the player.
+fn World.aimed(w: World, origin: V3, dir: V3) -> u64 {
+    let ray = dir.normal()
+    let best: u64 = 0
+    let near: f32 = 0.9
+    for i in 0..w.walkers.len() {
+        let to = w.walkers[i].p.sub(origin)
+        let off = to.sub(ray.scale(to.dot(ray))).length()
+        if off < near {
+            near = off
+            best = i
+        }
+    }
+    best
+}
+
+/// A ball leaves the side of the camera and leads its target, so that it arrives where the body will be.
 pub fn World.throw_ball(mut w: World, origin: V3, dir: V3) {
-    // The ball starts near the walkers' distance and flies along the ray.
-    let start = origin.add(dir.scale(std.f32.max(origin.sub(w.target).length() - 3.5, 0.5)))
-    // Just enough to make up for the drop on the way.
-    let aim = dir.scale(14.0).add(v3(0.0, 1.0, 0.0))
+    let i = w.aimed(origin, dir)
+    let p = w.walkers[i].joints[2]
+    let v = w.walkers[i].v
+    let from = origin.sub(p)
+    let reach = clampf(from.length() - 0.3, 0.8, 3.0)
+    let start = p.add(from.normal().scale(reach)).add(v3(0.0, 0.2, 0.0))
+    let time = p.sub(start).length() / 13.0
+    let at = p.add(v.scale(time))
+    let aim = at.sub(start).scale(1.0 / time).add(v3(0.0, G * time * 0.5, 0.0))
     w.add_rock(start, 0.17, aim, true)
     w.emit(EVENT_THROW, 0.6, 0, start)
 }
@@ -472,6 +563,12 @@ pub fn World.drop_rock(mut w: World, origin: V3, dir: V3) {
     if !hit { return }
     let r = 0.2 + w.random() * 0.22
     w.add_rock(p.add(v3(0.0, r + 1.6, 0.0)), r, V3 {}, false)
+}
+
+/// From the target towards the camera.
+pub fn World.back(w: World) -> V3 {
+    let pitch = w.pitch - w.droop
+    v3(std.f32.sin(w.yaw) * std.f32.cos(pitch), std.f32.sin(pitch), std.f32.cos(w.yaw) * std.f32.cos(pitch))
 }
 
 /// One frame of the display.
@@ -519,10 +616,20 @@ pub fn World.frame(mut w: World, c: Controls) {
     let walker = w.walkers[0].p
     w.target = w.target.lerp(walker.add(v3(0.0, 0.15, 0.0)), clampf(c.dt * 4.5, 0.0, 1.0))
     let size = 2.4 + w.walkers[0].reach() * 1.9
-    let want = size * w.zoom
-    let back = v3(std.f32.sin(w.yaw) * std.f32.cos(w.pitch), std.f32.sin(w.pitch), std.f32.cos(w.yaw) * std.f32.cos(w.pitch))
+    let want = size * w.zoom * (if w.crowd { 1.35 } else { 1.0 })
+    let back = w.back()
     let free = want
     let (hit, at, _) = w.ground.cast(w.target.add(back.scale(0.6)), back, want)
     if hit { free = std.f32.max(at.sub(w.target).length() - 0.3, 1.4) }
     w.distance += (free - w.distance) * clampf(c.dt * (if free < w.distance { 7.0 } else { 1.6 }), 0.0, 1.0)
+    let under = clampf(-w.walkers[0].up.y, 0.0, 1.0) * 0.55
+    // Beside an end wall it rises, to stay on this side of the rock.
+    let side = std.f32.sin(w.yaw)
+    let gap = if side > 0.0 { 19.0 - w.target.x } else { w.target.x + 19.5 }
+    let room = gap / std.f32.max(std.f32.abs(side) * 1.9, 0.01)
+    let lift: f32 = 0.0
+    if room < 1.0 { lift = std.f32.max(std.f32.acos(clampf(room, 0.2, 1.0)) - w.pitch, 0.0) }
+    // Over the heads of the crowd.
+    if w.crowd { lift = std.f32.max(lift, 0.22) }
+    w.droop += (under - lift - w.droop) * clampf(c.dt * 2.0, 0.0, 1.0)
 }

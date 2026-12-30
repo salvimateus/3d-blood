@@ -224,7 +224,13 @@ function main() {
   }
 
   const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+  let invited = -1;
   function status() {
+    // Once for each body, at the mouth of the cave.
+    if (hud[10] > 13.8 && hud[12] < 1.5 && invited !== hud[0]) {
+      invited = hud[0];
+      toast(hud[0] === 2 || hud[0] === 3 ? 'Siga as setas: suba a parede e ande no teto' : 'Caverna: escolha a aranha para andar no teto');
+    }
     const family = hud[1] === 1 ? 0 : hud[1] === 2 ? 1 : 2;
     set('status', `${NAMES[hud[0]]} · ${MODES[hud[4]] || (hud[3] < 0.08 ? 'parado' : GAITS[family][hud[5]])} · ${hud[3].toFixed(1)} m/s · quedas ${hud[6]}`);
   }

@@ -396,7 +396,30 @@ pub fn World.draw(w: World, mut b: Batch, mut trunks: [f32]) -> u32 {
         let at = v3(-17.2 + std.f32.sin(t * 2.1 + n.to_u32().to_f32()) * 0.07, 0.14 + h * 0.45, -1.4 + std.f32.cos(t * 1.7) * 0.07)
         b.orb(at, 0.09 * (1.0 - h), v3(2.4, 1.2 - h * 0.8, 0.2), LOOK_GLOW)
     }
+    b.invite(w)
     drawn
+}
+
+/// Soft arrows of light up the back wall of the cave: they ask a climber to go up and along the roof.
+fn Batch.invite(mut b: Batch, w: World) {
+    for n in 0..4 {
+        let t = w.time * 0.9 - n.to_u32().to_f32() * 0.7
+        let glow = 0.25 + 0.75 * std.f32.max(std.f32.sin(t * 2.2), 0.0)
+        let y = 0.8 + n.to_u32().to_f32() * 0.8
+        let (hit, p, _) = w.ground.cast(v3(16.6, y, -3.0), v3(0.0, 0.0, -1.0), 6.0)
+        if !hit { continue }
+        let tip = p.add(v3(0.0, 0.26, 0.12))
+        let color = v3(1.9, 1.35, 0.5).scale(glow)
+        for side in [-1.0f32, 1.0] {
+            b.seg(p.add(v3(side * 0.34, -0.04, 0.12)), tip, 0.035, 0.035, color, LOOK_GLOW, v3(0.0, 0.0, 1.0))
+        }
+    }
+    // A lantern at the entrance.
+    let (hit, on, _) = w.ground.cast(v3(14.4, 3.0, -4.6), v3(0.0, -1.0, 0.0), 6.0)
+    if hit {
+        b.seg(on, on.add(v3(0.0, 0.8, 0.0)), 0.03, 0.025, rgb(0x4a3020), LOOK_PLANK, v3(1.0, 0.0, 0.0))
+        b.orb(on.add(v3(0.0, 0.88, 0.0)), 0.11 + std.f32.sin(w.time * 2.0) * 0.008, v3(2.3, 1.5, 0.55), LOOK_GLOW)
+    }
 }
 
 fn cross_column(mut m: [f32], col: u64, a: f32, b: f32, c: f32, d: f32) {
@@ -409,7 +432,7 @@ fn cross_column(mut m: [f32], col: u64, a: f32, b: f32, c: f32, d: f32) {
 /// The view of the camera and the matrix of the sun. See render.js for the layout.
 pub fn World.view(w: World, aspect: f32, mut out: [f32]) {
     if out.len() < 48 { return }
-    let back = v3(std.f32.sin(w.yaw) * std.f32.cos(w.pitch), std.f32.sin(w.pitch), std.f32.cos(w.yaw) * std.f32.cos(w.pitch))
+    let back = w.back()
     // A narrow screen steps back to keep the body in view.
     let distance = w.distance * std.f32.max(1.0, 1.1 / std.f32.max(aspect, 0.4))
     let eye = w.target.add(back.scale(distance))

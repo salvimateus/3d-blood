@@ -40,7 +40,7 @@ This repository holds 3D and 2D experiments in the [Blood programming language](
 | **[Slime](slime/)**: swallow things, grow and find your way through a room. | **[Jelly](jelly/)**: grab, stretch and throw elastic jellies. |
 | [![A bust with long wavy auburn hair](docs/media/hair.webp)](https://salvi-blood.vercel.app/3d/cabelo/) | [![A test dummy that kicks above its hip in a gym](docs/media/trained-character.webp)](https://salvi-blood.vercel.app/3d/boneco/) |
 | **[Hair](paper-hair/)**: a salon with strand hair that reacts to wind and motion. | **[Trained character](paper-add/)**: a dummy that walks, runs, punches and kicks with a learned policy. |
-| [![A large hairy spider that walks over rocks in a canyon](docs/media/caminhada-3d.webp)](https://salvi-blood.vercel.app/3d/caminhada/) | |
+| [![Robots, large spiders and beetles that walk together in a canyon](docs/media/caminhada-3d.webp)](https://salvi-blood.vercel.app/3d/caminhada/) | |
 | **[Walkers](walk/)**: a robot, a goat, a spider, a beetle and a tall wanderer choose each step in a canyon, with no training. | |
 
 ### 3D scenes

@@ -77,6 +77,8 @@ pub struct Walker {
     manual: bool = false
     helm: f32 = 0.0
     wet: bool = false
+    /// Balls taken a short time ago: the next one throws harder.
+    shaken: f32 = 0.0
     /// Seconds since it was made, for breathing and the idle look.
     age: f32 = 0.0
     capture: V3 = V3 {}
@@ -526,10 +528,24 @@ fn Walker.balance(mut w: Walker, ground: Ground, dt: f32) {
         if w.pairs == 1 { want = world.add(flat(w.v, world).scale(0.05)) }
         want = want.normal()
     }
+    // A climber leans early on the surface that it walks into, so that an inner corner does not hold it.
+    if s.climber && flat(w.v, w.up).length() > 0.02 {
+        let reach = s.height * 1.6 + s.girth * w.leg_scale
+        let (ahead, on, _) = ground.cast(w.p, w.heading, reach)
+        if ahead {
+            let near = clampf(1.0 - on.sub(w.p).length() / reach, 0.0, 1.0)
+            want = want.lerp(ground.normal(on), clampf(near * 1.6, 0.0, 0.8)).normal()
+        }
+    }
     let old = w.up
     w.up = old.lerp(want, clampf(dt * (if s.climber { 9.0 } else { 6.0 }), 0.0, 1.0)).normal()
     w.heading = flat(carry(w.heading, old, w.up), w.up).normal()
     if s.climber { w.v = carry(w.v, old, w.up) }
+    // Met at an angle, a wall turns a climber upwards; on the wall it walks as it likes.
+    if s.climber && w.manual && w.up.y > 0.15 && w.up.y < 0.65 && w.heading.y > 0.08 && std.f32.abs(w.helm) < 0.1 {
+        let rise = flat(v3(0.0, 1.0, 0.0), w.up).normal()
+        w.heading = w.heading.lerp(rise, clampf(dt * 5.0, 0.0, 1.0)).normal()
+    }
 
     // The velocity lies on the surface; the spring alone moves the body towards it or away.
     if !s.climber { w.v = flat(w.v, w.up) }
