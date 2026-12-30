@@ -374,7 +374,7 @@ function start() {
     input.view.set([sceneDt, dt, aspect(), quality.rich, move.yaw, move.pitch, move.zoom, move.right * pan, move.forward * pan, 16]);
     move.yaw = move.pitch = move.right = move.forward = 0;
     move.zoom = 1;
-    wasm.valley_frame(world, ...input.args, ...engine.state.args, ...engine.bed.args, ...drops.args, ...fall.args, ...bodies.args, ...tiles.args, ...camera.args, ...info.args);
+    wasm.valley_frame(world, ...input.args, ...engine.state.args, ...engine.extra.args, ...engine.bed.args, ...drops.args, ...fall.args, ...bodies.args, ...tiles.args, ...camera.args, ...info.args);
     const [count, fallRows, bodyCount, tileCount, mode, front, energy, gateDistance, fallDistance] = info.view;
     dropCount = count;
     cameraMode = mode;

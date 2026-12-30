@@ -166,7 +166,7 @@ pub fn ground(x: f32, z: f32) -> f32 {
     if x < DAM_X + 0.5 {
         h = lo(h, bowl(upper, 20.6, 25.7, 17.0))
     }
-    let lower = ellipse(x, z, 188.0, 56.0, 24.0, 33.0) + wobble
+    let lower = ellipse(x, z, 188.0, 56.0, 20.0, 27.0) + wobble
     if x >= cliff_at(z) {
         h = lo(h, bowl(lower, 0.1, 3.8, 15.0))
     }
@@ -290,8 +290,8 @@ pub fn fixed_rocks() -> Vec<Rock> {
         let lower = k % 2 == 0
         let angle = hashf(seed, 1, 9) * 6.28318
         let ring = mixf(0.92, 1.18, hashf(seed, 2, 9))
-        let x = (if lower { 188.0 } else { 28.0 }) + std.f32.cos(angle) * ring * (if lower { 24.0 } else { 20.5 })
-        let z = (if lower { 56.0 } else { 55.0 }) + std.f32.sin(angle) * ring * (if lower { 33.0 } else { 25.0 })
+        let x = (if lower { 188.0 } else { 28.0 }) + std.f32.cos(angle) * ring * (if lower { 20.0 } else { 20.5 })
+        let z = (if lower { 56.0 } else { 55.0 }) + std.f32.sin(angle) * ring * (if lower { 27.0 } else { 25.0 })
         if x < 4.0 || x > 216.0 || (x > 42.0 && x < 170.0) { continue }
         let big = hashf(seed, 3, 9)
         out.push(make_rock(x, z, 0.3 + big * big * big * 1.7, seed, 0.4))

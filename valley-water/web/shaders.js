@@ -176,6 +176,7 @@ void main() {
     mud = mix(mud, vec3(0.075, 0.048, 0.03), crack);
     land = mix(land, mud, basin * (1.0 - smoothstep(0.2, 0.4, slope)));
     albedo = mix(land, rock, wall);
+    albedo = mix(albedo, vec3(0.028, 0.03, 0.026), smoothstep(0.08, 0.9, depth) * basin);
     n = normalize(mix(n, face_, wall));
     steep = max(steep, wall);
     n = bump(n, p, 0.55, mix(1.1, 2.6, steep));
@@ -233,6 +234,15 @@ void main() {
   if (vMaterial == 6 && abs(fract(vColor.x * 10.0)) < 0.01) {
     float r = length(vRest.yz);
     albedo = mix(vec3(0.34, 0.23, 0.12), vec3(0.20, 0.13, 0.065), step(0.55, fract(r * 17.0)));
+  }
+
+  float close = 1.0 - smoothstep(14.0, 46.0, length(uEye - p));
+  if (close > 0.0 && (vMaterial <= 1 || vMaterial == 4)) {
+    vec4 g1 = tri(p, n, 1.9);
+    vec4 g2 = tri(p, n, 5.3);
+    float grain = (g1.r - 0.5) + (g1.g - 0.5) + (g2.r - 0.5) + (g2.g - 0.5);
+    albedo *= 1.0 + clamp(grain * 1.5, -0.55, 0.7) * close;
+    n = normalize(n + vec3(g2.r - 0.5, 0.0, g2.g - 0.5) * close * 0.9);
   }
 
   // Ground that the water touched stays dark; near water it also shines.
@@ -388,7 +398,7 @@ void main() {
   if (vWorld.x > uLip && vWorld.x < uLip + uGrid.z) discard;
   // A wall of water between two levels is not a surface.
   vec3 flat_ = cross(dFdx(vWorld), dFdy(vWorld));
-  if (abs(flat_.y) < 0.4 * length(flat_) && depth > 1.5) discard;
+  if (abs(flat_.y) < 0.4 * length(flat_) && depth > 1.5 && abs(vWorld.x - uLip) < 5.0) discard;
 
   vec2 flow = vFlow.xy;
   float speed = length(flow);
@@ -401,7 +411,7 @@ void main() {
   vec4 w4 = texture(uNoise, p * 0.87 - vec2(uTime * 0.019, -uTime * 0.014));
   float racing = smoothstep(0.25, 4.0, speed);
   vec2 slope = (w1.rg - 0.5) * (0.06 + 0.5 * racing) + (w2.rg - 0.5) * (0.04 + 0.42 * racing)
-    + (w3.rg - 0.5) * 0.055 + (w4.rg - 0.5) * 0.04;
+    + (w3.rg - 0.5) * 0.11 + (w4.rg - 0.5) * 0.085;
   slope *= smoothstep(0.0, 0.15, depth);
   vec3 n = normalize(vNormal + vec3(-slope.x, 0.0, -slope.y));
 
@@ -417,8 +427,11 @@ void main() {
 
   float shadow = sunlight(vWorld, vec3(0.0, 1.0, 0.0));
   vec3 light = SUN_COLOR * max(uSun.y, 0.0) * (0.35 + 0.65 * shadow) + vec3(0.34, 0.46, 0.68);
-  vec3 absorb = mix(vec3(0.55, 0.17, 0.13), vec3(1.5, 2.0, 3.0), mud);
-  vec3 scatter = mix(vec3(0.010, 0.072, 0.078), vec3(0.14, 0.082, 0.034), mud);
+  vec3 absorb = mix(vec3(0.55, 0.17, 0.13), vec3(0.75, 1.05, 1.7), mud);
+  vec3 scatter = mix(vec3(0.010, 0.072, 0.078), vec3(0.055, 0.033, 0.015), mud);
+  float deep = smoothstep(0.45, 1.4, depth) * (1.0 - mud);
+  absorb *= 1.0 + deep * 1.6;
+  scatter = mix(scatter, vec3(0.008, 0.05, 0.078), deep);
   vec3 through = exp(-absorb * thick);
   vec3 body = texture(uScene, bend).rgb * through + scatter * light * (1.0 - through);
 
@@ -463,7 +476,7 @@ void main() {
     float torn = (patches - 0.47) * 2.3 + (grain - 0.47) * 0.8 + (lace - 0.4) * 0.35 + 0.5;
     float cover = smoothstep(1.08 - foam * 0.86, 1.48 - foam * 0.78, torn);
     cover *= 0.42 + 0.45 * smoothstep(0.1, 0.9, foam) + 0.3 * (grain - 0.5);
-    vec3 white = mix(vec3(0.83, 0.87, 0.88), vec3(0.50, 0.37, 0.23), mud * 0.8);
+    vec3 white = mix(vec3(0.83, 0.87, 0.88), vec3(0.62, 0.55, 0.43), mud * 0.8);
     white *= (SUN_COLOR * (0.22 + 0.2 * max(dot(n, uSun), 0.0)) * (0.3 + 0.7 * shadow) + vec3(0.28, 0.34, 0.45)) * (0.82 + 0.3 * grain);
     c = mix(c, white, cover);
   }
@@ -528,7 +541,12 @@ void main() {
   // Close to the eye a drop would read as a flake.
   float size = aPlace.w * clamp(length(to) / 22.0, 0.3, 1.0);
   vec3 along = up * size, across = right * size;
-  if (kind != 1.0) {
+  if (kind == 3.0) {
+    // A leaf lies flat on the water.
+    float a = aMove.y;
+    across = vec3(cos(a), 0.0, sin(a)) * aPlace.w;
+    along = vec3(-sin(a), 0.0, cos(a)) * aPlace.w * 0.6;
+  } else if (kind != 1.0) {
     // Fast water reads as a streak along its path.
     vec3 motion = aMove.xyz - view * dot(aMove.xyz, view);
     float speed = length(motion);
@@ -541,7 +559,7 @@ void main() {
   vWorld = aPlace.xyz + across * corner.x + along * corner.y;
   vQuad = corner;
   vDistance = length(to);
-  vSeed = float(gl_InstanceID % 997) / 997.0;
+  vSeed = kind == 3.0 ? fract(aPlace.w * 97.0) : float(gl_InstanceID % 997) / 997.0;
   gl_Position = uViewProj * vec4(vWorld, 1.0);
 }`;
 
@@ -560,6 +578,14 @@ void main() {
   float soft = clamp((behind - 1.0 / gl_FragCoord.w) * (vKind == 1.0 ? 0.9 : 5.0), 0.0, 1.0);
   float a;
   vec3 c = vec3(0.86, 0.9, 0.93) * (0.55 + max(uSun.y, 0.0) * 0.6);
+  if (vKind == 3.0) {
+    // Pointed at both ends, with a rib.
+    if (abs(vQuad.y) > (1.0 - vQuad.x * vQuad.x) * 0.95) discard;
+    vec3 leaf = vSeed < 0.4 ? vec3(0.42, 0.27, 0.03) : vSeed < 0.7 ? vec3(0.13, 0.19, 0.025) : vec3(0.27, 0.085, 0.02);
+    leaf *= (0.85 + max(uSun.y, 0.0) * 1.6) * (abs(vQuad.y) < 0.08 ? 0.65 : 1.0);
+    color = vec4(leaf, 1.0) * smoothstep(0.0, 0.08, vLife);
+    return;
+  }
   if (vKind == 1.0) {
     float puff = texture(uNoise, vQuad * 0.23 + vWorld.xz * 0.11).a;
     a = (1.0 - r) * (1.0 - r) * 0.1 * smoothstep(0.0, 0.5, vLife) * smoothstep(1.0, 0.8, vLife) * (0.35 + 1.3 * puff);

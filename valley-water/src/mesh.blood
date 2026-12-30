@@ -221,8 +221,8 @@ pub fn terrain_mesh(nx: u64, nz: u64) -> Mesh {
             let around = (heights[if i >= reach { c - reach } else { c }] + heights[if i + reach < nx { c + reach } else { c }]
                 + heights[if j >= reach { c - reach * nx } else { c }] + heights[if j + reach < nz { c + reach * nx } else { c }]) * 0.25
             let near = nearest(x, z)
-            let bx = (x - 188.0) / 24.0
-            let bz = (z - 56.0) / 33.0
+            let bx = (x - 188.0) / 20.0
+            let bz = (z - 56.0) / 27.0
             let basin = smooth(1.08, 0.85, std.f32.sqrt(bx * bx + bz * bz))
             m.vertex(v3(x, h, z), n, v3(near.d - near.w, basin, clampf(around - h, -1.0, 1.0)), 0.0)
         }
@@ -300,18 +300,26 @@ pub fn far_trees(mut out: Vec<f32>) {
 /// A broken stone face over the step of the ground at the cliff.
 fn add_cliff(mut m: Mesh, detail: u32) {
     let step: f32 = if detail > 4 { 0.22 } else { 0.4 }
-    let across = (54.0 / step).to_u64()
+    let across = (86.0 / step).to_u64()
     let up: u64 = if detail > 4 { 28 } else { 16 }
     let first_vertex = m.verts.len() / STRIDE
     let first_index = m.indices.len()
     for k in 0..=across {
-        let z = 37.0 + k.to_f32() * step
+        let z = 20.0 + k.to_f32() * step
         let face = cliff_at(z)
         let low = ground(face + 0.9, z) - 0.5
         // The face behind the fall stays flat, so that the water passes in front of it.
         let rough = smooth(2.8, 5.0, absf(z - 64.0))
         let high = hi(hi(ground(face - 0.7, z), ground(face - 1.3, z)) - 0.08 + rough * 0.1, low)
         for n in 0..=up {
+            // The last two rows of a side face fold back over the upper ground.
+            if rough > 0.5 && n + 2 > up {
+                let back: f32 = if n == up { 1.7 } else { 0.55 }
+                let x = face - back
+                let y = ground(x, z) + (if n == up { -0.06 } else { 0.11 })
+                m.vertex(v3(x, y, z), v3(0.0, 1.0, 0.0), v3(0.62, 1.0, 0.45), 1.0)
+                continue
+            }
             let t = n.to_f32() / up.to_f32()
             let y = mixf(low, high, t)
             let broken = noise2(z * 0.55, y * 0.9, 83) * 0.9 + noise2(z * 1.7, y * 2.4, 84) * 0.35 - 0.3
@@ -510,17 +518,26 @@ pub fn pine_mesh(seed: u32, sides: u32) -> Mesh {
 /// A tuft of grass of unit height.
 pub fn grass_mesh() -> Mesh {
     let m = Mesh.new()
-    for k in 0..7 {
+    for k in 0..19 {
+        let id: u32 = k.to_u32()
         let a = k.to_f32() * 2.4
-        let lean = 0.15 + hashf(k.to_u32(), 1, 4) * 0.5
-        let base = v3(std.f32.cos(a) * 0.12, 0.0, std.f32.sin(a) * 0.12)
-        let tip = v3(std.f32.cos(a) * lean, 0.65 + hashf(k.to_u32(), 2, 4) * 0.35, std.f32.sin(a) * lean)
-        let side = v3(-std.f32.sin(a) * 0.045, 0.0, std.f32.cos(a) * 0.045)
-        let n = v3(std.f32.cos(a) * 0.4, 0.8, std.f32.sin(a) * 0.4).unit()
+        let out = 0.05 + hashf(id, 3, 4) * 0.4
+        let lean = out + 0.15 + hashf(id, 1, 4) * 0.55
+        let height = 0.45 + hashf(id, 2, 4) * 0.55
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        let base = v3(c * out, 0.0, s * out)
+        let knee = v3(c * (out + lean * 0.25), height * 0.72, s * (out + lean * 0.25))
+        let tip = v3(c * (out + lean * 0.75), height * (0.8 + hashf(id, 4, 4) * 0.25), s * (out + lean * 0.75))
+        let side = v3(-s * 0.022, 0.0, c * 0.022)
+        let n = v3(c * 0.4, 0.8, s * 0.4).unit()
         let p = m.vertex(base.sub(side), n, v3(0.0, 0.0, 0.0), 7.0)
         let q = m.vertex(base.add(side), n, v3(0.0, 0.0, 0.0), 7.0)
-        let r = m.vertex(tip, n, v3(1.0, 0.0, 0.0), 7.0)
-        m.triangle(p, q, r)
+        let l = m.vertex(knee.sub(side.mul(0.7)), n, v3(0.7, 0.0, 0.0), 7.0)
+        let r = m.vertex(knee.add(side.mul(0.7)), n, v3(0.7, 0.0, 0.0), 7.0)
+        let t = m.vertex(tip, n, v3(1.0, 0.0, 0.0), 7.0)
+        m.quad(p, q, r, l)
+        m.triangle(l, r, t)
     }
     m
 }
@@ -537,7 +554,10 @@ fn close_to(x: f32, z: f32, ax: f32, az: f32, bx: f32, bz: f32, reach: f32) -> b
 fn in_view(x: f32, z: f32) -> bool {
     (x > 38.0 && x < 70.0 && z > 46.0 && z < 78.0)
         || close_to(x, z, 49.0, 55.0, 74.0, 68.0, 7.0)
-        || close_to(x, z, 84.0, 46.0, 95.0, 76.0, 6.0)
+        || close_to(x, z, 84.0, 46.0, 95.0, 76.0, 8.0)
+        || close_to(x, z, 70.0, 44.0, 95.0, 76.0, 8.0)
+        || close_to(x, z, 80.0, 42.0, 95.0, 76.0, 9.0)
+        || close_to(x, z, 93.0, 53.0, 95.0, 76.0, 8.0)
         || close_to(x, z, 124.0, 64.0, 152.0, 74.0, 7.0)
 }
 
@@ -562,8 +582,8 @@ pub fn scatter(grass: bool, spacing: f32, mut out: Vec<f32>) {
             }
             if absf(x - DAM_X) < 4.0 && absf(z - GATE_Z) < 19.0 { continue }
             if !grass && in_view(x, z) { continue }
-            let lx = (x - 188.0) / 24.0
-            let lz = (z - 56.0) / 33.0
+            let lx = (x - 188.0) / 20.0
+            let lz = (z - 56.0) / 27.0
             if lx * lx + lz * lz < (if grass { 1.0 } else { 1.3 }) { continue }
             let ux = (x - 28.0) / 20.5
             let uz = (z - 55.0) / 25.0
@@ -576,7 +596,7 @@ pub fn scatter(grass: bool, spacing: f32, mut out: Vec<f32>) {
                 if rock_top(rocks[k], x, z) > y { buried = true }
             }
             if buried { continue }
-            let size = if grass { 0.1 + hashf(i, j, seed + 4) * 0.18 } else { 2.6 + hashf(i, j, seed + 4) * 3.6 + hi(clump, 0.0) * 2.0 }
+            let size = if grass { 0.09 + hashf(i, j, seed + 4) * 0.12 } else { 2.6 + hashf(i, j, seed + 4) * 3.6 + hi(clump, 0.0) * 2.0 }
             out.push(x)
             out.push(y - (if grass { 0.03 } else { 0.15 }))
             out.push(z)

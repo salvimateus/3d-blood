@@ -143,9 +143,9 @@ pub fn valley_world(nx: u32, nz: u32, capacity: u32) -> u64 {
 /// slide forward, tile size. Info: drops, fall rows, bodies, tiles, camera mode, front, energy,
 /// distance from the camera to the gate and to the fall.
 @export("valley_frame")
-pub fn valley_frame(handle: u64, input: [f32], state: [f32], bed: [f32], mut drops: [f32], mut fall: [f32], mut bodies: [f32], mut tiles: [f32], mut camera: [f32], mut info: [f32]) {
+pub fn valley_frame(handle: u64, input: [f32], state: [f32], extra: [f32], bed: [f32], mut drops: [f32], mut fall: [f32], mut bodies: [f32], mut tiles: [f32], mut camera: [f32], mut info: [f32]) {
     let w = std.hot.box_take<World>(handle)
-    animate(mut w, state, bed, input[0], input[3])
+    animate(mut w, state, extra, bed, input[0], input[3])
     steer(mut w.cam, input[4], input[5], input[6], input[7], input[8])
     follow(mut w.cam, w.path, w.front, input[1])
     write_camera(w.cam, input[2], mut camera)
@@ -236,7 +236,7 @@ pub fn root(connect: u32) -> u32 {
         let b4: [f32; 16] = [0.0; 16]
         let b5: [f32; 32] = [0.0; 32]
         let b6: [f32; 16] = [0.0; 16]
-        valley_frame(world, input, small, small, mut b1, mut b2, mut b3, mut b4, mut b5, mut b6)
+        valley_frame(world, input, small, small, small, mut b1, mut b2, mut b3, mut b4, mut b5, mut b6)
         valley_command(world, 0, 1.0, 1.0, small, small)
         valley_user_rocks(world, mut b1)
         valley_pick(world, small, 1.0, 0.0, 0.0, mut b2)

@@ -182,6 +182,24 @@ fn spray(mut w: World, x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32, size: 
 }
 
 /// Falling water, mist at the foot, and spray where the stream breaks.
+/// Leaves ride the front, where the ground met water a moment ago.
+fn litter(mut w: World, state: [f32], extra: [f32], bed: [f32], dt: f32) {
+    let g = w.grid
+    let looks = (dt * 70000.0).to_u32()
+    for n in 0..looks {
+        let x = 50.0 + rand(mut w) * 130.0
+        let z = 30.0 + rand(mut w) * 52.0
+        let c = cell_of(g, x, z)
+        let h = state[c * 4]
+        if h < 0.03 || extra[c * 2 + 1] > 0.15 { continue }
+        if rand(mut w) > 0.1 { continue }
+        let turn = rand(mut w) * 6.2831853
+        let size = 0.07 + rand(mut w) * 0.09
+        let life = 5.0 + rand(mut w) * 6.0
+        emit(mut w, Drop { x, y: bed[c] + h + 0.02, z, vx: 0.0, vy: turn, vz: 0.0, age: 0.0, life, size, kind: 3 })
+    }
+}
+
 fn spawn(mut w: World, state: [f32], bed: [f32], dt: f32, rich: f32) {
     let g = w.grid
     let lip = (FALL_X / g.dx - 0.5).to_u64()
@@ -261,6 +279,18 @@ fn move_drops(mut w: World, state: [f32], bed: [f32], dt: f32) {
         let d = w.drops[k]
         if d.age >= d.life { continue }
         d.age += dt
+        // A leaf floats: it goes where the water goes and lies down where it ends.
+        if d.kind == 3 {
+            let here = water_at(g, state, bed, d.x, d.z)
+            if here.h > 0.01 {
+                d.x += here.u * dt
+                d.z += here.v * dt
+                d.vy += (here.u - here.v) * dt * 0.3
+            }
+            d.y = here.bed + hi(here.h, 0.0) + 0.02
+            w.drops[k] = d
+            continue
+        }
         if d.kind == 1 {
             d.vx *= slow
             d.vy = d.vy * slow + dt * 0.25
@@ -513,10 +543,11 @@ fn find_front(w: World, state: [f32], bed: [f32]) -> f32 {
 }
 
 /// One frame of everything but the water. `rich` scales the number of particles.
-pub fn animate(mut w: World, state: [f32], bed: [f32], dt: f32, rich: f32) {
+pub fn animate(mut w: World, state: [f32], extra: [f32], bed: [f32], dt: f32, rich: f32) {
     if dt > 0.0 {
         w.time += dt
         spawn(mut w, state, bed, dt, rich)
+        litter(mut w, state, extra, bed, dt)
         move_drops(mut w, state, bed, dt)
         let steps = (dt / 0.012).to_u32() + 1
         for n in 0..steps {
@@ -579,8 +610,8 @@ pub fn split_rows(nx: u64, nz: u64, parts: u64, mut out: [f32]) {
             let near = nearest(x, z)
             let ux = (x - 28.0) / 20.5
             let uz = (z - 55.0) / 25.0
-            let lx = (x - 188.0) / 24.0
-            let lz = (z - 56.0) / 33.0
+            let lx = (x - 188.0) / 20.0
+            let lz = (z - 56.0) / 27.0
             let water = (x > 46.0 && x < 172.0 && near.d < near.w + 1.0) || ux * ux + uz * uz < 1.0 || lx * lx + lz * lz < 0.85
             sum += if water { 1.0 } else { 0.06 }
         }
