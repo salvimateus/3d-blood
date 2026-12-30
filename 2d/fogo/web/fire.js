@@ -103,7 +103,13 @@ void main(){
   // The laboratory has two hanging lamps; the house only has the night.
   vec2 p=uv*world;
   vec3 lamps=vec3(1.5,1.35,1.1)*(exp(-length((p-vec2(4.,8.2))*vec2(.6,.33)))+exp(-length((p-vec2(12.,8.2))*vec2(.6,.33))));
-  vec3 night=mix(vec3(.40,.47,.72),vec3(.85,.82,.85)+lamps*1.4,lamp);
+  // Small lamps under each ceiling of the house, so that the rooms can be seen at once.
+  float inside=smoothstep(.0,.15,p.y-.45)*step(2.2,p.x)*step(p.x,13.8);
+  vec3 rooms=vec3(0);
+  vec2 bulbs[5]=vec2[5](vec2(4.4,2.95),vec2(10.6,2.95),vec2(4.2,5.45),vec2(10.6,5.45),vec2(7.6,7.3));
+  float floors[5]=float[5](.45,.45,3.15,3.15,5.7);
+  for(int i=0;i<5;i++){vec2 d=p-bulbs[i];rooms+=vec3(1.,.78,.5)*exp(-length(d*vec2(.55,.9)))*step(floors[i],p.y)*step(p.y,bulbs[i].y+.25)*(i==4?.5:1.);}
+  vec3 night=mix(vec3(.62,.70,.98)+rooms*1.15*inside,vec3(.85,.82,.85)+lamps*1.4,lamp);
   vec3 c=base*(night+light);
   c=mix(c,c*vec3(.22,.20,.19),clamp(g.b*1.3,0.,.85));
   c=c/(1.+c*.26);

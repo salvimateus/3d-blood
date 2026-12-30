@@ -66,6 +66,32 @@ test('a fire with no oxygen stops', () => {
   assert.ok(choked < burning * 0.1, 'the CO2 did not stop it');
 });
 
+// Pieces that still give fuel.
+const burning = (state) => state.hud[41];
+
+test('a bucket puts out the burning sofa, and water on burning oil flares it', () => {
+  const house = scene(0);
+  house.run(1 / 60, 0, 8, 4, false, 8);
+  house.run(3, MATCH, 11.2, 0.95, true);
+  house.run(5);
+  const before = house.run(1).hud[17];
+  house.run(0.05, BUCKET, 11.2, 1.8, true);
+  const after = house.run(5, 0, 11.2, 1.8);
+  console.log(`sofa fire ${before.toFixed(3)} -> ${after.hud[17].toFixed(3)}`);
+  // The fireplace and the candle burn on, and count in the whole house figure.
+  assert.ok(after.hud[17] < before * 0.35 && after.hud[17] < 0.06, 'the bucket did not put it out');
+
+  const kitchen = scene(0);
+  kitchen.run(1 / 60, 0, 8, 4, false, 8);
+  kitchen.run(0.2, 0, 8, 4, false, 2);
+  const calm = kitchen.run(9).hud[17];
+  kitchen.run(0.05, BUCKET, 5.35, 2.2, true);
+  let peak = 0;
+  for (let i = 0; i < 12; i++) peak = Math.max(peak, kitchen.run(0.25, 0, 5.35, 2.2).hud[17]);
+  console.log(`stove fire ${calm.toFixed(3)}, after water on the oil ${peak.toFixed(3)}`);
+  assert.ok(peak > calm * 4, 'water on hot oil did not flare');
+});
+
 test('fuel and water are accounted for, with no NaN in a rough run', () => {
   const { run } = scene(0);
   run(5, 0, 8, 4, false, 4);

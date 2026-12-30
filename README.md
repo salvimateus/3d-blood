@@ -75,6 +75,8 @@ This repository holds 3D and 2D experiments in the [Blood programming language](
 | **[Gelatina](2d/gelatina/)**: grab, stretch and throw jellies of different stiffness. | **[Tecido](2d/tecido/)**: pull, cut and blow ribbons, curtains and clotheslines. |
 | [![A woman with long wavy brown hair in front of a mirror](docs/media/cabelo-2d.webp)](https://salvi-blood.vercel.app/2d/cabelo/) | [![A traveler with a red cloak on a rope bridge at dawn](docs/media/caminhada-2d.webp)](https://salvi-blood.vercel.app/2d/caminhada/) |
 | **[Cabelo](2d/cabelo/)**: comb, cut and dry 17,000 hairs for three clients. | **[Caminhada](2d/caminhada/)**: a traveler, a wolf, a spider and a beetle choose each step on rough ground, with no recorded animation. |
+| [![A cutaway of a wooden house at night with a burning bed](docs/media/fogo-2d.webp)](https://salvi-blood.vercel.app/2d/fogo/) | |
+| **[Fogo](2d/fogo/)**: save a house from the fire with a hose, foam, sand and CO2, or burn 20 materials in the laboratory. | |
 
 ## In motion
 
@@ -89,7 +91,7 @@ The water of the 2D Vale game.
 ## Status
 
 - The 3D valley is ready.
-- Some 2D games are in progress. Vale, Aquário, Demolição, Areia, Estilingue, Gosma, Gelatina, Tecido, Cabelo and Caminhada are ready.
+- Some 2D games are in progress. Vale, Aquário, Demolição, Areia, Estilingue, Gosma, Gelatina, Tecido, Cabelo, Caminhada and Fogo are ready.
 - The new skills of the trained character are in progress. The run is in test, and the character sometimes falls.
 
 ## How to play
@@ -169,6 +171,8 @@ The script `paper-cubic-barrier/run.sh` builds, simulates, renders and encodes t
 | Ryoichi Ando. [A Cubic Barrier with Elasticity-Inclusive Dynamic Stiffness](https://doi.org/10.1145/3687908). ACM TOG, 2024. | Cloth, hair, warrior film |
 | Robert Bridson, Sebastian Marino, Ronald Fedkiw. [Simulation of Clothing with Folds and Wrinkles](https://www.cs.ubc.ca/~rbridson/docs/cloth2003.pdf). SCA, 2003. | Cloth, warrior film |
 | Minchen Li, Danny M. Kaufman, Chenfanfu Jiang. [Codimensional Incremental Potential Contact](https://arxiv.org/abs/2012.04457). SIGGRAPH, 2021. | Cloth, warrior film |
+| Helge Wrede, Anton R. Wagner, Sarker Miraz Mahfuz, Wojtek Pałubicki, Dominik L. Michels, Sören Pirk. [Fire-X: Extinguishing Fire with Stoichiometric Heat Release](https://helgewrede.github.io/firex). ACM TOG, 2025. | Fogo |
+| Sören Pirk, Michał Jarząbek, Torsten Hädrich, Dominik L. Michels, Wojtek Pałubicki. [Interactive Wood Combustion for Botanical Tree Models](https://history.siggraph.org/?p=210668). SIGGRAPH Asia, 2017. | Fogo |
 | Ahmad Abdul Karim et al. [Procedural Locomotion of Multi-Legged Characters in Dynamic Environments](https://hal.science/hal-01352977). 2012. | Caminhada |
 | Stelian Coros, Philippe Beaudoin, Michiel van de Panne. [Generalized Biped Walking Control](https://www.cs.ubc.ca/~van/papers/2010-TOG-gbwc). ACM TOG, 2010. | Caminhada |
 | Stelian Coros, Andrej Karpathy, Ben Jones, Lionel Reveret, Michiel van de Panne. [Locomotion Skills for Simulated Quadrupeds](https://www.cs.ubc.ca/~van/papers/2011-TOG-quadruped/paper.pdf). ACM TOG, 2011. | Caminhada |

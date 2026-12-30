@@ -3,7 +3,7 @@
 const ITEMS = {
   Ferramentas: [
     [50, 'Fósforo', 'Fósforo: acende o que der. Segure para esquentar mais.'],
-    [51, 'Mangueira', 'Mangueira: jato de água do chão até o ponteiro.'],
+    [51, 'Mangueira', 'Mangueira: clique no fogo, o bico vai até perto. Arraste para mirar.'],
     [40, 'Balde', 'Balde: despeja muita água de uma vez.'],
     [41, 'Espuma', 'Espuma: boia na gasolina e abafa o vapor que queima.'],
     [42, 'CO2', 'CO2: empurra o oxigênio para longe e esfria um pouco.'],
@@ -50,7 +50,7 @@ const GAME = {
   themes: [4, 5],
   level: 0,
   selected: 50,
-  tools: [{ name: 'Queimar tudo', action: 4 }, { name: 'Fogão (F)', action: 2 }, { name: 'Laboratório', action: 0, run: true }],
+  tools: [{ name: 'Modo livre', action: 8 }, { name: 'Queimar tudo', action: 4 }, { name: 'Fogão (F)', action: 2 }, { name: 'Laboratório', action: 0, run: true }],
   keys: { KeyB: 4, KeyF: 2 },
   bumpers: false,
   hints: {
@@ -79,9 +79,16 @@ const GAME = {
       + `<small>fogo ${state.hud[17] > 0.01 ? Math.min(100, Math.round(state.hud[17] * 80)) : 0}${Math.abs(state.hud[19]) > 0.15 ? ` · vento ${state.hud[19] > 0 ? '→' : '←'}` : ''}${state.hud[20] > 0.5 ? ' · fogão aceso' : ''}</small>`;
   },
   banner(state, game) {
-    if (state.hud[21] > 0.5 || state.hud[18] < 0.5) return '';
-    game.memory.over ??= state.hud[6];
-    if (state.hud[6] - game.memory.over > 6) return '';
+    if (state.hud[21] > 0.5) return '';
+    const time = state.hud[6];
+    if (state.hud[40] < 0.5) {
+      const which = Math.round(state.hud[39]);
+      if (!which && time < 3) return 'Salve a casa! Fique de olho.';
+      if (which && time < 9) return ['', 'O fogão pegou fogo!', 'A vela caiu!', 'A tomada faiscou no quarto!', 'Brasa da lareira no sofá!'][which] + ' Apague.';
+    }
+    if (state.hud[18] < 0.5) return '';
+    game.memory.over ??= time;
+    if (time - game.memory.over > 6) return '';
     return `O fogo apagou. Você salvou ${Math.round(state.hud[16] * 100)}% da casa.`;
   },
   sound(sound, state, game) {
@@ -117,22 +124,28 @@ const GAME = {
       g.stroke();
     }
     if (state.hud[21] < 0.5) {
-      // The nozzle of the hose and the knob of the stove.
-      const a = Math.atan2(pointer.y - 1.3, pointer.x - 1);
-      g.save();
-      g.translate(1, 1.3);
-      g.rotate(GAME.selected === 51 ? a : 0.5);
-      g.fillStyle = '#7a2a22';
-      g.fillRect(-0.3, -0.09, 0.5, 0.18);
-      g.fillStyle = '#c9a04a';
-      g.fillRect(0.2, -0.07, 0.18, 0.14);
-      g.restore();
-      g.strokeStyle = '#7a2a22';
-      g.lineWidth = 0.09;
+      drawLamps(g);
+      // The hose comes in by the front door; its nozzle goes where the jet is wanted.
+      const used = state.hud[37] > 0;
+      const nx = used && GAME.selected === 51 ? state.hud[37] : 1.6;
+      const ny = used && GAME.selected === 51 ? state.hud[38] : 0.75;
+      g.strokeStyle = '#8e2f24';
+      g.lineWidth = 0.085;
+      g.lineCap = 'round';
       g.beginPath();
-      g.moveTo(0.75, 1.2);
-      g.bezierCurveTo(0.2, 0.9, 1.1, 0.55, 0.1, 0.52);
+      g.moveTo(0, 0.55);
+      g.bezierCurveTo(1.2, 0.5, 1.8, 0.62, 2.5, 0.6);
+      if (nx > 2.5) g.bezierCurveTo(3.4, 0.55, nx - 0.3, Math.max(0.55, ny - 1.1), nx, ny);
+      else g.lineTo(nx, ny);
       g.stroke();
+      g.save();
+      g.translate(nx, ny);
+      g.rotate(Math.atan2(pointer.y - ny, pointer.x - nx));
+      g.fillStyle = '#6b231b';
+      g.fillRect(-0.16, -0.075, 0.24, 0.15);
+      g.fillStyle = '#d8ad52';
+      g.fillRect(0.08, -0.055, 0.14, 0.11);
+      g.restore();
       g.fillStyle = state.hud[20] > 0.5 ? '#ffb24a' : '#8b929a';
       g.beginPath();
       g.arc(5.62, 0.98, 0.07, 0, 7);
@@ -156,6 +169,29 @@ function drawLabels(g) {
   });
   g.fillText('Bancada: pegue um item na paleta e teste aqui', 8, -1.3);
   g.restore();
+}
+
+// Lamp shades under the ceilings.
+function drawLamps(g) {
+  for (const [x, y] of [[4.4, 3.02], [10.6, 3.02], [4.2, 5.56], [10.6, 5.56]]) {
+    g.strokeStyle = '#2a2118';
+    g.lineWidth = 0.02;
+    g.beginPath();
+    g.moveTo(x, y + 0.06);
+    g.lineTo(x, y - 0.06);
+    g.stroke();
+    g.fillStyle = '#3d5a4a';
+    g.beginPath();
+    g.moveTo(x - 0.17, y - 0.19);
+    g.lineTo(x - 0.07, y - 0.06);
+    g.lineTo(x + 0.07, y - 0.06);
+    g.lineTo(x + 0.17, y - 0.19);
+    g.fill();
+    g.fillStyle = 'rgb(255 228 170)';
+    g.beginPath();
+    g.ellipse(x, y - 0.2, 0.09, 0.035, 0, 0, 7);
+    g.fill();
+  }
 }
 
 // Sparks and embers born where the fuel burns, carried up by the hot air.
