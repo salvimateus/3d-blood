@@ -178,6 +178,159 @@ fn scatter(grass: bool, mut out: Vec<f32>) {
     }
 }
 
+/// A solid of revolution along y from a list of (radius, height). `square` above two flattens the
+/// circle into a rounded rectangle of half depth `depth`.
+fn Mesh.lathe(mut m: Mesh, profile: [f32], sides: u32, square: f32, depth: f32, u: f32) {
+    let base = (m.verts.len() / 8).to_u32()
+    let rings = (profile.len() / 2).to_u32()
+    for j in 0u32..rings {
+        let at = j.to_u64()
+        let r = profile[at * 2]
+        let y = profile[at * 2 + 1]
+        let before = if j == 0 { 0 } else { at - 1 }
+        let after = if j + 1 == rings { at } else { at + 1 }
+        let dr = profile[after * 2] - profile[before * 2]
+        let dy = profile[after * 2 + 1] - profile[before * 2 + 1]
+        for i in 0u32..sides + 1 {
+            let a = i.to_f32() / sides.to_f32() * 6.2831853
+            let c = std.f32.cos(a)
+            let s = std.f32.sin(a)
+            let k = std.f32.pow(std.f32.pow(absf(c), square) + std.f32.pow(absf(s), square), -1.0 / square)
+            let out = v3(c * k, 0.0, s * k)
+            let n = v3(std.f32.pow(absf(out.x), square - 1.0) * (if c < 0.0 { -1.0 } else { 1.0 }) * dy, -dr, std.f32.pow(absf(out.z), square - 1.0) * (if s < 0.0 { -1.0 } else { 1.0 }) * dy / depth).unit()
+            m.vertex(v3(out.x * r, y, out.z * r * depth), n, if u == 0.0 { i.to_f32() / sides.to_f32() } else { u }, y)
+        }
+    }
+    let w = sides + 1
+    for j in 0u32..rings - 1 {
+        for i in 0u32..sides {
+            let a = base + j * w + i
+            m.triangle(a, a + w, a + 1)
+            m.triangle(a + 1, a + w, a + w + 1)
+        }
+    }
+}
+
+/// A thin bar from `a` to `b`.
+fn Mesh.bar(mut m: Mesh, a: V3, b: V3, r: f32, u: f32) {
+    let base = (m.verts.len() / 8).to_u32()
+    let along = b.sub(a).unit()
+    let side = along.cross(if absf(along.y) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }).unit()
+    let other = side.cross(along)
+    for j in 0u32..2u32 {
+        let at = if j == 0 { a } else { b }
+        for i in 0u32..9u32 {
+            let t = i.to_f32() / 8.0 * 6.2831853
+            let n = side.mul(std.f32.cos(t)).add(other.mul(std.f32.sin(t)))
+            m.vertex(at.add(n.mul(r)), n, u, at.y)
+        }
+    }
+    for i in 0u32..8u32 {
+        m.triangle(base + i, base + 9 + i, base + i + 1)
+        m.triangle(base + i + 1, base + 9 + i, base + 10 + i)
+    }
+}
+
+fn can() -> Mesh {
+    let m = Mesh.new()
+    let body: [f32; 16] = [0.0, 0.0, 0.93, 0.0, 1.0, 0.05, 1.0, 0.72, 0.96, 0.8, 0.82, 0.85, 0.6, 0.87, 0.0, 0.87]
+    m.lathe(body, 40, 5.0, 0.58, 0.0)
+    // The handle is an arch over the top; the spout leans out with its cap.
+    m.bar(v3(-0.72, 0.85, 0.0), v3(-0.6, 1.02, 0.0), 0.07, 4.5)
+    m.bar(v3(-0.6, 1.02, 0.0), v3(0.02, 1.02, 0.0), 0.07, 4.5)
+    m.bar(v3(0.02, 1.02, 0.0), v3(0.18, 0.86, 0.0), 0.07, 4.5)
+    m.bar(v3(0.48, 0.85, 0.0), v3(0.82, 1.08, 0.0), 0.12, 4.5)
+    m.bar(v3(0.8, 1.066, 0.0), v3(0.93, 1.155, 0.0), 0.16, 7.5)
+    // Pressed ribs on the faces.
+    for f in 0u32..2u32 {
+        let z: f32 = if f == 0 { 0.59 } else { -0.59 }
+        m.bar(v3(-0.62, 0.12, z), v3(0.62, 0.64, z), 0.035, 0.001)
+        m.bar(v3(0.62, 0.12, z), v3(-0.62, 0.64, z), 0.035, 0.001)
+    }
+    m
+}
+
+fn bottle() -> Mesh {
+    let m = Mesh.new()
+    let foot: [f32; 6] = [0.0, 0.03, 0.78, 0.0, 0.78, 0.09]
+    m.lathe(foot, 32, 2.0, 1.0, 7.5)
+    let body: [f32; 18] = [0.72, 0.07, 0.94, 0.1, 1.0, 0.18, 1.0, 0.66, 0.94, 0.73, 0.8, 0.79, 0.55, 0.83, 0.25, 0.85, 0.0, 0.855]
+    m.lathe(body, 32, 2.0, 1.0, 0.0)
+    let collar: [f32; 8] = [0.56, 0.92, 0.6, 0.93, 0.6, 1.0, 0.56, 1.01]
+    m.lathe(collar, 32, 2.0, 1.0, 7.5)
+    for k in 0u32..3u32 {
+        let a = k.to_f32() * 1.7 + 1.6
+        m.bar(v3(std.f32.cos(a) * 0.57, 0.8, std.f32.sin(a) * 0.57), v3(std.f32.cos(a) * 0.58, 0.94, std.f32.sin(a) * 0.58), 0.07, 7.5)
+    }
+    m.bar(v3(0.0, 0.83, 0.0), v3(0.0, 0.95, 0.0), 0.17, 4.5)
+    m.bar(v3(0.0, 0.9, 0.0), v3(0.34, 0.9, 0.0), 0.09, 4.5)
+    let wheel: [f32; 10] = [0.0, 0.95, 0.27, 0.95, 0.3, 0.97, 0.27, 0.99, 0.0, 0.99]
+    m.lathe(wheel, 14, 2.0, 1.0, 7.5)
+    m
+}
+
+/// A cube with rounded edges, a little uneven, as ice from a mould that started to melt.
+fn ice_cube() -> Mesh {
+    let m = Mesh.new()
+    let profile: [f32; 22] = [0.0, 0.0, 0.7, 0.005, 0.86, 0.03, 0.95, 0.09, 0.99, 0.2, 1.0, 0.5, 0.98, 0.8, 0.93, 0.91, 0.84, 0.97, 0.68, 0.995, 0.0, 1.0]
+    m.lathe(profile, 48, 7.0, 1.0, 0.0)
+    for k in 0..m.verts.len() / 8 {
+        let x = m.verts[k * 8]
+        let y = m.verts[k * 8 + 1]
+        let z = m.verts[k * 8 + 2]
+        let wave = std.f32.sin(x * 4.3 + y * 7.1) * std.f32.sin(z * 5.2 - y * 3.7)
+        m.verts[k * 8] = x * (1.0 + wave * 0.035)
+        m.verts[k * 8 + 2] = z * (1.0 + wave * 0.035)
+    }
+    m
+}
+
+/// A tyre lying flat: a ring with a flat tread.
+fn tyre() -> Mesh {
+    let m = Mesh.new()
+    let profile: [f32; 34] = [0.55, 0.14, 0.62, 0.04, 0.76, 0.0, 0.9, 0.03, 0.98, 0.14, 1.0, 0.3, 1.0, 0.7, 0.98, 0.86, 0.9, 0.97, 0.76, 1.0, 0.62, 0.96, 0.55, 0.86, 0.6, 0.74, 0.67, 0.6, 0.68, 0.5, 0.67, 0.4, 0.55, 0.14]
+    m.lathe(profile, 48, 2.0, 1.0, 0.0)
+    m
+}
+
+/// A pressed bale: a soft box with loose straws that stick out of it.
+fn bale() -> Mesh {
+    let m = Mesh.new()
+    let profile: [f32; 16] = [0.0, 0.0, 0.88, 0.0, 0.98, 0.07, 1.0, 0.33, 0.95, 0.5, 1.0, 0.67, 0.98, 0.95, 0.0, 1.0]
+    m.lathe(profile, 40, 7.0, 0.82, 0.0)
+    for k in 0u32..170u32 {
+        let a = hashf(k, 1, 71) * 6.2831853
+        let y = hashf(k, 2, 71)
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        let k2 = std.f32.pow(std.f32.pow(absf(c), 7.0) + std.f32.pow(absf(s), 7.0), -1.0 / 7.0)
+        let from = v3(c * k2 * 0.95, y, s * k2 * 0.78)
+        let to = from.add(v3(c * (0.1 + hashf(k, 3, 71) * 0.3), (hashf(k, 4, 71) - 0.5) * 0.35, s * (0.1 + hashf(k, 5, 71) * 0.3)))
+        m.bar(from, to, 0.012, 6.5)
+    }
+    m
+}
+
+/// An I-beam along y: two flanges across z and a web between them.
+fn ibeam() -> Mesh {
+    let m = block()
+    let out = Mesh.new()
+    for part in 0u32..3u32 {
+        let base = (out.verts.len() / 8).to_u32()
+        let cz: f32 = if part == 0 { 0.8 } else if part == 1 { -0.8 } else { 0.0 }
+        let hx: f32 = if part == 2 { 0.16 } else { 0.95 }
+        let hz: f32 = if part == 2 { 0.65 } else { 0.18 }
+        for k in 0..m.verts.len() / 8 {
+            out.vertex(v3(m.verts[k * 8] * hx, m.verts[k * 8 + 1], m.verts[k * 8 + 2] * hz + cz), v3(m.verts[k * 8 + 3], m.verts[k * 8 + 4], m.verts[k * 8 + 5]), m.verts[k * 8 + 6], m.verts[k * 8 + 7])
+        }
+        for k in 0..m.indices.len() {
+            out.indices.push(base + m.indices[k])
+        }
+    }
+    out
+}
+
+/// 7 can, 8 bottle, 9 ice, 10 tyre, 11 bale, 12 I-beam;
 /// 0 rod, 1 block, 2 lump, 3 pine, 4 grass tuft, 5 tree places, 6 grass places.
 pub fn build_mesh(id: u32) -> Mesh {
     if id == 0 { return rod(16, 8) }
@@ -185,6 +338,12 @@ pub fn build_mesh(id: u32) -> Mesh {
     if id == 2 { return lump(9) }
     if id == 3 { return pine(5, 16) }
     if id == 4 { return tuft() }
+    if id == 7 { return can() }
+    if id == 8 { return bottle() }
+    if id == 9 { return ice_cube() }
+    if id == 10 { return tyre() }
+    if id == 11 { return bale() }
+    if id == 12 { return ibeam() }
     let places = Mesh.new()
     scatter(id == 6, mut places.verts)
     places

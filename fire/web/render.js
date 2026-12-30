@@ -33,14 +33,15 @@ float shadowed(vec3 p) {
 // Sky light and the four lights that stand for the fire.
 vec3 lit(vec3 p, vec3 n, vec3 albedo, float gloss) {
   vec3 view = normalize(uEye - p);
-  vec3 c = albedo * mix(vec3(0.03, 0.03, 0.045), vec3(0.11, 0.17, 0.30), n.y * 0.5 + 0.5);
-  c += albedo * vec3(0.12, 0.17, 0.28) * max(dot(n, normalize(vec3(-0.4, 0.7, -0.6))), 0.0);
+  vec3 c = albedo * mix(vec3(0.055, 0.065, 0.1), vec3(0.18, 0.28, 0.5), n.y * 0.5 + 0.5);
+  c += albedo * vec3(0.22, 0.32, 0.52) * max(dot(n, normalize(vec3(0.35, 0.75, 0.55))), 0.0);
   for (int k = 0; k < 4; k++) {
     vec3 to = uLightAt[k].xyz - p;
     float d2 = dot(to, to);
     vec3 l = to / sqrt(d2 + 1e-4);
     float shade = k == 0 ? shadowed(p) : 1.0;
-    vec3 e = uLightColour[k] * shade / (d2 + 0.55);
+    // Far off, a tall flame is no longer a point: the light falls more slowly.
+    vec3 e = uLightColour[k] * shade * (1.0 / (d2 + 0.55) + 0.022 / (1.0 + d2 * 0.012));
     c += albedo * e * max(dot(n, l) * 0.85 + 0.15, 0.0);
     c += e * gloss * pow(max(dot(n, normalize(l + view)), 0.0), 60.0) * 1.5;
   }
@@ -124,13 +125,46 @@ void main() {
     albedo = mix(vec3(0.14, 0.085, 0.042), vec3(0.3, 0.2, 0.11), grain);
     charring = 1.0;
   } else if (vMat == 2) { albedo = vec3(0.012 + fine * 0.02); gloss = 0.3; charring = 1.0; }
-  else if (vMat == 3 || vMat == 21) { albedo = mix(vec3(0.25, 0.17, 0.05), vec3(0.55, 0.42, 0.14), noise3(vec3(vUv.x * 90.0, vLocal.y * 5.0, mid))); charring = 1.0; }
+  else if (vMat == 3 || vMat == 21) {
+    albedo = mix(vec3(0.25, 0.17, 0.05), vec3(0.55, 0.42, 0.14), noise3(vec3(vUv.x * 90.0, vLocal.y * 5.0, mid))); charring = 1.0;
+    if (vMat == 3 && vMore.w >= 7.0) {
+      albedo *= 0.55 + 0.9 * noise3(p * vec3(14.0, 90.0, 90.0));
+      // Two cords hold the bale.
+      if (vUv.x < 1.0 && abs(fract(vUv.y * 2.0) - 0.5) < 0.035) albedo = vec3(0.09, 0.05, 0.02);
+    }
+  }
   else if (vMat == 4) { albedo = vec3(0.32, 0.075, 0.04) * (0.8 + 0.4 * step(0.5, fract(vUv.y * 3.0))); charring = 1.0; }
-  else if (vMat == 5) { albedo = vec3(0.45, 0.028, 0.018) * (abs(vLocal.x) < 0.15 ? 1.6 : 1.0); gloss = 0.6; }
-  else if (vMat == 6) { albedo = vec3(0.09, 0.2, 0.33) * (0.9 + 0.2 * fine); gloss = 0.7; }
+  else if (vMat == 5) {
+    float wear = smoothstep(0.66, 0.8, noise3(p * 23.0) * 0.6 + noise3(p * 71.0) * 0.4);
+    albedo = mix(vec3(0.42, 0.022, 0.012), vec3(0.16, 0.12, 0.1), wear);
+    // A yellow label with a black flame on each face.
+    if (vUv.x < 1.0 && abs(vLocal.x) < 0.55 && vUv.y > 0.22 && vUv.y < 0.56 && abs(vLocal.z) > 0.45) {
+      vec2 q = vec2(vLocal.x / 0.55, (vUv.y - 0.39) / 0.17);
+      albedo = abs(q.x) + abs(q.y) < 0.95 ? vec3(0.02) : vec3(0.62, 0.45, 0.03);
+      if (length(q * vec2(2.3, 1.7) + vec2(sin(q.y * 7.0) * 0.12, 0.2)) < 0.65) albedo = vec3(0.7, 0.3, 0.02);
+    }
+    gloss = 0.7 - wear * 0.5;
+    if (vUv.x > 7.0) { albedo = vec3(0.015); gloss = 0.3; } else if (vUv.x > 4.0) { albedo *= 0.8; }
+  }
+  else if (vMat == 6) {
+    float wear = smoothstep(0.6, 0.74, noise3(p * 19.0) * 0.55 + noise3(p * 57.0) * 0.45);
+    float rust = smoothstep(0.55, 0.75, noise3(p * 9.0 + 5.0)) * (1.0 - smoothstep(0.1, 0.35, vUv.y));
+    albedo = mix(vec3(0.07, 0.17, 0.3), vec3(0.32, 0.33, 0.34), wear);
+    albedo = mix(albedo, vec3(0.2, 0.07, 0.02), max(rust, wear * step(0.62, noise3(p * 33.0))));
+    if (vUv.y > 0.42 && vUv.y < 0.5 && vUv.x < 1.0) albedo = mix(vec3(0.7), albedo, wear);
+    gloss = 0.8 - wear * 0.3;
+    if (vUv.x > 7.0) { albedo = vec3(0.05, 0.11, 0.2) * (0.7 + wear); } else if (vUv.x > 4.0) { albedo = vec3(0.55, 0.36, 0.08); gloss = 1.2; }
+  }
   else if (vMat == 7) { albedo = vec3(0.022) + fine * 0.03; charring = 1.0; }
   else if (vMat == 8) { albedo = fract(vUv.y * 2.0 + 0.1) < 0.4 ? vec3(0.5, 0.45, 0.05) : vec3(0.05, 0.12, 0.45); gloss = 0.3; }
-  else if (vMat == 9) { albedo = vec3(0.012) + step(0.6, fract(vUv.y * 9.0)) * 0.008; gloss = 0.18; charring = 1.0; }
+  else if (vMat == 9) {
+    // Tread blocks round the outside, plain rubber on the sides.
+    float radius = length(vLocal.xz);
+    float tread = step(0.35, fract(vUv.x * 44.0 + abs(vUv.y - 0.5) * 3.0)) * step(0.12, abs(vUv.y - 0.5));
+    albedo = vec3(0.016) + 0.006 * fine + step(0.96, radius) * tread * 0.022;
+    albedo += step(abs(radius - 0.83), 0.025) * 0.02;
+    gloss = 0.22; charring = 1.0;
+  }
   else if (vMat == 10) { albedo = vec3(0.3, 0.22, 0.11) * (0.6 + 0.6 * step(0.5, fract(vUv.x * 5.0 + vLocal.y * 14.0))); charring = 1.0; }
   else if (vMat == 11) { albedo = vec3(0.03, 0.19, 0.11); gloss = 0.7; }
   else if (vMat == 12) { albedo = mix(vec3(0.09, 0.09, 0.095), vec3(0.24, 0.22, 0.2), mid * 0.7 + fine * 0.3); gloss = 0.08 + water * 0.5; }
@@ -140,13 +174,27 @@ void main() {
   else if (vMat == 17) { albedo = vec3(0.75, 0.4, 0.22) * (0.7 + fine * 0.6); gloss = 0.5; }
   else if (vMat == 19) { albedo = vec3(0.34, 0.25, 0.13) * (0.7 + fine * 0.7); }
 
+  // Cracks of charred wood: small blocks that run with the grain.
+  float around = vUv.x * 29.0 + (noise3(p * 47.0) - 0.5) * 1.5 + (noise3(p * 17.0) - 0.5) * 1.8;
+  float row = floor(around);
+  float lengthwise = vLocal.y * (34.0 + 30.0 * hash13(vec3(row, 5.0, 1.0))) + hash13(vec3(row, floor(vMore.w * 97.0), 1.0)) * 3.0 + (noise3(p * 41.0 + 9.0) - 0.5) * 1.7;
+  float edge = min(min(fract(around), 1.0 - fract(around)), min(fract(lengthwise), 1.0 - fract(lengthwise)) * 1.25);
+  bool timber = (vMat <= 1 || vMat == 20) && !cap;
   // What burnt turns black and cracks; glowing cracks show the heat beneath.
   float burnt = charring * clamp((1.0 - gasLeft) * 2.2 + smoothstep(520.0, 700.0, T) * 0.7, 0.0, 1.0);
   float crackle = abs(noise3(p * 17.0 + fract(vMore.w) * 9.0) - 0.5) * 2.0;
-  float crack = 1.0 - smoothstep(0.04, 0.22, crackle);
+  float crack = timber ? 1.0 - smoothstep(0.03, 0.15, edge + (noise3(p * 63.0) - 0.5) * 0.12) : 1.0 - smoothstep(0.04, 0.22, crackle);
   albedo = mix(albedo, vec3(0.008, 0.007, 0.006) + 0.012 * fine, burnt);
   float ash = charring * smoothstep(0.55, 0.95, 1.0 - coal) * smoothstep(0.35, 0.7, mid);
   albedo = mix(albedo, vec3(0.23, 0.22, 0.2), ash);
+  if (timber) {
+    albedo *= 1.0 - crack * burnt * 0.8;
+    // White-gray ash gathers on the edges of the blocks.
+    float flake = burnt * (1.0 - smoothstep(0.1, 0.3, edge)) * (1.0 - crack) * smoothstep(0.6, 0.8, noise3(p * 7.0 + 4.0));
+    albedo = mix(albedo, vec3(0.22, 0.21, 0.2), flake);
+    gloss = mix(gloss, 0.04, burnt);
+    n = normalize(n + (vec3(hash13(vec3(row, floor(lengthwise), 2.0)), hash13(vec3(row, floor(lengthwise), 3.0)), hash13(vec3(row, floor(lengthwise), 4.0))) - 0.5) * 0.7 * burnt);
+  }
   gloss = mix(gloss, 0.25, burnt * (1.0 - ash));
   if (burnt > 0.3) n = normalize(n + (vec3(noise3(p * 30.0), noise3(p * 30.0 + 7.0), noise3(p * 30.0 + 13.0)) - 0.5) * 1.1);
   // Water darkens and shines.
@@ -155,9 +203,21 @@ void main() {
   if (vMore.z > 0.05) { float k = smoothstep(0.7 - vMore.z, 1.0 - vMore.z * 0.5, mid); albedo = mix(albedo, vMat < 100 ? vec3(0.55, 0.57, 0.6) : albedo, k); }
   vec3 c = lit(p, n, albedo, gloss);
   if (vMat == 18) {
+    // Clear ice: what is behind shows bent, bubbles and cracks inside catch the light.
     vec3 view = normalize(uEye - p);
-    float rim = pow(1.0 - abs(dot(view, n)), 2.0);
-    c = lit(p, n, vec3(0.25, 0.4, 0.5), 1.5) + vec3(0.03, 0.07, 0.12) * (0.5 + mid) + rim * vec3(0.25, 0.35, 0.45);
+    vec3 bumpy = normalize(n + (vec3(noise3(p * 16.0), noise3(p * 16.0 + 7.0), noise3(p * 16.0 + 13.0)) - 0.5) * 0.45);
+    float rim = pow(1.0 - abs(dot(view, bumpy)), 2.5);
+    vec3 through = refract(-view, bumpy, 0.76);
+    float bubbles = 0.0;
+    for (int k = 1; k <= 4; k++) {
+      vec3 q = (p + through * float(k) * 0.035) * 55.0;
+      vec3 cell = floor(q);
+      float there = step(0.86, hash13(cell));
+      bubbles += there * (1.0 - smoothstep(0.12, 0.3, length(fract(q) - 0.5))) * (1.1 - 0.2 * float(k));
+    }
+    float veins = 1.0 - smoothstep(0.0, 0.03, abs(noise3((p + through * 0.07) * 13.0) - 0.5));
+    c = lit(p, bumpy, vec3(0.05, 0.09, 0.11), 2.5) + skyColour(reflect(-view, bumpy)) * (0.4 + 2.0 * rim)
+      + (bubbles * 0.3 + veins * 0.09) * (uLightColour[0] * 0.12 + vec3(0.25, 0.35, 0.45)) + rim * vec3(0.12, 0.2, 0.28);
   }
   if (vMat == 14) {
     vec3 r = reflect(-normalize(uEye - p), n);
@@ -165,9 +225,18 @@ void main() {
     if (vMore.y > 0.5) c += vec3(0.25) * (1.0 - smoothstep(0.0, 0.015, abs(noise3(p * 8.0) - 0.5)));
   }
   // Light of its own: cracks of the glowing char, and the colour of hot matter.
-  c += glowColour(max(T, 1100.0)) * glow * (crack * 2.4 + smoothstep(0.45, 0.75, noise3(p * 7.0 + vec3(0.0, uTime * 0.35, 0.0))) * 0.7) * 1.4 * step(0.02, burnt + float(charring == 0.0));
-  c += glowColour(T) * (vMat == 13 || vMat == 15 ? 3.0 : (charring > 0.0 ? crack * burnt * 1.5 : 0.8));
-  float alpha = vMat == 14 ? 0.35 : 1.0;
+  if (charring > 0.0) {
+    // The glow lives deep in the cracks, more on the side that faces the heart of the fire.
+    float inward = smoothstep(-0.2, 0.8, dot(n, normalize(vec3(-p.x, 0.55 - p.y, -p.z) + 1e-4)));
+    float patches = smoothstep(0.4, 0.75, noise3(p * 6.0 + vec3(0.0, uTime * 0.3, 0.0)));
+    float deep = timber ? (1.0 - smoothstep(0.0, 0.11, edge)) * smoothstep(0.3, 0.6, noise3(p * 19.0)) : crack;
+    float live = max(glow, smoothstep(750.0, 1150.0, T) * 0.5);
+    c += mix(vec3(0.5, 0.035, 0.0), vec3(1.0, 0.27, 0.02), patches) * live * burnt * (deep * (0.35 + 1.1 * patches) + patches * inward * 0.1) * (0.25 + inward) * 1.5;
+  } else {
+    c += glowColour(max(T, 1100.0)) * glow * (crack * 2.4 + smoothstep(0.45, 0.75, noise3(p * 7.0 + vec3(0.0, uTime * 0.35, 0.0))) * 0.7) * 1.4;
+    c += glowColour(T) * (vMat == 13 || vMat == 15 ? 3.0 : 0.8);
+  }
+  float alpha = vMat == 14 ? 0.35 : vMat == 18 ? 0.62 : 1.0;
   color = vec4(fogged(c, p), alpha);
 }`;
 
@@ -204,8 +273,15 @@ void main() {
   if (!gl_FrontFacing) n = -n;
   float fine = noise3(vWorld * 11.0);
   vec3 albedo = vUv.x > 5.5 ? mix(vec3(0.02, 0.05, 0.012), vec3(0.16, 0.17, 0.05), vUv.y) * (0.6 + vTint)
-    : vUv.x > 4.5 ? mix(vec3(0.008, 0.028, 0.016), vec3(0.04, 0.075, 0.025), vTint) * (0.4 + 1.3 * fine) : vec3(0.06, 0.035, 0.02);
-  color = vec4(fogged(lit(vWorld, n, albedo, 0.0), vWorld), 1.0);
+    : vUv.x > 4.5 ? mix(vec3(0.007, 0.024, 0.018), vec3(0.03, 0.056, 0.028), vTint) * (0.4 + 1.3 * fine) : vec3(0.06, 0.035, 0.02);
+  vec3 c = lit(vWorld, n, albedo, 0.0);
+  // Trunks and needles that face the fire catch its moving light.
+  for (int k = 0; k < 2; k++) {
+    vec3 to = uLightAt[k].xyz + vec3(0.0, 1.0, 0.0) - vWorld;
+    float facing = max(dot(normalize(vec3(n.x, n.y * 0.4, n.z)), normalize(to)), 0.0);
+    c += (albedo * 0.9 + 0.002) * uLightColour[k] * facing / (1.0 + dot(to, to) * 0.022);
+  }
+  color = vec4(fogged(c, vWorld), 1.0);
 }`;
 
 const GROUND_VS = `${HEAD}
@@ -216,9 +292,9 @@ void main() {
   vWorld = vec3(c.x * 60.0, 0.0, c.y * 60.0);
   gl_Position = uViewProj * vec4(vWorld, 1.0);
 }`;
-const GROUND_FS = `${HEAD}${NOISE}${LIGHTING}
+const groundShader = (G) => `${HEAD}${G}${NOISE}${LIGHTING}
 in vec3 vWorld;
-uniform sampler2D uGround;
+uniform sampler2D uGround, uS;
 out vec4 color;
 void main() {
   vec3 p = vWorld;
@@ -248,11 +324,36 @@ void main() {
   // The pond.
   float pond = length((p.xz - vec2(-4.6, 2.2)) / vec2(1.9, 1.5)) + (mid - 0.5) * 0.12;
   if (pond < 1.0) {
-    vec3 wave = normalize(vec3((noise3(p * 5.0 + vec3(uTime * 0.5, 0, 0)) - 0.5) * 0.16, 1.0, (noise3(p * 5.0 + vec3(0, 0, uTime * 0.6) + 5.0) - 0.5) * 0.16));
+    // Small waves of three sizes, as on the water of the valley.
+    vec2 slope = vec2(0.0);
+    for (int k = 0; k < 3; k++) {
+      float size = 2.2 * pow(2.3, float(k));
+      vec3 q = vec3(p.x * size, uTime * (0.5 + 0.3 * float(k)), p.z * size);
+      slope += vec2(noise3(q + vec3(0.1, 0.0, 0.0)) - noise3(q - vec3(0.1, 0.0, 0.0)), noise3(q + vec3(0.0, 0.0, 0.1)) - noise3(q - vec3(0.0, 0.0, 0.1))) * (0.22 / (1.0 + float(k)));
+    }
+    vec3 wave = normalize(vec3(slope.x, 1.0, slope.y));
     vec3 mirror = reflect(-view, wave);
-    mirror.y = abs(mirror.y);
-    vec3 water = skyColour(mirror) * 1.4 + lit(p, wave, vec3(0.004, 0.012, 0.014), 2.5);
-    c = mix(water, c, smoothstep(0.93, 1.0, pond));
+    mirror.y = abs(mirror.y) + 0.001;
+    float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(view, wave), 0.0), 4.0);
+    vec3 sky = skyColour(mirror) * 1.5;
+    // The trees round the clearing stand in the water as dark teeth.
+    float around_ = atan(mirror.z, mirror.x);
+    float teeth = abs(fract(around_ * 23.0 + noise3(vec3(around_ * 11.0, 0.0, 0.0))) - 0.5) * 2.0;
+    sky = mix(sky, vec3(0.006, 0.012, 0.012) + uLightColour[0] * 0.002, smoothstep(0.02, -0.02, mirror.y - 0.34 - 0.2 * (1.0 - teeth)));
+    // The fire itself, seen along the reflected ray through the gas.
+    vec3 fire = vec3(0.0);
+    for (int k = 0; k < 48; k++) {
+      float t = 1.2 + (float(k) + hash13(p * 91.0)) * 0.13;
+      vec3 at = p + mirror * t;
+      vec3 cell = (at - vec3(-3.2, 0.0, -3.2)) / CELL;
+      if (outside(cell) || cell.y < 0.0) continue;
+      float T = sampleGrid(uS, cell).r;
+      float hot = smoothstep(950.0, 1500.0, T);
+      fire += mix(vec3(1.0, 0.2, 0.01), vec3(1.0, 0.65, 0.2), smoothstep(1200.0, 1700.0, T)) * hot * 1.3;
+    }
+    vec3 deep = vec3(0.002, 0.007, 0.009);
+    vec3 water = mix(deep, sky, fresnel) + fire * (0.25 + 0.75 * fresnel) + lit(p, wave, vec3(0.002, 0.006, 0.007), 3.0);
+    c = mix(water, c * 0.45, smoothstep(0.9, 1.0, pond));
   }
   color = vec4(fogged(c, p), 1.0);
 }`;
@@ -287,16 +388,28 @@ void main() { color = vec4(length(vWorld - uFrom) / 30.0); }`;
 
 const volumeShader = (G) => `${HEAD}${G}${NOISE}
 in vec2 vUv;
-uniform sampler2D uS, uQ, uC, uDepth, uBody;
+uniform sampler2D uS, uQ, uC, uV, uDepth, uBlue;
 uniform vec3 uEye, uRight, uUp, uForward;
 uniform vec2 uTan, uNearFar;
 uniform vec4 uLightAt[4];
 uniform vec3 uLightColour[4];
-uniform float uTime;
+uniform float uTime, uTurn;
 uniform int uSteps;
 layout(location = 0) out vec4 color;
 layout(location = 1) out vec4 bend;
 const vec3 LOW = vec3(-3.2, 0.0, -3.2), HIGH = vec3(3.2, 9.6, 3.2);
+// Detail that moves with the flow: two copies carried for a short while, cross-faded.
+float carried(vec3 at, vec3 v) {
+  float sum = 0.0;
+  for (int k = 0; k < 2; k++) {
+    float clock = uTime * 3.5 + float(k) * 0.5;
+    float age = fract(clock);
+    vec3 q = (at - v * (age - 0.5) / 3.5) * vec3(15.0, 8.0, 15.0) - vec3(0.0, uTime * 7.0, 0.0) + floor(clock) * 17.3 + float(k) * 41.0;
+    float n = noise3(q) * 0.65 + noise3(q * 2.3) * 0.35;
+    sum += n * (1.0 - abs(age * 2.0 - 1.0));
+  }
+  return sum;
+}
 void main() {
   color = vec4(0.0); bend = vec4(0.0);
   vec2 q = vUv * 2.0 - 1.0;
@@ -310,34 +423,53 @@ void main() {
   float wall = 2.0 * uNearFar.x * uNearFar.y / (uNearFar.y + uNearFar.x - z * (uNearFar.y - uNearFar.x)) * len;
   to = min(to, wall);
   if (to <= from) return;
-  float stride = max((to - from) / float(uSteps), CELL * 0.75);
-  float t = from + stride * fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(0.0671, 0.00584))));
-  float clear = 1.0, heat = 0.0;
+  float fine = CELL * 96.0 / float(uSteps);
+  float noise = fract(texelFetch(uBlue, ivec2(gl_FragCoord.xy) & 63, 0).r + uTurn);
+  float t = from + fine * 3.0 * noise;
+  float clear = 1.0, heat = 0.0, stride = fine * 3.0;
   vec3 light = vec3(0.0);
-  for (int i = 0; i < 400 && t < to && clear > 0.015; i++, t += stride) {
+  for (int i = 0; i < 700 && t < to && clear > 0.015; i++) {
     vec3 at = uEye + d * t;
     vec3 p = (at - LOW) / CELL;
     vec4 s = sampleGrid(uS, p);
-    vec4 k = sampleGrid(uQ, p);
-    float T = s.r, smoke = s.a, vapour = k.r, burning = k.g;
-    heat += max(T - 330.0, 0.0) * stride;
-    if (T < 600.0 && smoke < 0.01 && vapour < 0.01 && burning < 0.01) continue;
-    vec4 tint = sampleGrid(uC, p);
-    // Detail finer than a cell, carried upwards with the flame.
-    float detail = noise3(at * 21.0 - vec3(0.0, uTime * 9.0, 0.0)) * 0.65 + noise3(at * 47.0 - vec3(0.0, uTime * 17.0, 0.0)) * 0.35;
-    float hot = smoothstep(950.0, 1750.0, T + (detail - 0.5) * 700.0);
-    float flame = hot * hot * (clamp(burning * 16.0, 0.0, 4.5) + min(smoke, 1.0) * 0.35 + 0.35 * hot);
-    vec4 body = texture(uBody, vec2((T - 950.0 + (detail - 0.5) * 420.0) / 2100.0, 0.5));
-    vec3 fire = body.rgb * (0.35 + 2.4 * body.a * body.a + 0.9 * hot);
+    // Cold empty air is crossed in long strides.
+    if (s.r < 520.0 && s.a < 0.015) {
+      heat += max(s.r - 330.0, 0.0) * fine * 3.0;
+      stride = fine * 3.0;
+      t += stride;
+      continue;
+    }
+    if (stride > fine) { t -= stride - fine; stride = fine; continue; }
+    // The flame is thinner than a cell: the place of the sample is bent, and finer noise cuts it.
+    vec3 wq = at * vec3(8.0, 5.0, 8.0) - vec3(0.0, uTime * 8.0, 0.0);
+    vec3 warp = vec3(noise3(wq), noise3(wq + 31.0), noise3(wq + 57.0)) - 0.5;
+    vec3 pw = p + warp * vec3(3.6, 2.4, 3.6);
+    vec4 w = sampleGrid(uS, pw);
+    vec4 k = sampleGrid(uQ, pw);
+    float T = w.r, smoke = s.a, vapour = k.r, burning = k.g;
+    heat += max(s.r - 330.0, 0.0) * fine;
+    float detail = T > 700.0 ? carried(at, sampleGrid(uV, p).xyz) : 0.5;
+    // A narrow band of temperature shines: sheets and tongues with a sharp edge.
+    float Te = T + (detail - 0.5) * 1100.0;
+    float flame = smoothstep(1080.0, 1220.0, Te) * (0.2 + 0.8 * clamp(burning * 9.0, 0.0, 1.0));
+    float base = 1.0 - smoothstep(0.25, 1.5, at.y);
+    float g = clamp((Te - 1150.0) / 750.0 + base * 0.25, 0.0, 1.0);
+    vec3 fire = mix(vec3(0.55, 0.035, 0.004), vec3(1.0, 0.24, 0.012), smoothstep(0.0, 0.3, g));
+    fire = mix(fire, vec3(1.0, 0.58, 0.09), smoothstep(0.3, 0.65, g));
+    fire = mix(fire, vec3(1.0, 0.86, 0.46), smoothstep(0.65, 1.0, g));
+    fire *= 0.45 + 2.3 * g * g + 0.7 * base * g;
+    vec4 tint = sampleGrid(uC, pw);
     float coloured = clamp(dot(tint.rgb, vec3(0.6)), 0.0, 1.0);
-    fire = mix(fire, tint.rgb * 2.6, coloured * 0.9);
-    vec3 emission = fire * flame * 6.5;
-    float thickness = smoke * 0.6 + vapour * 1.5 + tint.a * 1.2;
+    fire = mix(fire, tint.rgb * (1.0 + 2.0 * g), coloured * 0.9);
+    vec3 emission = fire * flame * 12.0;
+    float soot = max(smoke - 0.02, 0.0) * (1.0 - flame);
+    float thickness = soot * 2.4 + vapour * 3.6 + tint.a * 1.2;
     float taken = 1.0 - exp(-thickness * stride);
     vec3 scattered = vec3(0.0);
     if (thickness > 0.02) {
-      vec3 albedo = (vec3(0.035) * smoke + vec3(0.55) * vapour + vec3(0.6) * tint.a) / max(smoke + vapour + tint.a, 1e-4);
-      vec3 in_ = vec3(0.035, 0.05, 0.09);
+      vec3 albedo = (vec3(0.11) * soot + vec3(0.9) * vapour + vec3(0.6) * tint.a) / max(soot + vapour + tint.a, 1e-4);
+      float white = vapour / max(soot + vapour + tint.a, 1e-4);
+      vec3 in_ = vec3(0.04, 0.055, 0.1) + vec3(0.42, 0.45, 0.5) * white;
       for (int l = 0; l < 4; l++) {
         vec3 toward = uLightAt[l].xyz - at;
         float d2 = dot(toward, toward);
@@ -346,20 +478,29 @@ void main() {
           // The smoke between here and the flame.
           float thick = 0.0;
           for (int m = 1; m <= 4; m++) thick += sampleGrid(uS, (at + toward * (float(m) * 0.18) - LOW) / CELL).a;
-          shade = exp(-thick * 1.1);
+          shade = exp(-thick * 0.8);
         }
-        in_ += uLightColour[l] * shade / (d2 + 0.8) * 0.45;
+        in_ += uLightColour[l] * shade / (d2 * 0.6 + 0.7) * 0.7;
       }
-      scattered = albedo * in_;
+      scattered = albedo * in_ + vec3(0.1, 0.11, 0.125) * white;
     }
     light += clear * (scattered * taken + emission * stride);
-    clear *= (1.0 - taken) * exp(-flame * stride * 1.4);
+    clear *= (1.0 - taken) * exp(-flame * stride * 2.2);
+    t += stride;
   }
   color = vec4(light, 1.0 - clear);
   float shimmer = clamp(heat / 500.0, 0.0, 1.0);
   vec3 at = uEye + d * min(to, from + 2.0);
   bend = vec4(vec2(noise3(at * 7.0 - vec3(0.0, uTime * 5.0, 0.0)), noise3(at * 7.0 + 5.0 - vec3(0.0, uTime * 6.0, 0.0))) - 0.5, 0.0, 0.0) * shimmer * 0.012;
 }`;
+
+// Mixes each frame of the march with the ones before, which hides its grain.
+const BLEND_FS = `${HEAD}
+in vec2 vUv;
+uniform sampler2D uVolume, uHistory;
+uniform float uKeep;
+out vec4 color;
+void main() { color = mix(texture(uVolume, vUv), texture(uHistory, vUv), uKeep); }`;
 
 const COMPOSITE_FS = `${HEAD}
 in vec2 vUv;
@@ -381,11 +522,26 @@ out vec2 vQuad;
 out vec3 vWorld;
 flat out float vKind, vLife;
 void main() {
-  vec2 corner = vec2(gl_VertexID == 1 || gl_VertexID == 2 ? 1.0 : -1.0, gl_VertexID >= 2 ? 1.0 : -1.0);
+  // Vertices in the order of a strip; drops and dust use the first four.
+  int id = min(gl_VertexID, 3);
+  vec2 corner = vec2((id & 1) == 1 ? 1.0 : -1.0, id >= 2 ? 1.0 : -1.0);
   vKind = floor(aMove.w);
   vLife = fract(aMove.w);
   vec3 view = normalize(uEye - aPlace.xyz);
   float size = aPlace.w * (vKind == 2.0 ? 1.2 : 1.0);
+  if (vKind >= 5.0) {
+    // A strip that follows where the ember was a moment ago, bending as it did.
+    float back = float(gl_VertexID / 2) * 0.011;
+    float side = float(gl_VertexID & 1) * 2.0 - 1.0;
+    float seed = fract(aPlace.w * 7919.0);
+    vec3 bent = vec3(sin(seed * 40.0 + back * 60.0) - sin(seed * 40.0), 0.0, cos(seed * 23.0 + back * 47.0) - cos(seed * 23.0)) * 0.012;
+    vec3 at = aPlace.xyz - aMove.xyz * back + bent;
+    float thin = aPlace.w * 0.75 * (1.0 - float(gl_VertexID / 2) * 0.22);
+    vWorld = at + normalize(cross(aMove.xyz + vec3(0.0, 0.01, 0.0), view)) * side * thin;
+    vQuad = vec2(side * 0.7, float(gl_VertexID / 2) * 0.22);
+    gl_Position = uViewProj * vec4(vWorld, 1.0);
+    return;
+  }
   vec3 across = normalize(cross(vec3(0, 1, 0), view)) * size;
   vec3 along = cross(view, normalize(across)) * size;
   vec3 motion = aMove.xyz - view * dot(aMove.xyz, view);
@@ -408,18 +564,23 @@ uniform vec2 uScreen;
 out vec4 color;
 void main() {
   float r = dot(vQuad, vQuad);
-  if (r > 1.0 || gl_FragCoord.z > texture(uDepth, gl_FragCoord.xy / uScreen).r) discard;
+  if (r > 1.0 || gl_FragCoord.z > texture(uDepth, gl_FragCoord.xy / uScreen).r && !(vKind == 4.0 && vLife == 0.5)) discard;
   float a = 1.0 - r;
   if (vKind >= 5.0) {
     int tint = int(vKind) - 5;
-    vec3 c = tint == 1 ? vec3(0.2, 1.0, 0.35) : tint == 2 ? vec3(0.25, 0.45, 1.0) : tint == 3 ? vec3(1.0, 0.6, 0.12) : mix(vec3(0.8, 0.09, 0.0), vec3(1.0, 0.62, 0.16), vLife);
-    color = vec4(c * a * (1.0 + 9.0 * vLife), 0.0);
+    vec3 c = tint == 1 ? vec3(0.2, 1.0, 0.35) : tint == 2 ? vec3(0.25, 0.45, 1.0) : tint == 3 ? vec3(1.0, 0.6, 0.12) : mix(vec3(0.6, 0.05, 0.0), vec3(1.0, 0.38, 0.04), vLife);
+    color = vec4(c * a * (1.5 + 5.0 * vLife), 0.0);
+    return;
+  }
+  if (vKind == 4.0 && vLife == 0.5) {
+    float ring = smoothstep(0.45, 0.72, r) * (1.0 - smoothstep(0.82, 1.0, r)) + (1.0 - smoothstep(0.0, 0.1, r));
+    color = vec4(vec3(0.55, 0.8, 1.0) * ring * 0.5, ring * 0.35);
     return;
   }
   if (vKind == 4.0) { color = vec4(vec3(3.0, 0.9, 0.1) * a, a * 0.5); return; }
-  vec3 albedo = vKind == 3.0 ? vec3(0.4, 0.3, 0.17) : vKind == 2.0 ? vec3(0.75, 0.78, 0.82) : vec3(0.35, 0.45, 0.55);
-  vec3 c = lit(vWorld, normalize(uEye - vWorld), albedo, vKind < 2.0 ? 0.8 : 0.0) + (vKind < 2.0 ? vec3(0.04, 0.06, 0.09) : vec3(0.0));
-  a *= vKind == 2.0 ? 0.7 : vKind == 3.0 ? 0.85 : 0.5;
+  vec3 albedo = vKind == 3.0 ? vec3(0.4, 0.3, 0.17) : vKind == 2.0 ? vec3(0.75, 0.78, 0.82) : vec3(0.55, 0.6, 0.65);
+  vec3 c = lit(vWorld, normalize(uEye - vWorld), albedo, vKind < 2.0 ? 0.8 : 0.0) + (vKind < 2.0 ? vec3(0.07, 0.08, 0.1) : vec3(0.0));
+  a *= vKind == 2.0 ? 0.7 : vKind == 3.0 ? 0.85 : 0.3;
   color = vec4(c * a, a);
 }`;
 
@@ -460,11 +621,11 @@ void main() {
 
 function createRenderer(gl, wasm, gas, quality) {
   const compile = (vs, fs) => glProgram(gl, vs, fs);
-  const UNITS = { uScene: 0, uVolume: 1, uBend: 2, uDepth: 3, uBody: 4, uGround: 5, uShadowCube: 6, uS: 7, uQ: 8, uC: 9, uSource: 10, uGlow1: 11, uGlow2: 12, uGlow3: 13, uGlow4: 14 };
+  const UNITS = { uScene: 0, uVolume: 1, uBend: 2, uDepth: 3, uBody: 4, uGround: 5, uShadowCube: 6, uS: 7, uQ: 8, uC: 9, uSource: 10, uGlow1: 11, uGlow2: 12, uGlow3: 13, uGlow4: 14, uV: 15, uBlue: 16, uHistory: 17 };
   const programs = {
-    piece: compile(PIECE_VS, PIECE_FS), decor: compile(DECOR_VS, DECOR_FS), ground: compile(GROUND_VS, GROUND_FS), sky: compile(FULL_VS.replace('0.0, 1.0);', '0.99999, 1.0);'), SKY_FS),
+    piece: compile(PIECE_VS, PIECE_FS), decor: compile(DECOR_VS, DECOR_FS), ground: compile(GROUND_VS, groundShader(gridGlsl(gas.grid))), sky: compile(FULL_VS.replace('0.0, 1.0);', '0.99999, 1.0);'), SKY_FS),
     shadowPiece: compile(PIECE_VS, SHADOW_FS), shadowDecor: compile(DECOR_VS, SHADOW_FS),
-    volume: compile(FULL_VS, volumeShader(gridGlsl(gas.grid))), composite: compile(FULL_VS, COMPOSITE_FS), sparks: compile(SPARK_VS, SPARK_FS),
+    volume: compile(FULL_VS, volumeShader(gridGlsl(gas.grid))), blend: compile(FULL_VS, BLEND_FS), composite: compile(FULL_VS, COMPOSITE_FS), sparks: compile(SPARK_VS, SPARK_FS),
     bloom: compile(FULL_VS, BLOOM_FS), post: compile(FULL_VS, POST_FS),
   };
   for (const p of Object.values(programs)) {
@@ -493,7 +654,7 @@ function createRenderer(gl, wasm, gas, quality) {
     return b;
   };
   // One list of instances per shape of piece.
-  const shapes = [0, 1, 2, 4].map((id) => {
+  const shapes = [0, 1, 2, 4, 7, 8, 9, 10, 11, 12].map((id) => {
     const m = mesh(id);
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
@@ -583,6 +744,7 @@ function createRenderer(gl, wasm, gas, quality) {
     const sceneColor = tex(gl.RGBA16F, width, height);
     const depth = tex(gl.DEPTH_COMPONENT24, width, height, gl.NEAREST);
     const volume = tex(gl.RGBA16F, vw, vh);
+    const history = [tex(gl.RGBA16F, vw, vh), tex(gl.RGBA16F, vw, vh)];
     const bend = tex(gl.RGBA16F, vw, vh);
     const full = tex(gl.RGBA16F, width, height);
     const glow = [2, 4, 8, 16].map((k) => {
@@ -591,9 +753,32 @@ function createRenderer(gl, wasm, gas, quality) {
     });
     target = {
       width, height, vw, vh, textures, sceneColor, depth, volume, bend, full, glow,
-      sceneFbo: glTarget(gl, [sceneColor], depth), volumeFbo: glTarget(gl, [volume, bend]), fullFbo: glTarget(gl, [full]),
+      history: history.map((t) => ({ t, fbo: glTarget(gl, [t]) })), sceneFbo: glTarget(gl, [sceneColor], depth), volumeFbo: glTarget(gl, [volume, bend]), fullFbo: glTarget(gl, [full]),
     };
   }
+
+  // Blue noise by placing each next point where the earlier ones leave the most room.
+  const blue = gl.createTexture();
+  {
+    const n = 64, energy = new Float32Array(n * n), ranks = new Uint8Array(n * n), taken = new Uint8Array(n * n);
+    for (let k = 0; k < n * n; k++) energy[k] = ((k * 2654435761) % 4096) * 1e-7;
+    for (let rank = 0; rank < n * n; rank++) {
+      let best = -1;
+      for (let k = 0; k < n * n; k++) if (!taken[k] && (best < 0 || energy[k] < energy[best])) best = k;
+      taken[best] = 1;
+      ranks[best] = rank >> 4;
+      const x = best % n, y = best >> 6;
+      for (let j = -5; j <= 5; j++) for (let i = -5; i <= 5; i++) energy[((y + j) & 63) * n + ((x + i) & 63)] += Math.exp(-(i * i + j * j) / 4.5);
+    }
+    gl.activeTexture(gl.TEXTURE16);
+    gl.bindTexture(gl.TEXTURE_2D, blue);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, n, n, 0, gl.RED, gl.UNSIGNED_BYTE, ranks);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  }
+  let turn = 0;
+  let newest = 0;
+  const eye = new Float32Array(16);
 
   const bind = (unit, t, kind = gl.TEXTURE_2D) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(kind, t); };
   const lightAt = new Float32Array(16);
@@ -636,7 +821,8 @@ function createRenderer(gl, wasm, gas, quality) {
       for (const s of shapes) s.used = 0;
       for (let k = 0; k < count; k++) {
         const o = k * 16;
-        const s = data[o + 7] === 21 ? shapes[3] : shapes[Math.floor(data[o + 15])] ?? shapes[0];
+        const form = Math.floor(data[o + 15]);
+        const s = data[o + 7] === 21 ? shapes[3] : shapes[form < 3 ? form : form + 1] ?? shapes[0];
         s.data.set(data.subarray(o, o + 16), s.used * 16);
         s.used += 1;
       }
@@ -660,7 +846,7 @@ function createRenderer(gl, wasm, gas, quality) {
       gl.disable(gl.CULL_FACE);
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
-      for (let unit = 0; unit < 15; unit++) bind(unit, null);
+      for (let unit = 0; unit < 18; unit++) bind(unit, null);
       bind(6, null, gl.TEXTURE_CUBE_MAP);
       // Shadows of the main flame.
       const from = lightAt.subarray(0, 3);
@@ -681,7 +867,7 @@ function createRenderer(gl, wasm, gas, quality) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, target.sceneFbo);
       gl.viewport(0, 0, width, height);
       gl.clear(gl.DEPTH_BUFFER_BIT);
-      bind(4, body); bind(5, ground); bind(6, cube, gl.TEXTURE_CUBE_MAP);
+      bind(4, body); bind(5, ground); bind(6, cube, gl.TEXTURE_CUBE_MAP); bind(7, gas.textures[1]);
       common('ground', scene);
       gl.bindVertexArray(empty);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -710,8 +896,10 @@ function createRenderer(gl, wasm, gas, quality) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, target.volumeFbo);
         gl.viewport(0, 0, target.vw, target.vh);
         const p = common('volume', scene);
-        const [, s, q, c] = gas.textures;
-        bind(3, target.depth); bind(7, s); bind(8, q); bind(9, c);
+        const [v, s, q, c] = gas.textures;
+        bind(3, target.depth); bind(7, s); bind(8, q); bind(9, c); bind(15, v); bind(16, blue);
+        turn = (turn + 0.6180339887) % 1;
+        gl.uniform1f(p.at('uTurn'), turn);
         gl.uniform3fv(p.at('uRight'), scene.camera.subarray(19, 22));
         gl.uniform3fv(p.at('uUp'), scene.camera.subarray(22, 25));
         gl.uniform3fv(p.at('uForward'), scene.camera.subarray(25, 28));
@@ -720,10 +908,19 @@ function createRenderer(gl, wasm, gas, quality) {
         gl.uniform1i(p.at('uSteps'), scene.steps);
         full();
       }
+      // A moving eye keeps less of the past.
+      let moved = 0;
+      for (let k = 0; k < 16; k++) { moved += Math.abs(scene.camera[k] - eye[k]); eye[k] = scene.camera[k]; }
+      newest = 1 - newest;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.history[newest].fbo);
+      gl.useProgram(programs.blend.program);
+      bind(1, target.volume); bind(17, target.history[1 - newest].t);
+      gl.uniform1f(programs.blend.at('uKeep'), moved < 0.01 ? 0.72 : moved < 0.2 ? 0.35 : 0.0);
+      full();
       gl.bindFramebuffer(gl.FRAMEBUFFER, target.fullFbo);
       gl.viewport(0, 0, width, height);
       gl.useProgram(programs.composite.program);
-      bind(0, target.sceneColor); bind(1, target.volume); bind(2, target.bend);
+      bind(0, target.sceneColor); bind(1, target.history[newest].t); bind(2, target.bend);
       full();
       if (sparks) {
         gl.enable(gl.BLEND);
@@ -732,7 +929,7 @@ function createRenderer(gl, wasm, gas, quality) {
         gl.uniform2f(p.at('uScreen'), width, height);
         bind(3, target.depth);
         gl.bindVertexArray(sparkVao);
-        gl.drawArraysInstanced(gl.TRIANGLE_FAN, 0, 4, sparks);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 10, sparks);
         gl.disable(gl.BLEND);
       }
       // Glow of what is bright.

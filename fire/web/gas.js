@@ -297,7 +297,7 @@ void main() {
   T += burnt * HEAT * (1.0 - 0.35 * clamp(vapour, 0.0, 1.0));
   // Starved fuel makes soot.
   float starved = 1.0 - clamp(oxygen / 0.12, 0.0, 1.0);
-  smoke += burnt * (0.12 + starved * 1.0);
+  smoke += burnt * (0.4 + starved * 1.2);
   float burning = mix(q.g, burnt / uDt, 0.5);
   // Radiation: a hot cell loses with the fourth power; soot radiates more.
   float hot = T * 0.001;
@@ -307,8 +307,8 @@ void main() {
   // Air comes back from the open sides.
   oxygen += (uOxygen * (1.0 - inert) - oxygen) * min(uDt * (burnt > 0.0 ? 0.25 : 1.1), 1.0) * uOpen;
   fuel *= exp(-uDt * (T < 700.0 ? 1.6 : 0.25));
-  smoke *= exp(-uDt * 0.45);
-  vapour *= exp(-uDt * 1.4);
+  smoke *= exp(-uDt * 0.32);
+  vapour *= exp(-uDt * 0.8);
   k.rgb *= exp(-uDt * 2.5);
   k.a *= exp(-uDt * 0.9);
   // Buoyancy of the hot gas, weight of the soot, and the wind.
@@ -492,7 +492,7 @@ void main() {
     values.forEach((v, k) => gl.clearBufferfv(gl.COLOR, k, v));
   };
   const zero = [0, 0, 0, 0];
-  const air = { oxygen: 0.233, open: 1, wind: [0, 0, 0], vorticity: 7, iterations: 30 };
+  const air = { oxygen: 0.233, open: 1, wind: [0, 0, 0], vorticity: 12, iterations: 30 };
 
   function reset() {
     now = 0;

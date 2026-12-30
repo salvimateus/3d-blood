@@ -98,9 +98,31 @@ pub fn pick(w: World, camera: [f32], sx: f32, sy: f32, mut out: [f32]) {
     let eye = v3(camera[16], camera[17], camera[18])
     let d = v3(camera[25], camera[26], camera[27]).add(v3(camera[19], camera[20], camera[21]).mul(sx * camera[28])).add(v3(camera[22], camera[23], camera[24]).mul(sy * camera[29])).unit()
     let t: f32 = 0.3
+    let solid = false
+    let flame = v3(0.0, 0.0, 0.0)
+    let in_flame = false
+    let nearest: f32 = 1000000.0
     while t < 40.0 {
         let p = eye.add(d.mul(t))
         if p.y <= 0.0 { break }
+        if p.y < 4.5 && p.x * p.x + p.z * p.z < nearest && p.x * p.x + p.z * p.z < 30.0 {
+            for k in 0..w.pieces.len() {
+                let q = w.pieces[k]
+                // Wood on the fire counts even when it went dark: the jet stays on the pile.
+                if q.gone || material(q.mat).energy <= 0.0 || q.mat == GRASS { continue }
+                let live = q.emit > 0.0005 || q.temp > 450.0
+                let pile = (q.mat == LOG || q.mat == WET_LOG) && q.a.x * q.a.x + q.a.z * q.a.z < 1.4
+                if !live && !pile { continue }
+                let m = q.middle()
+                let above = p.y - m.y
+                if above > 0.0 && above < (if live { 6.0 } else { 2.2 }) && (p.x - m.x) * (p.x - m.x) + (p.z - m.z) * (p.z - m.z) < 0.3 {
+                    nearest = p.x * p.x + p.z * p.z
+                    flame = v3(p.x, clampf(m.y, 0.3, 0.8), p.z)
+                    in_flame = true
+                    break
+                }
+            }
+        }
         let found = false
         if absf(p.x) < 4.5 && absf(p.z) < 4.5 && p.y < 4.0 {
             for k in 0..w.pieces.len() {
@@ -112,10 +134,19 @@ pub fn pick(w: World, camera: [f32], sx: f32, sy: f32, mut out: [f32]) {
                 }
             }
         }
-        if found { break }
-        t += 0.04 + t * 0.008
+        if found {
+            solid = true
+            break
+        }
+        t += 0.035
     }
-    let p = eye.add(d.mul(t))
+    let p = eye.add(d.mul(hi(t, 0.0)))
+    if in_flame && !solid { p = flame }
+    // The sky: a point not too far, so that the jet does not fly off.
+    if !solid && !in_flame && t >= 40.0 {
+        let far = eye.add(d.mul(9.0))
+        p = v3(far.x, 0.05, far.z)
+    }
     out[0] = p.x
     out[1] = hi(p.y, 0.05)
     out[2] = p.z

@@ -97,6 +97,7 @@ function start() {
   if (query.has('tool')) tool = TOOLS[query.get('tool')] ?? tool;
   let thing = 0;
   let held = false;
+  let pinned = null;
   let trigger = false;
   let torchPad = false;
   let paused = false;
@@ -151,6 +152,22 @@ function start() {
 
   // --- interface ------------------------------------------------------------
   const list = $('things');
+  const GROUPS = { burn: [0, 3, 4, 5, 6, 7, 8], slow: [1, 2, 9, 10, 11], inert: [12, 13, 14, 15, 16, 17, 18, 19] };
+  let openGroup = '';
+  let folding = 0;
+  // A group stays open for a while, then gives the screen back.
+  const show = (group) => {
+    openGroup = group;
+    clearTimeout(folding);
+    list.hidden = !GROUPS[group];
+    $('douse').hidden = group !== 'douse';
+    for (const b of list.children) b.hidden = !GROUPS[group]?.includes(Number(b.dataset.thing));
+    for (const b of document.querySelectorAll('[data-group]')) b.setAttribute('aria-expanded', b.dataset.group === group);
+    if (group) folding = setTimeout(() => show(''), 7000);
+  };
+  for (const b of document.querySelectorAll('[data-group]')) b.addEventListener('click', () => { show(openGroup === b.dataset.group ? '' : b.dataset.group); b.blur(); });
+  $('douse').addEventListener('click', () => show('douse'));
+  list.addEventListener('click', () => show(openGroup));
   THINGS.forEach(([id, name, line]) => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -336,7 +353,9 @@ function start() {
     groups.sort((a, b) => b.w - a.w);
     return groups.map((g) => {
       if (g.w < 0.02) return { x: 0, y: 0.5, z: 0, colour: [0, 0, 0] };
-      const power = Math.min(7, Math.pow(g.w, 0.45) * 1.1);
+      // The flames leap, and so does their light.
+      const flicker = 1 + 0.16 * Math.sin(scene.time * 11.3 + g.y) + 0.1 * Math.sin(scene.time * 23.7 + g.x) + 0.07 * Math.sin(scene.time * 5.1);
+      const power = Math.min(8, Math.pow(g.w, 0.45) * 1.2) * flicker;
       return { x: g.x / g.w, y: g.y / g.w + 0.1, z: g.z / g.w, colour: [power, power * 0.45, power * 0.14] };
     });
   }
@@ -358,7 +377,8 @@ function start() {
     const burnt = info.view[6] > 0 ? clamp(1 - info.view[5] / info.view[6], 0, 1) : 0;
     text('temp', `${fixed(hottest - 273)} °C`);
     text('burnt', `${fixed(burnt * 100)}%`);
-    text('water', `${fixed(books.view[0], 1)} L · ${fixed(books.view[4], 1)} L em vapor`);
+    text('water', `${fixed(books.view[0], 1)} L`);
+    text('steam', `${fixed(books.view[4], 1)} L`);
     text('fps', fixed(fps));
     text('worst', `${fixed(Math.max(0, ...spikes.map((s) => s[1])))} ms`);
     text('physics', `${fixed(stepMs, 1)} ms`);
@@ -400,7 +420,7 @@ function start() {
   function step() {
     const using = held || torchPad;
     const code = torchPad ? TOOLS.torch : tool;
-    const target = using ? aim() : [0, -9, 0];
+    const target = using || (code >= 0 && code !== TOOLS.torch) ? pinned ?? aim() : [0, -9, 0];
     const from = handAt();
     input.view.set([DT, Math.max(code, 0), using && code >= 0 ? 1 : 0, ...target, ...from]);
     probe.view.set(gas.probes.data.subarray(0, maxPieces * 4));
@@ -505,13 +525,27 @@ function start() {
     place,
     bucket,
     // For the pictures and the tests: use the current tool on a point for a while.
+    look_at(x, z, distance) {
+      // From the first view, whose target is (0.4, 0) and whose yaw is 0.25.
+      actions.view(1);
+      const s = Math.sin(0.25), k = Math.cos(0.25), dx = x - 0.4;
+      view.view.set([canvas.width / canvas.height, 0, 0, 0.12, distance / 7.2, k * dx - s * z, -s * dx - k * z, 0]);
+      wasm.fire_camera(world, ...view.args, ...camera.args);
+    },
     hold(name, x, y, z) {
       tool = TOOLS[name];
       held = true;
-      const [a, b] = [x, z];
-      this.target = [a, y, b];
+      pinned = [x, y, z];
     },
-    release() { held = false; },
+    release() { held = false; pinned = null; },
+    pools() {
+      wasm.fire_ground(world, ...map.args);
+      const d = map.view;
+      let oil = 0, alight = 0, wet = 0, cover = 0;
+      for (let k = 0; k < d.length; k += 4) { wet += d[k] > 10; oil += d[k + 1] > 10; cover += d[k + 2] > 10; alight += d[k + 3] > 10; }
+      return { oil, alight, wet, cover };
+    },
+    books() { wasm.fire_ledger(world, ...books.args); return [...books.view]; },
     // Runs fixed steps with no drawing.
     async run(seconds, torchAt) {
       const channel = new MessageChannel();

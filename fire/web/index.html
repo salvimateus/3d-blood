@@ -41,6 +41,7 @@
     #things button { flex: none; }
   }
   [hidden] { display: none !important; }
+  [data-group][aria-expanded="true"] { border-color: var(--accent); }
 </style>
 </head>
 <body>
@@ -51,6 +52,7 @@
     <dt>Temperatura máxima</dt><dd id="temp">–</dd>
     <dt>Queimado</dt><dd id="burnt">0%</dd>
     <dt>Água usada</dt><dd id="water">0 L</dd>
+    <dt>Vapor (inclui a umidade da lenha)</dt><dd id="steam">0 L</dd>
   </dl>
   <label for="wind">Força do vento</label>
   <input id="wind" type="range" min="0" max="100" value="15">
@@ -77,14 +79,20 @@
 <p class="card" id="hint"></p>
 <div class="card" id="bar">
   <p id="line" aria-live="polite"></p>
-  <nav id="things" aria-label="Materiais"></nav>
-  <nav aria-label="Ferramentas e ações">
+  <nav id="things" aria-label="Materiais" hidden></nav>
+  <nav id="douse" aria-label="Para apagar" hidden>
     <button type="button" data-do="tool" data-value="hose">Mangueira</button>
-    <button type="button" data-do="tool" data-value="torch">Tocha</button>
     <button type="button" data-do="tool" data-value="bucket">Balde</button>
     <button type="button" data-do="tool" data-value="foam">Espuma</button>
     <button type="button" data-do="tool" data-value="sand">Areia</button>
     <button type="button" data-do="tool" data-value="co2">CO₂</button>
+  </nav>
+  <nav aria-label="Ferramentas e ações">
+    <button type="button" data-do="tool" data-value="torch">Tocha</button>
+    <button type="button" data-group="burn" aria-expanded="false">Queimam ▾</button>
+    <button type="button" data-group="slow" aria-expanded="false">Devagar ▾</button>
+    <button type="button" data-group="inert" aria-expanded="false">Não queimam ▾</button>
+    <button type="button" data-group="douse" aria-expanded="false">Apagar ▾</button>
     <button type="button" data-do="view" data-value="1">Clareira</button>
     <button type="button" data-do="view" data-value="2">De perto</button>
     <button type="button" data-do="view" data-value="3">Torre</button>
