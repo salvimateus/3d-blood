@@ -35,6 +35,7 @@ pub fn root(connect: u32) -> u32 {
         let game = add_game_new(a, b, c, m, 1)
         add_game_runner(game, a)
         add_game_skill(game, 0, a)
+        add_game_peek(game, mut d, mut e, mut f)
         add_game_step(game, a, mut d, mut e, mut f)
         add_game_timeline(game, a)
         add_game_play(game, mut d, mut e, mut f)

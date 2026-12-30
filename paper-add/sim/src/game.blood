@@ -333,7 +333,11 @@ pub fn Game.step(mut g: Game, cmd: [f32]) {
         let speed = load3(g.state, S_V).length()
         // Half a second at rest, and then up. A command does not hurry it.
         g.fallen_time = if speed < 0.35 { g.fallen_time + CONTROL_DT } else { 0.0 }
-        if g.limp_time > 0.6 && (g.fallen_time >= 0.5 || g.limp_time > 4.0) { g.rise() }
+        if g.limp_time > 0.6 && (g.fallen_time >= 0.5 || g.limp_time > 4.0) {
+            g.rise()
+            // The motors work from this same step on, as in the training.
+            strength = 1.0
+        }
     } else if cmd[C_LIMP] > 0.5 {
         g.go_limp(0.0)
         strength = 0.0
@@ -431,6 +435,12 @@ pub fn Game.step(mut g: Game, cmd: [f32]) {
         if g.fallen_time > 0.25 { g.go_limp(0.6) }
     }
     g.snapshot()
+}
+
+pub fn Game.peek(g: Game, mut state: [f32], mut obs: [f32], mut action: [f32]) {
+    for i in 0..STATE { state[i] = g.state[i] }
+    for i in 0..OBS { obs[i] = g.obs[i] }
+    for i in 0..NU { action[i] = g.action[i] }
 }
 
 /// Gives the game the policy of one skill.

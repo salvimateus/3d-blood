@@ -45,6 +45,15 @@ pub fn add_game_skill(handle: u64, skill: u32, weights: [f32]) {
     std.hot.box_put(handle, move g)
 }
 
+/// The state of the game, the observation and the action of its last step, for comparisons with the training.
+@export("add_game_peek")
+pub fn add_game_peek(handle: u64, mut state: [f32], mut obs: [f32], mut action: [f32]) {
+    if state.len() < STATE || obs.len() < OBS || action.len() < NU { return }
+    let g = std.hot.box_take<Game>(handle)
+    g.peek(mut state, mut obs, mut action)
+    std.hot.box_put(handle, move g)
+}
+
 /// One step with the controller. `used` gets the command that it gave, for the recording.
 @export("add_game_step")
 pub fn add_game_step(handle: u64, input: [f32], mut events: [f32], mut status: [f32], mut used: [f32]) {

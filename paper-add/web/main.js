@@ -130,11 +130,13 @@ const list = (parts) => parts.filter(Boolean).join(' · ');
 const stands = can(0);
 // The export says whether the run control gives a run or a jog.
 const run = META.gait ?? 'corre';
+// With a get-up policy the character rises from a fall by itself.
+const limp = (META.skills ?? []).includes('getup') ? 'B derruba (ele levanta sozinho)' : 'B amolece';
 const HINTS = {
   keyboard: list([stands ? 'W A S D anda' : 'W A S D muda a direção', can(2) && `Shift ${run}`, can(3) && 'Espaço pula', can(4) && 'X (segure) agacha', can(5) && 'J soco', can(6) && 'K chute',
-    'B amolece', 'F ou clique no boneco joga bola', 'R reinicia', 'P pausa', 'M som', 'G grava', 'T repete', 'E exporta', 'C câmera livre']),
+    limp, 'F ou clique no boneco joga bola', 'R reinicia', 'P pausa', 'M som', 'G grava', 'T repete', 'E exporta', 'C câmera livre']),
   gamepad: list([stands ? 'Analógico anda' : 'Analógico muda a direção', can(2) && `RT ${run}`, can(3) && 'A pula', can(4) && 'LT (segure) agacha', can(5) && 'X soco', can(6) && 'Y chute',
-    'B amolece', 'LB bola', 'View reinicia', 'Menu pausa', 'direcional: ↑ grava, ↓ repete, → exporta, ← câmera livre']),
+    limp, 'LB bola', 'View reinicia', 'Menu pausa', 'direcional: ↑ grava, ↓ repete, → exporta, ← câmera livre']),
   touch: list([stands ? 'Alavanca anda' : 'Alavanca muda a direção', 'arraste para girar', 'toque no boneco para jogar bola']),
 };
 
