@@ -369,13 +369,13 @@ fn World.warm_start(mut w: World) {
         let s = w.joint_state(j)
         let ma = w.mass_of(j.a)
         let mb = w.mass_of(j.b)
-        let low = clampf(0.1 * std.f32.max(ma, mb) * inv, K_MIN, 6000.0)
+        let low = clampf(0.1 * std.f32.max(ma, mb) * inv, w.k_min, std.f32.max(w.k_min, 6000.0))
         w.joints[i].c0 = if j.kind == ROPE { v2(std.f32.max(s.gap.length() - j.length, 0.0), 0.0) } else { s.gap }
         w.joints[i].ca = s.turn
         w.joints[i].lambda = j.lambda.scale(w.alpha * w.gamma)
         w.joints[i].la = j.la * w.alpha * w.gamma
         w.joints[i].k = v2(clampf(j.k.x * w.gamma, low, w.k_max), clampf(j.k.y * w.gamma, low, w.k_max))
-        w.joints[i].ka = clampf(j.ka * w.gamma, K_MIN, w.k_max)
+        w.joints[i].ka = clampf(j.ka * w.gamma, w.k_min, w.k_max)
     }
     for i in 0..w.links.len() {
         let s = w.links[i]
@@ -646,7 +646,8 @@ fn World.sleep(mut w: World) {
     for i in 0..count { w.parent.push(i.to_u32()) }
     for i in 0..w.contacts.len() {
         let c = w.contacts[i]
-        if c.ln <= 0.0 { continue }
+        // By distance, not by force: a sleeping pair whose features changed has no force yet.
+        if c.cn > w.margin * 0.7 { continue }
         if c.i0 >= BODY && c.i0 != NO { w.bodies[(c.i0 - BODY).to_u64()].touch += 1 }
         if c.i1 >= BODY && c.i1 != NO { w.bodies[(c.i1 - BODY).to_u64()].touch += 1 }
         w.unite(c.i0, c.i1)
@@ -661,7 +662,8 @@ fn World.sleep(mut w: World) {
         let b = w.bodies[i]
         if !b.active || b.mass <= 0.0 { continue }
         if b.asleep {
-            if b.touch < b.rested { w.wake(i) }
+            // A lost support is a whole manifold; a single point comes and goes.
+            if b.rested == 0 { w.bodies[i].rested = b.touch } else if b.touch + 1 < b.rested { w.wake(i) }
             continue
         }
         let still: u32 = if b.v.length() < SLEEP_SPEED && std.f32.abs(b.w) < SLEEP_SPIN { b.still + 1 } else { 0 }

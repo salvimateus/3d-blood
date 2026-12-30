@@ -21,7 +21,7 @@ pub struct Game {
     built: u32 = 0
     fallen: u32 = 0
     broken: u32 = 0
-    truck: f32 = -6.0
+    truck: f32 = -1.5
     speed: f32 = 0.0
     legs: f32 = 1.0
     boom: f32 = 1.02
@@ -30,6 +30,7 @@ pub struct Game {
     chassis: u32 = 0
     cab: u32 = 0
     weight: u32 = 0
+    arm: u32 = 0
     tip: u32 = 0
     link0: u32 = 0
     first_particle: u32 = 0
@@ -38,7 +39,6 @@ pub struct Game {
     hook: u64 = 0
     attached: bool = true
     zoom: f32 = 1.0
-    used_mouse: bool = false
 }
 
 fn Game.pivot(g: Game) -> V2 { v2(g.truck - 0.6, 3.5) }
@@ -63,6 +63,11 @@ fn Game.build_rig(mut g: Game) {
     g.cab = g.world.add(move cab)
     let weight = kinematic(t - 3.1, 3.05, 1.15, 0.75)
     g.weight = g.world.add(move weight)
+    let pivot = g.pivot()
+    let mid = pivot.lerp(g.tip_at(), 0.5)
+    let arm = kinematic(mid.x, mid.y, g.reach * 0.5, 0.42)
+    arm.a = g.boom
+    g.arm = g.world.add(move arm)
     // The ball starts pulled back behind the tip, so that the first swing hits at once.
     let tip = g.tip_at()
     let angle: f32 = -1.25
@@ -102,16 +107,16 @@ pub fn Game.new(level: u32) -> Game {
     w.max_speed = 28.0
     w.floor = -12.0
     w.ground = 0.0
-    let ground = box_body(60.0, -4.0, 220.0, 4.0, MAT_GROUND)
+    let ground = box_body(60.0, -4.0, 240.0, 4.0, MAT_GROUND)
     ground.freeze()
     ground.color = rgb(0x6b5443)
     ground.friction = 0.8
     let _ = w.add(move ground)
     let rng = Rng { state: 88172645463325252 }
-    w.building(mut rng, 14.0, 12, 4, 3.6, 0)
-    w.building(mut rng, 34.0, 17, 3, 3.6, 1)
-    w.building(mut rng, 51.0, 10, 5, 3.6, 2)
-    w.settle(90)
+    w.building(mut rng, 14.0, 10, 5, 3.6, 0)
+    w.building(mut rng, 46.0, 11, 4, 3.6, 1)
+    w.building(mut rng, 76.0, 11, 6, 3.6, 2)
+    w.settle(150)
     w.floor_masses(0.25)
     let g = Game { world: w, rng }
     for i in 0..g.world.bodies.len() {
@@ -133,7 +138,7 @@ fn Game.controls(mut g: Game, input: Input) {
     let drive = clampf(input.lx + input.dx * 0.0, -1.0, 1.0)
     let target = drive * 6.0
     g.speed += clampf(target - g.speed, -9.0 * STEP, 9.0 * STEP)
-    g.truck = clampf(g.truck + g.speed * STEP, -40.0, 90.0)
+    g.truck = clampf(g.truck + g.speed * STEP, -40.0, 120.0)
     // The outriggers go up to drive and come down when the truck stops.
     let want: f32 = if std.f32.abs(g.speed) > 0.3 || drive != 0.0 { 0.0 } else { 1.0 }
     g.legs += clampf(want - g.legs, -3.0 * STEP, 2.0 * STEP)
@@ -192,6 +197,17 @@ fn Game.move_rig(mut g: Game) {
     g.world.drive(g.cab, v2(t + 3.0, 3.15))
     g.world.drive(g.weight, v2(t - 3.1, 3.05))
     let tip = g.tip_at()
+    // The boom is solid: rubble rests on it and is lifted by it.
+    let a = g.arm.to_u64()
+    let half = g.reach * 0.5
+    g.world.drive(g.arm, g.pivot().lerp(tip, 0.5))
+    g.world.bodies[a].w = (g.boom - g.world.bodies[a].a) / STEP
+    g.world.bodies[a].verts[0] = v2(-half, -0.42)
+    g.world.bodies[a].verts[1] = v2(half, -0.42)
+    g.world.bodies[a].verts[2] = v2(half, 0.42)
+    g.world.bodies[a].verts[3] = v2(-half, 0.42)
+    g.world.bodies[a].half = v2(half, 0.42)
+    g.world.bodies[a].radius = half + 0.42
     let k = g.tip.to_u64()
     g.world.parts[k].v = tip.sub(g.world.parts[k].p).scale(1.0 / STEP)
     let rest = g.cable / LINKS.to_u32().to_f32()
@@ -199,15 +215,27 @@ fn Game.move_rig(mut g: Game) {
     g.world.joints[g.rope].length = g.cable + BALL_RADIUS
 }
 
+fn Game.touching_city(g: Game, at: V2) -> bool {
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if !b.active || b.mass <= 0.0 || b.kind == KIND_BALL { continue }
+        if b.p.sub(at).length() < BALL_RADIUS + std.f32.min(b.half.x, b.half.y) + 0.5 { return true }
+    }
+    false
+}
+
 /// Glass shatters, stone and wood split, and the red crates go off.
 fn Game.damage(mut g: Game) {
-    if g.used_mouse { return }
     let breaks: u32 = 0
     let count = g.world.bodies.len()
     let ball = g.world.bodies[g.ball.to_u64()]
     let impact = ball.v.length()
-    // What the ball reaches takes its speed.
-    if impact > 3.0 {
+    // What the ball reaches takes its speed. The structure around it wakes, so that it can give way.
+    if impact > 3.0 && g.touching_city(ball.p) {
+        for i in 0..count {
+            let b = g.world.bodies[i]
+            if b.asleep && b.active && b.p.sub(ball.p).length() < 4.0 + impact * 0.4 { g.world.wake(i) }
+        }
         for i in 0..count {
             let b = g.world.bodies[i]
             if !b.active || b.mass <= 0.0 || b.kind == KIND_BALL { continue }

@@ -32,9 +32,7 @@ fn World.furniture(mut w: World, mut r: Rng, x: f32, y: f32, room: f32) {
         let _ = w.piece(x, y + 0.72, 0.75, 0.08, MAT_WOOD, wood)
         let _ = w.piece(x - 0.3, y + 0.88, 0.2, 0.18, MAT_PAINT, paint)
         let _ = w.piece(x + 0.3, y + 0.88, 0.08, 0.12, MAT_GLASS, rgb(0xbfe9f2))
-        let lamp = ball_body(x + 0.02, y + 1.02, 0.14, MAT_PAINT)
-        lamp.color = rgb(0xf4e3b2)
-        let _ = w.add(move lamp)
+        let _ = w.piece(x + 0.02, y + 0.88, 0.11, 0.15, MAT_PAINT, rgb(0xf4e3b2))
     } else if k == 1 {
         // Sofa.
         let _ = w.piece(x, y, 0.9, 0.2, MAT_PAINT, paint)
@@ -71,9 +69,7 @@ fn World.furniture(mut w: World, mut r: Rng, x: f32, y: f32, room: f32) {
         let _ = w.piece(x + 0.35, y, 0.5, 0.4, MAT_PAINT, paint)
         let _ = w.piece(x + 0.35, y + 0.8, 0.52, 0.06, MAT_STONE, rgb(0xd7cfc2))
         let _ = w.piece(x + 0.2, y + 0.92, 0.16, 0.14, MAT_STEEL, rgb(0xaab4c0))
-        let pot = ball_body(x + 0.6, y + 1.05, 0.13, MAT_STEEL)
-        pot.color = rgb(0xc77a43)
-        let _ = w.add(move pot)
+        let _ = w.piece(x + 0.62, y + 0.92, 0.12, 0.13, MAT_STEEL, rgb(0xc77a43))
     } else if k == 6 {
         // Bed.
         let _ = w.piece(x, y, 0.95, 0.18, MAT_WOOD, wood)
@@ -83,7 +79,8 @@ fn World.furniture(mut w: World, mut r: Rng, x: f32, y: f32, room: f32) {
     } else {
         // Plant and television.
         let _ = w.piece(x - 0.6, y, 0.18, 0.2, MAT_BRICK, rgb(0xb8673f))
-        let leaves = ball_body(x - 0.6, y + 0.72, 0.32, MAT_RUBBER)
+        let leaf: [V2; 6] = [v2(x - 0.78, y + 0.4), v2(x - 0.42, y + 0.4), v2(x - 0.28, y + 0.72), v2(x - 0.46, y + 1.02), v2(x - 0.74, y + 1.02), v2(x - 0.92, y + 0.72)]
+        let leaves = poly_body(leaf, MAT_RUBBER)
         leaves.color = rgb(0x4c9a48)
         let _ = w.add(move leaves)
         let _ = w.piece(x + 0.35, y, 0.5, 0.26, MAT_WOOD, wood)
@@ -143,7 +140,7 @@ pub fn World.building(mut w: World, mut r: Rng, x: f32, floors: u32, bays: u32, 
                     let tnt = w.piece(mid + shift - 0.35 + i.to_f32() * 0.7, y, 0.28, 0.34, MAT_TNT, rgb(0xd23b32))
                     w.bodies[tnt.to_u64()].kind = KIND_TNT
                 }
-                w.crate_of(mut r, mid + shift, y + 0.68, 0.3)
+                let _ = w.piece(mid + shift, y + 0.68, 0.66, 0.2, MAT_WOOD, rgb(0xc98a45))
             } else {
                 w.furniture(mut r, mid + shift, y, room)
             }

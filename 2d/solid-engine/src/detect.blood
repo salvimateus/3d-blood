@@ -4,7 +4,6 @@ namespace solid
 pub const TABLE: u64 = 262144
 pub const BETA_ANGLE: f32 = 500.0
 pub const BETA_SOFT: f32 = 4000.0
-pub const K_MIN: f32 = 20.0
 
 @inline
 @overflow(wrap)
@@ -56,7 +55,7 @@ fn World.contact(mut w: World, c: Contact, p0: V2, p1: V2, p2: V2, offset: f32) 
     let a1 = p1
     let a2 = p2
     let light = std.f32.min(if w.mass_of(c.i0) > 0.0 { w.mass_of(c.i0) } else { 1000.0 }, if w.mass_of(c.i1) > 0.0 { w.mass_of(c.i1) } else { 1000.0 })
-    let low = clampf(0.1 * light / (w.h * w.h), K_MIN, 3000.0)
+    let low = clampf(0.1 * light / (w.h * w.h), w.k_min, std.f32.max(w.k_min, 3000.0))
     out.kn = low
     out.kt = low
     if found != NO {

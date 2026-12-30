@@ -171,8 +171,10 @@ pub struct World {
     /// AVBD parameters: regularisation, warm start decay and stiffness ramp (Eq. 12, 18 and 19).
     alpha: f32 = 0.95
     gamma: f32 = 0.99
-    beta: f32 = 100000.0
+    // A gentle ramp: a steep one winds the multipliers up in tall stacks and throws pieces out.
+    beta: f32 = 3000.0
     k_max: f32 = 2000000.0
+    k_min: f32 = 20.0
 }
 
 pub fn World.new() -> World {
@@ -287,7 +289,8 @@ pub fn World.settle(mut w: World, steps: u32) {
         let b = w.bodies[i]
         if !b.active || b.mass <= 0.0 { continue }
         w.bodies[i].asleep = true
-        w.bodies[i].rested = b.touch
+        // Counted again on the first step asleep, when the positions no longer move.
+        w.bodies[i].rested = 0
         w.bodies[i].v = V2 {}
         w.bodies[i].w = 0.0
         w.bodies[i].pv = V2 {}
