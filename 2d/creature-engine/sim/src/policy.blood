@@ -1,0 +1,65 @@
+/// The actor network of a planar creature: two ReLU layers and a linear output, with the input normalizer of the
+/// training. The weights hold: observation mean and deviation, three layers by rows with their biases, action mean
+/// and scale.
+namespace creature
+
+const HIDDEN_A: u64 = 1024
+const HIDDEN_B: u64 = 512
+
+/// One dense layer.
+fn layer(weights: [f32], at: u64, inputs: u64, outputs: u64, x: [f32], mut y: [f32], relu: bool) {
+    let biases = at + inputs * outputs
+    let whole = inputs / 8 * 8
+    for o in 0..outputs {
+        let row = weights[at + o * inputs..at + (o + 1) * inputs]
+        // Eight independent sums, which the compiler turns into vector code.
+        let a: f32 = 0.0
+        let b: f32 = 0.0
+        let c: f32 = 0.0
+        let d: f32 = 0.0
+        let e: f32 = 0.0
+        let f: f32 = 0.0
+        let g: f32 = 0.0
+        let h: f32 = 0.0
+        for k in 0..whole / 8 {
+            let i = k * 8
+            a += row[i] * x[i]
+            b += row[i + 1] * x[i + 1]
+            c += row[i + 2] * x[i + 2]
+            d += row[i + 3] * x[i + 3]
+            e += row[i + 4] * x[i + 4]
+            f += row[i + 5] * x[i + 5]
+            g += row[i + 6] * x[i + 6]
+            h += row[i + 7] * x[i + 7]
+        }
+        let sum = a + b + c + d + e + f + g + h + weights[biases + o]
+        for i in whole..inputs { sum += row[i] * x[i] }
+        y[o] = if relu { std.f32.max(sum, 0.0) } else { sum }
+    }
+}
+
+pub struct Brain2 {
+    input: Vec<f32>
+    first: Vec<f32>
+    second: Vec<f32>
+}
+
+pub fn Brain2.new() -> Brain2 {
+    Brain2 { input: Vec.filled(512, 0.0), first: Vec.filled(HIDDEN_A, 0.0), second: Vec.filled(HIDDEN_B, 0.0) }
+}
+
+/// The mean action for an observation, in the units of the motors. The sizes come from the arrays.
+pub fn Brain2.act(mut brain: Brain2, weights: [f32], obs: [f32], mut action: [f32]) {
+    let n = obs.len()
+    let m = action.len()
+    if weights.len() < 2 * n + n * HIDDEN_A + HIDDEN_A + HIDDEN_A * HIDDEN_B + HIDDEN_B + HIDDEN_B * m + m + 2 * m { return }
+    for i in 0..n { brain.input[i] = clampf((obs[i] - weights[i]) / weights[n + i], -10.0, 10.0) }
+    let at = 2 * n
+    layer(weights, at, n, HIDDEN_A, brain.input, mut brain.first, true)
+    let at2 = at + n * HIDDEN_A + HIDDEN_A
+    layer(weights, at2, HIDDEN_A, HIDDEN_B, brain.first, mut brain.second, true)
+    let at3 = at2 + HIDDEN_A * HIDDEN_B + HIDDEN_B
+    layer(weights, at3, HIDDEN_B, m, brain.second, mut action, false)
+    let scale = at3 + HIDDEN_B * m + m
+    for d in 0..m { action[d] = action[d] * weights[scale + m + d] + weights[scale + d] }
+}

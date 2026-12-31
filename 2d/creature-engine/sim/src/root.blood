@@ -24,7 +24,11 @@ pub fn root(connect: u32) -> u32 {
         cr_step(a, b, c, mut d, mut u, h, 0.0, 0, mut e, mut f, mut g, mut m, mut i)
         cr_physics(a, mut b, mut c, d, 1.0, 1)
         cr_ground(a, mut h)
+        cr_step_line(a, b, c, mut d, mut u, e, a, mut f, mut g, mut h)
         let game = cr_game_new(a, b, c, d)
+        cr_game_policy(game, a)
+        cr_game_peek(game, mut d, mut e, mut f)
+        cr_game_skill(game, 0, a)
         cr_game_step(game, a, mut e)
         return u[0]
     }

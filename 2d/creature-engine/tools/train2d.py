@@ -24,11 +24,21 @@ class Ground(sim2d.Envs):
     """Environments whose ground gets rougher with the samples that they have run."""
 
     run = 0
+    # Share of the episodes on ground that goes down, from the environment variable DOWNHILL.
+    downhill = float(os.environ.get("DOWNHILL", "0"))
+    lot = np.random.default_rng(9)
 
     def reset(self, mask=None):
         mask = np.ones(self.count, np.uint32) if mask is None else np.ascontiguousarray(mask, np.uint32)
         super().reset(mask)
         self.state[mask == 1, sim2d.S_LEVEL] *= min(1.0, self.run / sim2d.CURRICULUM)
+        if Ground.downhill > 0.0:
+            # A share of the grounds goes down ahead (S_SEED above 150000 in sim/src/env.blood).
+            ids = np.flatnonzero((mask == 1) & (self.state[:, 71] > 0))
+            chosen = ids[self.lot.random(len(ids)) < Ground.downhill]
+            self.state[chosen, 71] += 200000.0
+            # The level counts at once: these episodes are for the steps down.
+            self.state[chosen, sim2d.S_LEVEL] = self.lot.uniform(0.5, 1.0, len(chosen))
 
     def step(self, actions):
         self.run += self.count

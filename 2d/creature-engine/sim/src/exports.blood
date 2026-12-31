@@ -53,7 +53,7 @@ pub fn cr_step(body: [f32], clips: [f32], frames: [f32], mut state: [f32], mut r
     let w = Work.new()
     for i in 0..n {
         let (flag, reward) = env_step(mut w, body, clips, frames, mut state[i * STATE..(i + 1) * STATE], mut rng[i..i + 1],
-            actions[i * a..(i + 1) * a], push, options, mut obs[i * o..(i + 1) * o], mut disc[i * d..(i + 1) * d], mut demo[i * d..(i + 1) * d])
+            actions[i * a..(i + 1) * a], push, options, actions[0..0], mut obs[i * o..(i + 1) * o], mut disc[i * d..(i + 1) * d], mut demo[i * d..(i + 1) * d])
         done[i] = flag
         task[i] = reward
     }
@@ -64,6 +64,15 @@ pub fn cr_step(body: [f32], clips: [f32], frames: [f32], mut state: [f32], mut r
 pub fn cr_ground(state: [f32], mut out: [f32]) {
     if state.len() < STATE || out.len() < TERRAIN_POINTS * 2 { return }
     terrain_window(state[S_Q], state[S_SEED].to_u32(), state[S_LEVEL], state[S_GAP], mut out)
+}
+
+/// One training step of one environment on a given ground line.
+@export("cr_step_line")
+pub fn cr_step_line(body: [f32], clips: [f32], frames: [f32], mut state: [f32], mut rng: [u32], action: [f32], line: [f32],
+    mut obs: [f32], mut disc: [f32], mut demo: [f32]) {
+    if state.len() < STATE || line.len() < 4 || obs.len() < obs_size(body) { return }
+    let w = Work.new()
+    let _ = env_step(mut w, body, clips, frames, mut state, mut rng, action, 0.0, A_COMMANDS | A_ENDLESS, line, mut obs, mut disc, mut demo)
 }
 
 /// Physics alone on a flat floor, for the tests: `steps` substeps with fixed motor targets.

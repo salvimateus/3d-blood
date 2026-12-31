@@ -5,6 +5,8 @@
 namespace creature
 
 const BALLS: u64 = 14
+/// Clips that may have a policy of their own.
+const SLOTS: u64 = 8
 const BALL_RADIUS: f32 = 0.13
 const BALL_MASS: f32 = 0.8
 /// Seconds that a change of side takes on screen.
@@ -58,6 +60,22 @@ pub struct Game2 {
     /// Sounds of the last step: step, impact, bounce, whoosh.
     events: [f32; 4]
     feet_down: u32
+    /// The policy and what it needs: its weights, and a state of the training for the body it drives.
+    weights: Vec<f32>
+    brain: Brain2
+    state: Vec<f32>
+    obs: Vec<f32>
+    disc: Vec<f32>
+    demo: Vec<f32>
+    action: Vec<f32>
+    fallen: f32
+    /// The last place with flat ground ahead, where the body is put after a fall, and the seconds for which the
+    /// controls stay at rest after it.
+    safe_x: f32
+    settle: f32
+    /// The policies of the skills, one after the other in the order of the clips, and which are there.
+    skills: Vec<f32>
+    has_skill: Vec<u32>
 }
 
 fn mirror(line: [f32]) -> Vec<f32> {
@@ -77,7 +95,9 @@ pub fn Game2.new(body: [f32], clips: [f32], frames: [f32], ground: [f32]) -> Gam
         body: body.to_vec(), clips: clips.to_vec(), frames: frames.to_vec(), ground: ground.to_vec(), mirrored: mirror(ground),
         work: Work.new(), q: Vec.filled(nq, 0.0), v: Vec.filled(nq, 0.0), from: Vec.filled(nq, 0.0), blend: 0.0, clip: 0, time: 0.0,
         facing: 1.0, turning: 0.0, base: 0.0, x: 0.0, limp: false, grabbed: -1, grab_x: 0.0, grab_z: 0.0, last_x: 0.0, last_z: 0.0,
-        balls: move balls, next: 0, camera: 0.0, events: [0.0; 4], feet_down: 0
+        balls: move balls, next: 0, camera: 0.0, events: [0.0; 4], feet_down: 0, weights: Vec.new(), brain: Brain2.new(),
+        state: Vec.filled(STATE, 0.0), obs: Vec.filled(obs_size(body), 0.0), disc: Vec.filled(disc_size(body), 0.0),
+        demo: Vec.filled(disc_size(body), 0.0), action: Vec.filled(action_count(body), 0.0), fallen: 0.0, safe_x: 0.0, settle: 0.0, skills: Vec.new(), has_skill: Vec.filled(SLOTS, 0)
     }
     g.restart()
     g
@@ -94,8 +114,139 @@ pub fn Game2.restart(mut g: Game2) {
     g.base = ground_height(g.ground, 0.0)
     g.grabbed = -1
     g.camera = 0.6
+    g.safe_x = 0.0
+    g.settle = 0.0
     for i in 0..BALLS { g.balls[i] = Ball2 { x: 0.0, z: 0.0, vx: 0.0, vz: 0.0, spin: 0.0, angle: 0.0, age: 0.0, alive: false } }
     g.pose()
+    g.wake()
+}
+
+/// Gives the policy the body as it stands on the screen.
+fn Game2.wake(mut g: Game2) {
+    for i in 0..STATE { g.state[i] = 0.0 }
+    for d in 0..g.q.len() {
+        g.state[S_Q + d] = g.q[d]
+        g.state[S_V + d] = 0.0
+    }
+    g.state[S_CLIP] = 0.0
+    g.state[S_REF_X] = g.q[0]
+    g.state[S_GRIP] = 1.0
+    g.state[S_HEAVY] = 1.0
+    g.state[S_STRENGTH] = 1.0
+    g.state[S_POWER] = 0.5
+    g.fallen = 0.0
+    g.look()
+}
+
+fn Game2.look(mut g: Game2) {
+    if g.facing > 0.0 {
+        observe(mut g.work, g.body, g.clips, g.frames, g.state, g.ground, mut g.obs, mut g.disc, mut g.demo)
+    } else {
+        observe(mut g.work, g.body, g.clips, g.frames, g.state, g.mirrored, mut g.obs, mut g.disc, mut g.demo)
+    }
+}
+
+/// One control step with the policy: the command, the action, the physics and the next observation.
+fn Game2.drive(mut g: Game2, input: [f32]) {
+    // Just after a restart the body settles before it takes a command.
+    let settling = g.settle > 0.0
+    if settling { g.settle -= CONTROL_DT }
+    let move_to = if settling { 0.0 } else { input[0] }
+    let action = if settling { 0 } else { input[2].to_u64() }
+    let c = g.state[S_CLIP].to_u64()
+    let flags = clip_flags(g.clips, c)
+    let length = (g.clips[c * CLIP + 1] - 1.0) / g.clips[c * CLIP + 2]
+    let busy = flags & F_SKILL != 0 && g.state[S_TIME] < length
+    let speed: f32 = 0.0
+    if move_to != 0.0 {
+        if move_to != g.facing {
+            // It brakes, and only then changes side.
+            if std.f32.abs(g.state[S_V]) < 0.5 && !busy {
+                g.facing = move_to
+                g.turning = TURN_SECONDS
+                g.state[S_Q] = 0.0 - g.state[S_Q]
+                g.state[S_V] = 0.0 - g.state[S_V]
+                g.state[S_REF_X] = g.state[S_Q]
+                g.events[3] = 0.5
+            }
+        } else {
+            speed = g.clips[gait_for(g.clips, if input[1] > 0.5 { 100.0 } else { 1.2 }) * CLIP + 5]
+        }
+    }
+    g.state[S_SPEED] = speed
+    g.state[S_HOLD] = if input[3] > 0.5 { 0.2 } else { 0.0 }
+    if !busy {
+        // A skill with no policy is left alone: the walk would try it and fall.
+        if action > 0 && action < std.num.min(g.clips.len() / CLIP, SLOTS) && clip_flags(g.clips, action) & F_SKILL != 0 && g.has_skill[action] != 0 {
+            g.state[S_CLIP] = action.to_f32()
+            g.state[S_TIME] = 0.0
+            g.state[S_REF_X] = g.state[S_Q]
+            g.events[3] = 0.8
+        } else {
+            set_clip(g.clips, mut g.state, gait_for(g.clips, speed))
+        }
+        g.look()
+    }
+    let now = g.state[S_CLIP].to_u64()
+    if now < SLOTS && g.has_skill[now] != 0 {
+        let size = g.weights.len()
+        g.brain.act(g.skills[now * size..(now + 1) * size], g.obs, mut g.action)
+    } else {
+        g.brain.act(g.weights, g.obs, mut g.action)
+    }
+    let target: [f32; 32] = [0.0; 32]
+    for i in 1..link_count(g.body) { target[i - 1] = clampf(g.action[i - 1], g.body[i * LINK + L_LOWER], g.body[i * LINK + L_UPPER]) }
+    for d in 0..g.q.len() {
+        g.q[d] = g.state[S_Q + d]
+        g.v[d] = g.state[S_V + d]
+    }
+    g.work.friction = FRICTION
+    g.work.heavy = 1.0
+    // The low beam stops the body from below, in the frame of the body.
+    let beam: [f32; 3] = [g.facing * if g.facing > 0.0 { -3.6 } else { -2.3 }, g.facing * if g.facing > 0.0 { -2.3 } else { -3.6 }, 1.22]
+    let down: u32 = 0
+    for _ in 0..SUBSTEPS {
+        g.work.clear_pushes()
+        g.limp = true
+        g.balls_substep()
+        g.limp = false
+        if g.facing > 0.0 {
+            g.work.substep(g.body, mut g.q, mut g.v, target, 1.0, g.ground, beam[0..3])
+        } else {
+            g.work.substep(g.body, mut g.q, mut g.v, target, 1.0, g.mirrored, beam[0..3])
+        }
+        for i in 0..link_count(g.body) { if g.work.touch[i] & 1 != 0 && g.body[i * LINK + L_GROUND_OK] < 0.5 { down += 1 } }
+    }
+    for d in 0..g.q.len() {
+        g.state[S_Q + d] = g.q[d]
+        g.state[S_V + d] = g.v[d]
+    }
+    g.state[S_STEPS] += 1.0
+    advance(g.body, g.clips, g.frames, mut g.state)
+    let after = g.state[S_CLIP].to_u64()
+    if clip_flags(g.clips, after) & F_SKILL != 0 && g.state[S_TIME] >= (g.clips[after * CLIP + 1] - 1.0) / g.clips[after * CLIP + 2] {
+        set_clip(g.clips, mut g.state, gait_for(g.clips, speed))
+        g.state[S_REF_X] = g.state[S_Q]
+    }
+    g.look()
+    g.clip = g.state[S_CLIP].to_u64()
+    g.time = g.state[S_TIME]
+    g.x = g.facing * g.q[0]
+    // Flat ground from a little behind to a metre ahead is a place to start again from.
+    let here = ground_height(g.ground, g.x)
+    let flat = std.f32.abs(ground_height(g.ground, g.x - g.facing * 0.4) - here) < 0.02 && std.f32.abs(ground_height(g.ground, g.x + g.facing * 0.5) - here) < 0.02 &&
+        std.f32.abs(ground_height(g.ground, g.x + g.facing * 1.0) - here) < 0.02
+    if flat && down == 0 && g.q[1] - here > 0.7 && g.q[1] - here < 1.1 { g.safe_x = g.x }
+    // In a hole the body may stay on its feet: that is a fall too.
+    let holed = g.q[1] < ground_height(g.ground, g.safe_x) + 0.35
+    // A body that lies where it should stand lets go.
+    g.fallen = if down > 4 || holed { g.fallen + CONTROL_DT } else { 0.0 }
+    if g.fallen > 0.2 || !(std.f32.abs(g.q[1]) < 30.0) {
+        // It stays down for a while, and then it is put on its feet until it has a get-up of its own.
+        g.limp = true
+        g.fallen = 2.0
+        g.events[1] = 0.8
+    }
 }
 
 /// The pose of the reference player: the clip on the ground line, in the body frame.
@@ -259,7 +410,7 @@ pub fn Game2.step(mut g: Game2, input: [f32]) {
     if (off || grabbing) && !g.limp {
         g.limp = true
         if grabbing { g.grab(input[5], input[6]) }
-    } else if !off && !grabbing && g.limp {
+    } else if !off && !grabbing && g.limp && g.fallen <= 0.0 {
         g.limp = false
         g.grabbed = -1
         for d in 0..g.q.len() { g.from[d] = g.q[d] }
@@ -268,6 +419,15 @@ pub fn Game2.step(mut g: Game2, input: [f32]) {
         g.base = ground_height(g.ground, g.x)
         g.clip = 0
         g.time = 0.0
+        if g.weights.len() > 0 {
+            // A stand on flat ground before the obstacle, shown at once, with the controls at rest for a moment.
+            g.x = g.safe_x
+            g.base = ground_height(g.ground, g.x)
+            g.blend = 0.0
+            g.pose()
+            g.wake()
+            g.settle = 0.5
+        }
     }
     if input[8] > 0.5 {
         let i = g.next % BALLS
@@ -281,6 +441,7 @@ pub fn Game2.step(mut g: Game2, input: [f32]) {
         g.events[3] = 1.0
     }
     if g.limp {
+        if g.fallen > 0.0 { g.fallen -= CONTROL_DT }
         if grabbing && g.grabbed < 0 { g.grab(input[5], input[6]) }
         if !grabbing { g.grabbed = -1 }
         let none: [f32; 3] = [0.0; 3]
@@ -310,6 +471,8 @@ pub fn Game2.step(mut g: Game2, input: [f32]) {
         let fastest: f32 = 0.0
         for d in 0..g.v.len() { fastest = std.f32.max(fastest, std.f32.abs(g.v[d])) }
         if !(fastest < 200.0) || !(std.f32.abs(g.q[1]) < 30.0) { g.restart() }
+    } else if g.weights.len() > 0 {
+        g.drive(input)
     } else {
         g.work.clear_pushes()
         g.act(input)
@@ -362,6 +525,38 @@ pub fn Game2.view(mut g: Game2, mut out: [f32]) {
         out[at + 2] = ball.angle
         out[at + 3] = if ball.alive { clampf(12.0 - ball.age, 0.0, 1.0) } else { 0.0 }
     }
+}
+
+/// Gives the game the policy that drives the body.
+@export("cr_game_policy")
+pub fn cr_game_policy(handle: u64, weights: [f32]) {
+    let g = std.hot.box_take<Game2>(handle)
+    g.weights = weights.to_vec()
+    g.restart()
+    std.hot.box_put(handle, move g)
+}
+
+/// The state, the observation and the action of the policy in the last step, for comparisons with the training.
+@export("cr_game_peek")
+pub fn cr_game_peek(handle: u64, mut state: [f32], mut obs: [f32], mut action: [f32]) {
+    let g = std.hot.box_take<Game2>(handle)
+    for i in 0..std.num.min(state.len(), g.state.len()) { state[i] = g.state[i] }
+    for i in 0..std.num.min(obs.len(), g.obs.len()) { obs[i] = g.obs[i] }
+    for i in 0..std.num.min(action.len(), g.action.len()) { action[i] = g.action[i] }
+    std.hot.box_put(handle, move g)
+}
+
+/// Gives the game the policy of the skill clip `clip`, after that of the movement.
+@export("cr_game_skill")
+pub fn cr_game_skill(handle: u64, clip: u32, weights: [f32]) {
+    let g = std.hot.box_take<Game2>(handle)
+    let size = g.weights.len()
+    if size > 0 && weights.len() == size && clip.to_u64() < SLOTS {
+        if g.skills.len() == 0 { g.skills = Vec.filled(SLOTS * size, 0.0) }
+        for i in 0..size { g.skills[clip.to_u64() * size + i] = weights[i] }
+        g.has_skill[clip.to_u64()] = 1
+    }
+    std.hot.box_put(handle, move g)
 }
 
 @export("cr_game_new")

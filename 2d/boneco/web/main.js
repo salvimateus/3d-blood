@@ -1,10 +1,12 @@
 // Feeds the Blood game at 30 steps a second, draws its links as textured quads over the layers, and reads the input.
 const STEP = 1 / 30;
 // The ground line of the course: x grows along it; steps and walls are vertical parts.
-const LEVEL = [-20, 3, -19.9, 0, -9, 0, -7, 0.35, -6, 0.35, -4.6, 0, 3.2, 0, 5.6, 0.42, 7.4, 0.42, 7.4, 0.22, 9.2, 0.22, 9.2, 0.62, 9.8, 0.62,
-  9.8, 0.22, 11.6, 0.22, 11.6, -1.3, 12.5, -1.3, 12.5, 0.22, 13.8, 0.22, 13.8, 0.36, 14.4, 0.36, 14.4, 0.5, 15.0, 0.5, 15.0, 0.64,
-  16.2, 0.64, 18.2, 0, 19.9, 0, 20, 3];
+const LEVEL = [-20, 3, -19.9, 0, -9, 0, -7, 0.2, -6, 0.2, -4.6, 0, 3.2, 0, 5.6, 0.25, 7.4, 0.25, 7.4, 0.15, 8.6, 0.15, 8.6, 0.27,
+  9.8, 0.27, 9.8, 0.07, 11.4, 0.07, 11.4, 0.47, 12, 0.47, 12, 0.07, 13.6, 0.07, 13.6, -1.3, 14.05, -1.3, 14.05, 0.07, 15.6, 0.07,
+  15.6, 0.17, 16.2, 0.17, 18.2, 0, 19.9, 0, 20, 3];
 const BEAM = [-3.6, -2.3, 1.22];
+// Where the box stands: up to here the course is within the steps and slopes of the training.
+const BOX_AT = 11.4;
 const BAGS = [[1.9, 1.95], [-1.4, 1.55]];
 
 const $ = (id) => document.getElementById(id);
@@ -30,6 +32,9 @@ async function main() {
   const frames = alloc(floats(DATA.frames));
   const ground = alloc(Float32Array.from(LEVEL));
   const handle = wasm.cr_game_new(...body.args, ...clips.args, ...frames.args, ...ground.args);
+  if (DATA.policy) wasm.cr_game_policy(handle, ...alloc(floats(DATA.policy)).args);
+  if (DATA.policy) document.getElementById('note').textContent = 'O cérebro dele anda, corre, soca, chuta e agacha (agachar andando ainda falha). O pulo está em treino.';
+  for (const [clip, text] of Object.entries(DATA.skills ?? {})) wasm.cr_game_skill(handle, Number(clip), ...alloc(floats(text)).args);
   const links = DATA.links.length;
   const input = alloc(13);
   const out = alloc(16 + links * 3 + 14 * 4);
