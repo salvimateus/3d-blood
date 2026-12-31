@@ -178,7 +178,8 @@ class Trainer:
         self.a_mean, self.a_std = 0.5 * (high + low), 0.5 * (high - low)
         # Exploration noise for each action, in normalized units. The jump explores twice as much at hips and knees.
         self.noise = torch.full((addsim.NU,), ACTION_STD, device=self.device)
-        if args.skill == "jump":
+        # The positions of the hips and knees are those of the 3D body; a planar creature has fewer actions.
+        if args.skill == "jump" and addsim.NU == 28:
             self.noise[[14, 15, 16, 17, 21, 22, 23, 24]] = 2.0 * ACTION_STD
 
         n, size = args.envs, STEPS * args.envs

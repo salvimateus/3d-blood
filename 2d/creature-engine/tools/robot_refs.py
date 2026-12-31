@@ -22,7 +22,7 @@ import addsim
 OUT = "/home/salvi/www/salvi/labs/3d-blood/2d/boneco/data"
 MODEL = open(PAPER + "/sim/src/model.blood").read()
 FPS = 30
-F_GAIT, F_SKILL, F_HOLD, F_LEAP = 1, 2, 4, 16
+F_GAIT, F_SKILL, F_HOLD, F_DOWN, F_LEAP = 1, 2, 4, 8, 16
 
 
 def array(name):
@@ -204,15 +204,106 @@ def front_kick(body):
     return ground(body, q, np.ones(len(q), bool))
 
 
+# Ankle height of a flat foot, and the keys of the get-up from the back. Each key: seconds after the one before,
+# pelvis angle (positive leans back), pelvis z (None: it sits on the floor), pelvis x, ankle x, hand x (None: free),
+# centre of mass ahead of the ankle (None: free), then torso, upper arm, forearm, thigh, shin as the pose to stay near.
+ANKLE = 0.053
+BACK_KEYS = [
+    (0.0, 1.57, None, 0.0, 0.82, 0.08, None, 0.0, 0.0, 0.0, 0.0, -0.05),
+    (0.56, 1.10, None, 0.0, 0.82, -0.12, None, -0.4, 0.3, 0.3, 0.5, -0.1),
+    (0.56, 0.55, None, 0.0, 0.76, -0.25, None, -0.8, -0.3, 0.3, 1.0, -0.6),
+    (0.56, 0.15, None, 0.0, 0.55, -0.32, None, -0.8, -0.8, 0.3, 1.6, -1.8),
+    (0.56, -0.15, None, 0.0, 0.27, -0.30, None, -0.8, -1.0, 0.3, 2.2, -2.5),
+    (0.56, -0.50, 0.22, 0.12, 0.27, -0.20, 0.00, -0.9, -1.3, 0.2, 2.2, -2.5),
+    (0.28, -0.60, 0.30, 0.17, 0.27, None, 0.05, -0.9, 1.4, 0.3, 2.3, -2.5),
+    (0.56, -0.40, 0.58, 0.19, 0.27, None, 0.05, -0.4, 0.9, 0.3, 1.6, -1.8),
+    (0.56, 0.00, 0.882, 0.27, 0.27, None, None, 0.0, 0.0, 0.15, 0.0, -0.02),
+    (0.56, 0.00, 0.882, 0.27, 0.27, None, None, 0.0, 0.0, 0.15, 0.0, -0.02),
+]
+
+
+def rise_from_back(body):
+    """A body in a plane cannot roll to its front: it sits up with the hands behind, pulls the feet below, brings its
+    centre of mass over them, and only then lifts the hands and stands."""
+    from scipy.optimize import least_squares
+
+    rows = np.asarray(body.rows)
+    at = body.names.index
+    groups = [["torso"], ["near upper arm", "far upper arm"], ["near forearm", "far forearm"],
+              ["near thigh", "far thigh"], ["near shin", "far shin"], ["near foot", "far foot"]]
+    def pose(p):
+        q = np.zeros(2 + len(body.names))
+        q[0], q[1], q[2] = p[0], p[1], p[2]
+        for value, names in zip(p[3:], groups):
+            for name in names:
+                q[2 + at(name)] = value
+        return q
+
+    lower = np.array([-1.0, 0.05, -1.6] + [rows[at(g[0]), 7] for g in groups])
+    upper = np.array([1.5, 1.0, 1.8] + [rows[at(g[0]), 8] for g in groups])
+
+    def solve(key, start):
+        lean, height, x, ankle, hand, ahead, torso, arm, elbow, hip, knee = key
+        near = np.array([torso, arm, elbow, hip, knee])
+
+        def miss(p):
+            q = pose(p)[None]
+            origin, angle = bodies.world(body, q)
+            lows = bodies.lowest(body, q)[0]
+            foot = at("near foot")
+            out = [(p[0] - x) * 4.0, (p[2] - lean) * 2.0, (origin[0, foot, 0] - ankle) * 8.0,
+                   (origin[0, foot, 1] - ANKLE) * 10.0, angle[0, foot] * 2.0]
+            out.append(lows[0] * 10.0 if height is None else (p[1] - height) * 6.0)
+            elbow_at = at("near forearm")
+            tip = origin[0, elbow_at] + bodies.turn(angle[0, elbow_at], rows[elbow_at, 14:16])
+            out += [0.0, 0.0] if hand is None else [(tip[0] - hand) * 3.0, lows[elbow_at] * 8.0]
+            mass = rows[:, 5]
+            com = sum(mass[i] * (origin[0, i] + bodies.turn(angle[0, i], rows[i, 3:5])) for i in range(len(body.names)))
+            out.append(0.0 if ahead is None else (com[0] / mass.sum() - ankle - ahead) * 12.0)
+            out += list(np.minimum(lows, 0.0) * 20.0)
+            out += list((p[3:8] - near) * 0.25)
+            return np.array(out)
+
+        return least_squares(miss, np.clip(start, lower, upper), bounds=(lower, upper), max_nfev=80).x
+
+    p = np.array([0.0, 0.1, 1.57, 0.0, 0.0, 0.0, 0.05, -0.05, 0.0])
+    p = solve(BACK_KEYS[0][1:], p)
+    q = [pose(p)]
+    for before, after in zip(BACK_KEYS[:-1], BACK_KEYS[1:]):
+        steps = int(round(after[0] * FPS))
+        for n in range(1, steps + 1):
+            u = n / steps
+            u = u * u * (3 - 2 * u)
+            key = []
+            for i, (a, b) in enumerate(zip(before[1:], after[1:])):
+                if a is None or b is None:
+                    # A constraint that begins or ends: it holds with the key that has it, for the nearer half.
+                    one = a if u < 0.5 else b
+                    key.append(one)
+                else:
+                    key.append(a * (1 - u) + b * u)
+            p = solve(key, p)
+            q.append(pose(p))
+    return np.array(q)
+
+
 def main():
     body = bodies.robot()
     frames, rows, names, start = [], [], [], 0
     # name, source, flags, loops, weight
     plan = [("stand", None, F_GAIT, 1, 1.5), ("walk", "walk", F_GAIT, 1, 3.0), ("run", "run", F_GAIT, 1, 2.0),
             ("jump", "skill_jump", F_SKILL | F_LEAP, 0, 0.0), ("crouch", "skill_crouch", F_SKILL | F_HOLD, 0, 0.0),
-            ("punch", "skill_punch", F_SKILL, 0, 0.0), ("kick", "skill_kick", F_SKILL, 0, 0.0)]
+            ("punch", "skill_punch", F_SKILL, 0, 0.0), ("kick", "skill_kick", F_SKILL, 0, 0.0),
+            # Getting up, from lying on the front and on the back: the body may touch the ground.
+            ("getup_front", "skill_getup_facedown", F_SKILL | F_DOWN, 0, 0.0),
+            ("getup_back", None, F_SKILL | F_DOWN, 0, 0.0)]
     for name, source, flags, loops, weight in plan:
-        if name == "kick":
+        if name == "getup_back":
+            # The keys alone ask for more than the motors give. The motion that the body made with targets searched
+            # around them (open loop) is the reference, when that file exists.
+            baked = OUT + "/getup_back.npy"
+            q = np.load(baked).astype(float) if os.path.exists(baked) else rise_from_back(body)
+        elif name == "kick":
             q = front_kick(body)
         elif source is None:
             q = stand(body)

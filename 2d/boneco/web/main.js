@@ -1,13 +1,14 @@
 // Feeds the Blood game at 30 steps a second, draws its links as textured quads over the layers, and reads the input.
 const STEP = 1 / 30;
 // The ground line of the course: x grows along it; steps and walls are vertical parts.
-const LEVEL = [-20, 3, -19.9, 0, -9, 0, -7, 0.2, -6, 0.2, -4.6, 0, 3.2, 0, 5.6, 0.25, 7.4, 0.25, 7.4, 0.15, 8.6, 0.15, 8.6, 0.27,
-  9.8, 0.27, 9.8, 0.07, 11.4, 0.07, 11.4, 0.47, 12, 0.47, 12, 0.07, 13.6, 0.07, 13.6, -1.3, 14.05, -1.3, 14.05, 0.07, 15.6, 0.07,
-  15.6, 0.17, 16.2, 0.17, 18.2, 0, 19.9, 0, 20, 3];
+// After the beam: a ramp up, a flat, a long ramp down and the flat of the last bag.
+const LEVEL = [-20, 3, -19.9, 0, -9, 0, -7, 0.2, -6, 0.2, -4.6, 0,
+  4.4, 0, 7.4, 0.3, 9.4, 0.3, 13.4, 0, 19.9, 0, 20, 3];
 const BEAM = [-3.6, -2.3, 1.22];
-// Where the box stands: up to here the course is within the steps and slopes of the training.
-const BOX_AT = 11.4;
-const BAGS = [[1.9, 1.95], [-1.4, 1.55]];
+// Where the course ends.
+const BOX_AT = 17.0;
+// The hooks of the bags, as sim/src/game.blood has them.
+const BAGS = [[1.9, 2.45], [-1.4, 2.45]];
 
 const $ = (id) => document.getElementById(id);
 const scene = $('scene');
@@ -33,11 +34,16 @@ async function main() {
   const ground = alloc(Float32Array.from(LEVEL));
   const handle = wasm.cr_game_new(...body.args, ...clips.args, ...frames.args, ...ground.args);
   if (DATA.policy) wasm.cr_game_policy(handle, ...alloc(floats(DATA.policy)).args);
-  if (DATA.policy) document.getElementById('note').textContent = 'O cérebro dele anda, corre, soca, chuta e agacha (agachar andando ainda falha). O pulo está em treino.';
+  // A skill with no brain has no button and no line in the help.
+  const jumps = Boolean(DATA.skills?.[DATA.names.indexOf('jump')]);
+  if (DATA.policy) {
+    document.getElementById('note').textContent = jumps ? 'O cérebro dele anda, corre, pula, soca, chuta e agacha.' : 'O cérebro dele anda, corre, soca, chuta e agacha.';
+    if (!jumps) document.querySelector('[data-press="jump"]').hidden = true;
+  }
   for (const [clip, text] of Object.entries(DATA.skills ?? {})) wasm.cr_game_skill(handle, Number(clip), ...alloc(floats(text)).args);
   const links = DATA.links.length;
   const input = alloc(13);
-  const out = alloc(16 + links * 3 + 14 * 4);
+  const out = alloc(16 + links * 3 + 14 * 4 + 6);
 
   // ---- WebGL: one program for textured quads and polygons. ----
   const compile = (type, source) => {
@@ -128,7 +134,7 @@ async function main() {
 
   const flat = (points, color) => quad(points.map(([x, z]) => screen(x, z)), WHOLE, color);
 
-  function course() {
+  function course(swings) {
     for (let i = 0; i + 3 < LEVEL.length; i += 2) {
       const [x0, z0, x1, z1] = LEVEL.slice(i, i + 4);
       if (x1 === x0) continue;
@@ -145,9 +151,9 @@ async function main() {
     for (const x of [from, to - 0.12]) draw(layers.white, flat([[x, low + 0.25], [x + 0.12, low + 0.25], [x + 0.12, 0], [x, 0]], [0.16, 0.2, 0.3, 1]));
     draw(layers.white, flat([[from - 0.1, low + 0.26], [to + 0.1, low + 0.26], [to + 0.1, low], [from - 0.1, low]], [0.95, 0.45, 0.22, 1]));
     for (let x = from; x < to; x += 0.24) draw(layers.white, flat([[x + 0.08, low + 0.26], [x + 0.18, low + 0.26], [x + 0.1, low], [x, low]], [0.14, 0.12, 0.16, 1]));
-    for (const [x, z] of BAGS) {
+    for (const [index, [x, z]] of BAGS.entries()) {
       draw(layers.white, flat([[x - 0.5, z + 0.16], [x + 0.5, z + 0.16], [x + 0.5, z + 0.06], [x - 0.5, z + 0.06]], [0.2, 0.26, 0.38, 1]));
-      place(props.bag, x, z, Math.sin(time * 0.9 + x) * 0.03, 1, [1, 1, 1, 1], 0);
+      place(props.bag, x, z, swings[index], 1, [1, 1, 1, 1], 0);
     }
   }
 
@@ -305,6 +311,7 @@ async function main() {
     gamepad: 'Analógico anda · RT corre · A pula · LT (segure) agacha · X soco · Y chute · B motores · LB bola · View reinicia',
     touch: 'Toque nos botões · arraste o robô · toque no fundo para jogar uma bola',
   };
+  if (DATA.policy && !jumps) for (const device of Object.keys(HINTS)) HINTS[device] = HINTS[device].replace(/ [^·]*pula ·/, '');
   function hint(device) {
     if (hints !== device || !$('hint').textContent) $('hint').textContent = HINTS[device];
     hints = device;
@@ -402,7 +409,7 @@ async function main() {
     layer(layers.mid, 0.45, 9, -0.35, 4.5);
     draw(layers.white, quad([[0, 0], [width, 0], [width, height], [0, height]], WHOLE, [0.95, 0.72, 0.55, 0.06]));
     wallShadow(shown);
-    course();
+    course(BAGS.map((_, b) => shown[16 + links * 3 + 56 + 3 * b]));
     const floor = shown[4];
     const above = Math.max(shown[17] - floor - 0.88, 0);
     place(props.shade, shown[13], floor + 0.02, 0, 1, [1, 1, 1, Math.max(0.2, 1 - above)], 0);

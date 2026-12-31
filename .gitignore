@@ -46,3 +46,7 @@ CLAUDE.local.md
 # Site build
 /site/
 .vercel/
+
+# Generated reference clips and candidate pages of the 2D robot
+2d/boneco/data/
+**/dist/next*.html

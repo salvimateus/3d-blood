@@ -44,7 +44,7 @@ class Game:
         make.restype = ctypes.c_uint64
         self.handle = ctypes.c_uint64(make(*sim2d._args(sim2d.TABLE, self.motions.clips, self.motions.frames, LEVEL)))
         sim2d.LIB.cr_game_policy(self.handle, *sim2d._args(weights))
-        self.out = np.zeros(16 + (sim2d.NU + 1) * 3 + 14 * 4, np.float32)
+        self.out = np.zeros(16 + (sim2d.NU + 1) * 3 + 14 * 4 + 6, np.float32)
 
     def step(self, move=0.0, run=0.0, restart=0.0):
         inputs = np.zeros(13, np.float32)

@@ -210,3 +210,39 @@ ADD_LIB=output/runcmd3/libadd.so .venv/bin/python tools/select_run.py output/mov
 The selection took `model_000750.pt` (98 million samples). Frozen test: run straight 2.66 m/s, the three scripted cases 100% with no fall, random test 82.8% (four other seeds: 83.9% on average). The random test is below 90%. The user accepted this result, so `dist/index.html` now has this run (the page without it is `dist/index-move4.html`). A turn while running takes 1.53 s for 90 degrees and 2.40 s for 180 degrees (medians).
 
 In the game only, not in the training or in `tools/run_test.py`: within `RUN_BRAKING` (2.5 m) of the arena edge the run control gives a walk. Without it, a run passed the limit of the hall and the game started again in the middle.
+
+## 2D robot: rough-ground run (`2d/creature-engine/output/move_down`, not used)
+
+The page keeps `2d/creature-engine/output/move/model.pt`. The run started from it, with half of the episodes on ground that goes down (`DOWNHILL=0.5`), for 1 hour (410 million samples). Frozen test (`tools/test2d.py`), present policy, then new policy. Rough ground is NOT passed by either one.
+
+| Measure | Present | New | Limit |
+|---|---|---|---|
+| Flat, no fall in 20 s | 97.5% | 97.9% | 95% |
+| Flat commands: stand, walk, run | 99.3, 98.8, 99.0% | 99.3, 96.3, 100% | 85% |
+| Rough, no fall in 20 s | 72.5% | 79.5% | 90% |
+| Sole within 8 degrees | 89.6% | 96.1% | 90% |
+| Sole deeper than 1 cm | 0.75% | 0.90% | below 0.1% |
+| Crouch from a stand, from a walk | 100, 24% | 87.5, 13.5% | 90% |
+| Kick from a stand, from a walk | 100, 100% | 100, 99% | 90% |
+| Punch from a stand, from a walk | 100, 100% | 100, 100% | 90% |
+| Walks in the game to the box with no fall | 86/100 | 83/100 | |
+
+The new policy stays in `output/move_down/model.pt`. The game walks and the crouch decided against it.
+
+## 2D robot: jump (`2d/creature-engine/output/skill_jump`, not used)
+
+15 minutes, 106 million samples, from the movement policy. NOT passed: the body does not leave the ground. Frozen test: from a stand 0%, from a walk 1.5% (limit 90%). The lower foot rises 0.03 m (median) and the pelvis stays at 0.88 m. It moves forward, so it steps over small gaps: gap of 0.1 to 0.5 m from a stand 70%. In the game (`tools/jump_course.py`, 50 tries each): 0.4 m box 0 from a walk and 0 from a run; 0.45 m gap 31 from a walk and 6 from a run. The page has no jump.
+
+The first try did not start: the 2x exploration noise of the 3D jump indexed actions that a planar body does not have. The noise now applies only to the 3D body.
+
+## Where the work stopped
+
+The user stopped the work here. No training runs.
+
+- Passed, 3D: walk and turn, punch (100%), kick (99.5%).
+- Passed, 2D robot: movement on flat ground (no fall 97.5%), punch (100%), kick (100%), hard contact with the bags (overlap 0.00 cm in `tools/bag_test.py`).
+- NOT passed, 3D: run (random test 82.8%, limit 90%, accepted by the user), crouch, jump, get-up (73.8% at the first try).
+- NOT passed, 2D robot: rough ground, crouch (stand 100%, walk 24%), jump (no flight).
+- Not done: 2D get-up (stopped before the planned 30 minutes at 59 million samples, no frozen test; checkpoint in `2d/creature-engine/output/skill_getup/model.pt`; test in `tools/getup2d.py`), jump diagnosis, the animal, the second tries of the 3D crouch and jump, the extra 3D get-up, the portability document.
+
+The 2D build to publish is `2d/boneco/dist/next.html`: no jump; the course ends with a ramp of 0.3 m up, a flat and a long ramp down, with no box and no gap. `tools/course_test.py`, to the end and back: 97/100 with no fall. A stair of two steps of 0.1 m gave 85/100 and was left out.

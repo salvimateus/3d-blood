@@ -77,8 +77,8 @@ This repository holds 3D and 2D experiments in the [Blood programming language](
 | **[Gelatina](2d/gelatina/)**: grab, stretch and throw jellies of different stiffness. | **[Tecido](2d/tecido/)**: pull, cut and blow ribbons, curtains and clotheslines. |
 | [![A woman with long wavy brown hair in front of a mirror](docs/media/cabelo-2d.webp)](https://salvi-blood.vercel.app/2d/cabelo/) | [![A traveler with a red cloak on a rope bridge at dawn](docs/media/caminhada-2d.webp)](https://salvi-blood.vercel.app/2d/caminhada/) |
 | **[Cabelo](2d/cabelo/)**: comb, cut and dry 17,000 hairs for three clients. | **[Caminhada](2d/caminhada/)**: a traveler, a wolf, a spider and a beetle choose each step on rough ground, with no recorded animation. |
-| [![A cutaway of a wooden house at night with a burning bed](docs/media/fogo-2d.webp)](https://salvi-blood.vercel.app/2d/fogo/) | |
-| **[Fogo](2d/fogo/)**: save a house from the fire with a hose, foam, sand and CO2, or burn 20 materials in the laboratory. | |
+| [![A cutaway of a wooden house at night with a burning bed](docs/media/fogo-2d.webp)](https://salvi-blood.vercel.app/2d/fogo/) | [![A teal robot kicks a punching bag in a gym at night](docs/media/boneco-2d.webp)](https://salvi-blood.vercel.app/2d/boneco/) |
+| **[Fogo](2d/fogo/)**: save a house from the fire with a hose, foam, sand and CO2, or burn 20 materials in the laboratory. | **[Robô](2d/boneco/)**: a robot that walks, runs, punches, kicks and crouches with trained networks. |
 
 ## In motion
 
@@ -93,8 +93,8 @@ The water of the 2D Vale game.
 ## Status
 
 - The 3D valley is ready.
-- Some 2D games are in progress. Vale, Aquário, Demolição, Areia, Estilingue, Gosma, Gelatina, Tecido, Cabelo, Caminhada and Fogo are ready.
-- The new skills of the trained character are in progress. The run is in test, and the character sometimes falls.
+- Vale, Aquário, Demolição, Areia, Estilingue, Gosma, Gelatina, Tecido, Cabelo, Caminhada, Fogo and Robô are ready.
+- The trained character has limits. It sometimes falls when it runs, and it can need more than one try to get up.
 
 ## How to play
 

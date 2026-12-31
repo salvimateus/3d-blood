@@ -11,6 +11,7 @@ import sys
 import numpy as np
 import torch
 
+import getup2d
 import sim2d
 import test2d
 
@@ -51,9 +52,11 @@ class SkillEnvs(Ground):
     pool = None
 
     def __init__(self, motions, count, skill, handover=0.6, seed=1, threads=12, push=0.0):
-        super().__init__(motions, count, threads=threads, seed=seed, push=push, augment=sim2d.SKILL | sim2d.ROUGH | sim2d.VARIED)
+        # A body gets up from flat ground, where it fell flat.
+        rough = 0 if skill == "getup" else sim2d.ROUGH
+        super().__init__(motions, count, threads=threads, seed=seed, push=push, augment=sim2d.SKILL | rough | sim2d.VARIED)
         self.skill, self.handover = skill, handover
-        self.clip = motions.names.index(skill)
+        self.clip = None if skill == "getup" else motions.names.index(skill)
         self.draw = np.random.default_rng(seed + 100)
 
     def reset(self, mask=None):
@@ -76,13 +79,19 @@ class SkillEnvs(Ground):
             self.state[bagged, sim2d.S_BAG_Z] = 1.85 if self.skill == "punch" else 1.6
         if self.skill == "crouch":
             self.state[ids, S_HOLD] = self.draw.uniform(0.0, 7.0, len(ids))
-        chosen = np.zeros(self.count, np.uint32)
-        chosen[press] = 1
         m = self.motions
-        for s in self.slices:
-            if chosen[s].any():
-                sim2d.call("cr_press", sim2d.TABLE, m.clips, m.frames, self.state[s].reshape(-1), chosen[s], self.clip,
-                           self.obs[s].reshape(-1), self.disc[s].reshape(-1), self.demo[s].reshape(-1))
+        if self.skill == "getup":
+            back = getup2d.on_back(self.state[press])
+            buttons = [(press[~back], m.names.index("getup_front")), (press[back], m.names.index("getup_back"))]
+        else:
+            buttons = [(press, self.clip)]
+        for ids_pressed, clip in buttons:
+            chosen = np.zeros(self.count, np.uint32)
+            chosen[ids_pressed] = 1
+            for s in self.slices:
+                if chosen[s].any():
+                    sim2d.call("cr_press", sim2d.TABLE, m.clips, m.frames, self.state[s].reshape(-1), chosen[s], clip,
+                               self.obs[s].reshape(-1), self.disc[s].reshape(-1), self.demo[s].reshape(-1))
 
 
 def collect(path, bodies=256, steps=600):
@@ -121,6 +130,8 @@ class Obedience:
 
 
 def clips_of(skill):
+    if skill == "getup":
+        return {"weights": {name: 1.0 for name in getup2d.CLIPS}}
     return {"weights": {skill: 1.0}}
 
 
@@ -138,7 +149,9 @@ def main():
     train.clips_of = clips_of
     train.SkillEnvs = SkillEnvs
     if "--skill" in sys.argv:
-        SkillEnvs.pool = collect(sys.argv[sys.argv.index("--start") + 1])
+        start = sys.argv[sys.argv.index("--start") + 1]
+        skill = sys.argv[sys.argv.index("--skill") + 1]
+        SkillEnvs.pool = getup2d.fallen(start, 4096, 7) if skill == "getup" else collect(start)
         print(f"{len(SkillEnvs.pool)} starting bodies", flush=True)
     train.main()
 
